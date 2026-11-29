@@ -17,11 +17,11 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
 WORKDIR /app
 
 COPY package.json bun.lock* package-lock.json* ./
-RUN npm install --no-audit --no-fund
+RUN npm install --no-audit --no-fund --legacy-peer-deps
 
 COPY . .
 
-RUN npm run build && npm prune --omit=dev && mkdir -p /app/data
+RUN npm run build && npm prune --omit=dev --legacy-peer-deps && mkdir -p /app/data
 
 RUN useradd --system --create-home --shell /usr/sbin/nologin algodesk \
     && chown -R algodesk:algodesk /app

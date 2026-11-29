@@ -219,9 +219,9 @@ export const StrategiesPage: React.FC<StrategiesPageProps> = ({
   return (
     <div className="space-y-3.5">
       {/* Top Command Toolbar (Segmented Mode + State + Action) */}
-      <div className="flex flex-wrap items-center justify-between gap-3">
+      <div className="flex flex-wrap items-center justify-between gap-2.5">
         <div className="flex flex-wrap items-center gap-2">
-          <h1 className="mr-1 text-xl font-bold tracking-tight text-white">Trading Strategies</h1>
+          <h1 className="mr-1 text-lg font-bold tracking-tight text-white">Trading Strategies</h1>
 
           <div className="flex items-center gap-0.5 rounded-lg border border-slate-400/15 bg-[#050C1B]/80 p-0.5 font-mono">
             {([
@@ -233,7 +233,7 @@ export const StrategiesPage: React.FC<StrategiesPageProps> = ({
                 key={tab.id}
                 type="button"
                 onClick={() => setModeFilter(tab.id)}
-                className={`rounded-md px-2.5 py-1 text-[13px] font-semibold transition-colors whitespace-nowrap shrink-0 ${
+                className={`rounded-md px-2 py-1 text-[11px] font-semibold transition-colors whitespace-nowrap shrink-0 ${
                   modeFilter === tab.id
                     ? 'bg-emerald-400/18 text-emerald-200 border border-emerald-400/35'
                     : 'text-slate-400 hover:text-slate-200'
@@ -254,7 +254,7 @@ export const StrategiesPage: React.FC<StrategiesPageProps> = ({
                 key={tab.id}
                 type="button"
                 onClick={() => setStateFilter(tab.id)}
-                className={`rounded-md px-2.5 py-1 text-[13px] font-semibold transition-colors whitespace-nowrap shrink-0 ${
+                className={`rounded-md px-2 py-1 text-[11px] font-semibold transition-colors whitespace-nowrap shrink-0 ${
                   stateFilter === tab.id
                     ? 'bg-sky-400/15 text-sky-200 border border-sky-400/30'
                     : 'text-slate-400 hover:text-slate-200'
@@ -266,14 +266,14 @@ export const StrategiesPage: React.FC<StrategiesPageProps> = ({
           </div>
         </div>
 
-        <div className="flex flex-wrap items-center gap-2.5">
+        <div className="flex flex-wrap items-center gap-2">
           {!marketOpen && (
             <div
               role="status"
               title={marketStatus || 'Outside Mon–Fri 09:15–15:30 IST'}
-              className="inline-flex items-center gap-1.5 rounded-lg border border-amber-400/25 bg-amber-400/8 px-2.5 py-1 font-mono text-[13px] text-amber-200 whitespace-nowrap"
+              className="inline-flex items-center gap-1.5 rounded-lg border border-amber-400/25 bg-amber-400/8 px-2.5 py-1 font-mono text-[11px] text-amber-200 whitespace-nowrap"
             >
-              <Clock className="h-4 w-4 text-amber-300" />
+              <Clock className="h-3.5 w-3.5 text-amber-300" />
               <span>MARKET CLOSED</span>
             </div>
           )}
@@ -281,16 +281,16 @@ export const StrategiesPage: React.FC<StrategiesPageProps> = ({
           <button
             type="button"
             onClick={() => setImportOpen(true)}
-            className="mint-gloss-btn inline-flex items-center gap-1.5 rounded-lg px-3.5 py-1.5 text-sm font-semibold whitespace-nowrap shrink-0"
+            className="mint-gloss-btn inline-flex items-center gap-1.5 rounded-lg px-3 py-1.5 text-xs font-semibold whitespace-nowrap shrink-0"
           >
-            <Upload className="h-4 w-4" />
+            <Upload className="h-3.5 w-3.5" />
             <span>Add Python Strategy</span>
           </button>
         </div>
       </div>
 
       {/* Refine Filter Strip */}
-      <div className="glass-panel-subtle flex flex-wrap items-center justify-between gap-2 rounded-lg px-3 py-2 text-[13px]">
+      <div className="glass-panel-subtle flex flex-wrap items-center justify-between gap-2 rounded-lg px-3 py-2 text-[11px]">
         <div className="flex flex-wrap items-center gap-x-3 gap-y-1.5">
           <span className="font-mono font-semibold uppercase tracking-wider text-slate-500">REFINE</span>
 
@@ -453,7 +453,7 @@ export const StrategiesPage: React.FC<StrategiesPageProps> = ({
                 <div>
                   {/* Row 1: Index + Mode Switcher + Running State */}
                   <div className="flex items-center justify-between gap-2">
-                    <div className="flex items-center gap-1.5 font-mono text-[13px]">
+                    <div className="flex items-center gap-1.5 font-mono text-[11px]">
                       <span className="font-bold text-slate-200">{st.index_symbol}</span>
                       <span className="text-slate-600">·</span>
                       <button
@@ -475,7 +475,7 @@ export const StrategiesPage: React.FC<StrategiesPageProps> = ({
                     <button
                       type="button"
                       onClick={() => handleModeChange(st, isPaused ? 'PAPER' : 'PAUSED')}
-                      className={`rounded px-2 py-0.5 font-mono text-xs font-bold tracking-wider transition-colors ${
+                      className={`rounded px-2 py-0.5 font-mono text-[10px] font-bold tracking-wider transition-colors ${
                         isPaused
                           ? 'bg-slate-700/60 text-slate-300 hover:bg-slate-700'
                           : 'bg-emerald-500/20 text-emerald-300 border border-emerald-400/35 hover:bg-emerald-500/30'
@@ -487,8 +487,8 @@ export const StrategiesPage: React.FC<StrategiesPageProps> = ({
 
                   {/* Row 2: Strategy Title + Quiet Unboxed Config Strip */}
                   <div className="mt-2">
-                    <h2 className="truncate text-base font-bold tracking-tight text-white">{st.name}</h2>
-                    <div className="mt-0.5 truncate font-mono text-[13px] text-slate-400 tabular-nums">
+                    <h2 className="truncate text-sm font-bold tracking-tight text-white">{st.name}</h2>
+                    <div className="mt-0.5 truncate font-mono text-[11px] text-slate-400 tabular-nums">
                       {(st.timeframe || '5m').toUpperCase()} · {formatApplyShort(st.apply_on)} · {qty}q ·{' '}
                       {isRenko ? (
                         <span className="text-emerald-300">Red Close 10pt</span>
@@ -501,55 +501,55 @@ export const StrategiesPage: React.FC<StrategiesPageProps> = ({
                   </div>
 
                   {/* Row 3: Hero NET P&L */}
-                  <div className="mt-3 flex items-baseline gap-1.5 tabular-nums">
+                  <div className="mt-2.5 flex items-baseline gap-1.5 tabular-nums">
                     <span
-                      className={`font-mono text-[26px] leading-tight font-bold tracking-tight ${
+                      className={`font-mono text-2xl leading-tight font-bold tracking-tight ${
                         net > 0 ? 'text-emerald-300' : net < 0 ? 'text-rose-400' : 'text-white'
                       }`}
                     >
                       {formatSignedINR(net)}
                     </span>
-                    <span className="font-mono text-xs font-semibold uppercase tracking-wider text-slate-500">
+                    <span className="font-mono text-[10px] font-semibold uppercase tracking-wider text-slate-500">
                       NET
                     </span>
                   </div>
 
                   {/* Row 4: Booked vs Open Split */}
-                  <div className="mt-2.5 grid grid-cols-2 gap-2 border-t border-slate-400/12 pt-2.5 font-mono tabular-nums">
+                  <div className="mt-2.5 grid grid-cols-2 gap-2 border-t border-slate-400/12 pt-2 font-mono tabular-nums">
                     <div>
-                      <div className="text-xs uppercase tracking-wider text-slate-500">BOOKED</div>
+                      <div className="text-[10px] uppercase tracking-wider text-slate-500">BOOKED</div>
                       <div
-                        className={`mt-0.5 text-sm font-semibold ${
+                        className={`mt-0.5 text-xs font-semibold ${
                           booked > 0 ? 'text-emerald-300' : booked < 0 ? 'text-rose-400' : 'text-slate-200'
                         }`}
                       >
                         {formatSignedINR(booked)}
                       </div>
-                      <div className="text-xs text-slate-400">{closedCount} closed</div>
+                      <div className="text-[10px] text-slate-400">{closedCount} closed</div>
                     </div>
                     <div>
-                      <div className="text-xs uppercase tracking-wider text-slate-500">OPEN</div>
+                      <div className="text-[10px] uppercase tracking-wider text-slate-500">OPEN</div>
                       <div
-                        className={`mt-0.5 text-sm font-semibold ${
+                        className={`mt-0.5 text-xs font-semibold ${
                           openPnl > 0 ? 'text-emerald-300' : openPnl < 0 ? 'text-rose-400' : 'text-slate-200'
                         }`}
                       >
                         {formatSignedINR(openPnl)}
                       </div>
-                      <div className="text-xs text-slate-400">
+                      <div className="text-[10px] text-slate-400">
                         {openLegs > 0 ? `${openLegs} leg${openLegs > 1 ? 's' : ''}` : 'flat'}
                       </div>
                     </div>
                   </div>
 
                   {/* Row 5: Peak / Low + Win-Loss Ratio Bar */}
-                  <div className="mt-2.5 space-y-1 border-t border-slate-400/12 pt-2.5 font-mono text-xs tabular-nums">
+                  <div className="mt-2.5 space-y-1 border-t border-slate-400/12 pt-2 font-mono text-[10px] tabular-nums">
                     <div className="flex items-center justify-between gap-1">
                       <span className="text-emerald-300">▲ peak {formatSignedINR(peak)}</span>
                       <span className="text-rose-400">▼ low {formatSignedINR(low)}</span>
                     </div>
 
-                    <div className="flex h-1.5 w-full overflow-hidden rounded-full bg-slate-700/50">
+                    <div className="flex h-1 w-full overflow-hidden rounded-full bg-slate-700/50">
                       {totalWL > 0 && (
                         <>
                           <div className="h-full bg-emerald-400" style={{ width: `${winBarPct}%` }} />
@@ -567,55 +567,55 @@ export const StrategiesPage: React.FC<StrategiesPageProps> = ({
                   </div>
 
                   {/* Row 6: Today / Per Trade / Max DD */}
-                  <div className="mt-2.5 grid grid-cols-3 gap-1.5 border-t border-slate-400/12 pt-2.5 font-mono tabular-nums">
+                  <div className="mt-2.5 grid grid-cols-3 gap-1.5 border-t border-slate-400/12 pt-2 font-mono tabular-nums">
                     <div>
-                      <div className="text-[11px] uppercase tracking-wider text-slate-500">TODAY</div>
+                      <div className="text-[9px] uppercase tracking-wider text-slate-500">TODAY</div>
                       <div
-                        className={`mt-0.5 text-[13px] font-semibold ${
+                        className={`mt-0.5 text-[11px] font-semibold ${
                           today > 0 ? 'text-emerald-300' : today < 0 ? 'text-rose-400' : 'text-slate-200'
                         }`}
                       >
                         {formatSignedINR(today)}
                       </div>
-                      <div className="text-xs text-slate-400">
+                      <div className="text-[10px] text-slate-400">
                         {todayWins}W/{todayLosses}L
                       </div>
                     </div>
                     <div>
-                      <div className="text-[11px] uppercase tracking-wider text-slate-500">PER TRADE</div>
+                      <div className="text-[9px] uppercase tracking-wider text-slate-500">PER TRADE</div>
                       <div
-                        className={`mt-0.5 text-[13px] font-semibold ${
+                        className={`mt-0.5 text-[11px] font-semibold ${
                           expectancy > 0 ? 'text-emerald-300' : expectancy < 0 ? 'text-rose-400' : 'text-slate-200'
                         }`}
                       >
                         {formatSignedINR(expectancy)}
                       </div>
-                      <div className="text-xs text-slate-400">booked avg</div>
+                      <div className="text-[10px] text-slate-400">booked avg</div>
                     </div>
                     <div>
-                      <div className="text-[11px] uppercase tracking-wider text-slate-500">MAX DD</div>
-                      <div className="mt-0.5 text-[13px] font-semibold text-rose-400">
+                      <div className="text-[9px] uppercase tracking-wider text-slate-500">MAX DD</div>
+                      <div className="mt-0.5 text-[11px] font-semibold text-rose-400">
                         {maxDd < 0 ? formatSignedINR(maxDd) : formatINR(0)}
                       </div>
-                      <div className="text-xs text-slate-400">{formatINR(st.max_daily_loss ?? 2600)} cap</div>
+                      <div className="text-[10px] text-slate-400">{formatINR(st.max_daily_loss ?? 2600)} cap</div>
                     </div>
                   </div>
                 </div>
 
                 {/* Row 7: Quiet Footer + Compact Single-Line Actions */}
-                <div className="mt-3 flex items-center justify-between gap-1 border-t border-slate-400/12 pt-2.5">
+                <div className="mt-2.5 flex items-center justify-between gap-1 border-t border-slate-400/12 pt-2">
                   <div className="flex items-center gap-1 shrink-0">
                     <button
                       type="button"
                       onClick={() => handleModeChange(st, isPaused ? 'PAPER' : 'PAUSED')}
                       title={isPaused ? 'Resume strategy' : 'Pause strategy'}
                       aria-label={isPaused ? `Resume ${st.name}` : `Pause ${st.name}`}
-                      className="inline-flex h-8 items-center gap-1 rounded-md border border-slate-400/15 bg-slate-900/50 px-2 text-[13px] font-medium text-slate-200 hover:border-slate-300/35 hover:text-white whitespace-nowrap"
+                      className="inline-flex h-7 items-center gap-1 rounded-md border border-slate-400/15 bg-slate-900/50 px-1.5 text-[11px] font-medium text-slate-200 hover:border-slate-300/35 hover:text-white whitespace-nowrap"
                     >
                       {isPaused ? (
-                        <Play className="h-3.5 w-3.5 text-sky-300" />
+                        <Play className="h-3 w-3 text-sky-300" />
                       ) : (
-                        <Pause className="h-3.5 w-3.5 text-emerald-300" />
+                        <Pause className="h-3 w-3 text-emerald-300" />
                       )}
                       <span>{isPaused ? 'Run' : 'Pause'}</span>
                     </button>
@@ -626,9 +626,9 @@ export const StrategiesPage: React.FC<StrategiesPageProps> = ({
                       disabled={!marketOpen}
                       title={!marketOpen ? marketStatus || 'Market is closed' : 'Check signal now'}
                       aria-label={`Check signal for ${st.name}`}
-                      className="inline-flex h-8 w-7 items-center justify-center rounded-md border border-slate-400/15 bg-slate-900/50 text-slate-300 hover:border-slate-300/35 hover:text-white disabled:cursor-not-allowed disabled:opacity-40"
+                      className="inline-flex h-7 w-6.5 items-center justify-center rounded-md border border-slate-400/15 bg-slate-900/50 text-slate-300 hover:border-slate-300/35 hover:text-white disabled:cursor-not-allowed disabled:opacity-40"
                     >
-                      <RefreshCw className="h-3.5 w-3.5" />
+                      <RefreshCw className="h-3 w-3" />
                     </button>
                   </div>
 
@@ -638,9 +638,9 @@ export const StrategiesPage: React.FC<StrategiesPageProps> = ({
                       onClick={() => onOpenBacktest(st.slug)}
                       title="Backtest"
                       aria-label={`Backtest ${st.name}`}
-                      className="inline-flex h-8 items-center gap-1 rounded-md border border-slate-400/15 bg-slate-900/50 px-2 text-[13px] font-medium text-slate-200 hover:border-slate-300/35 hover:text-white whitespace-nowrap"
+                      className="inline-flex h-7 items-center gap-1 rounded-md border border-slate-400/15 bg-slate-900/50 px-1.5 text-[11px] font-medium text-slate-200 hover:border-slate-300/35 hover:text-white whitespace-nowrap"
                     >
-                      <History className="h-3.5 w-3.5 text-slate-400" />
+                      <History className="h-3 w-3 text-slate-400" />
                       <span>Test</span>
                     </button>
 
@@ -649,9 +649,9 @@ export const StrategiesPage: React.FC<StrategiesPageProps> = ({
                       onClick={() => onOpenReport(st.slug)}
                       title="Performance Report"
                       aria-label={`Report for ${st.name}`}
-                      className="inline-flex h-8 items-center gap-1 rounded-md border border-emerald-400/30 bg-emerald-400/12 px-2 text-[13px] font-semibold text-emerald-200 hover:bg-emerald-400/20 whitespace-nowrap"
+                      className="inline-flex h-7 items-center gap-1 rounded-md border border-emerald-400/30 bg-emerald-400/12 px-1.5 text-[11px] font-semibold text-emerald-200 hover:bg-emerald-400/20 whitespace-nowrap"
                     >
-                      <BarChart3 className="h-3.5 w-3.5 text-emerald-300" />
+                      <BarChart3 className="h-3 w-3 text-emerald-300" />
                       <span>Report</span>
                     </button>
 
@@ -660,9 +660,9 @@ export const StrategiesPage: React.FC<StrategiesPageProps> = ({
                       onClick={() => setEditing({ ...st })}
                       title="Strategy Settings"
                       aria-label={`Settings for ${st.name}`}
-                      className="inline-flex h-8 w-7 items-center justify-center rounded-md border border-slate-400/15 bg-slate-900/50 text-slate-300 hover:border-emerald-400/40 hover:text-white"
+                      className="inline-flex h-7 w-6.5 items-center justify-center rounded-md border border-slate-400/15 bg-slate-900/50 text-slate-300 hover:border-emerald-400/40 hover:text-white"
                     >
-                      <SlidersHorizontal className="h-3.5 w-3.5" />
+                      <SlidersHorizontal className="h-3 w-3" />
                     </button>
                   </div>
                 </div>
@@ -674,11 +674,11 @@ export const StrategiesPage: React.FC<StrategiesPageProps> = ({
           <button
             type="button"
             onClick={() => setImportOpen(true)}
-            className="glass-panel-subtle flex min-h-[280px] flex-col items-center justify-center rounded-xl border border-dashed border-slate-400/25 p-5 text-center transition-colors hover:border-emerald-400/50 hover:bg-emerald-400/5"
+            className="glass-panel-subtle flex min-h-[268px] flex-col items-center justify-center rounded-xl border border-dashed border-slate-400/25 p-5 text-center transition-colors hover:border-emerald-400/50 hover:bg-emerald-400/5"
           >
             <Upload className="h-6 w-6 text-emerald-300" />
-            <div className="mt-3 text-sm font-semibold text-white">Add Python Strategy</div>
-            <div className="mt-1 font-mono text-[13px] text-slate-400">Upload .py script</div>
+            <div className="mt-3 text-xs font-semibold text-white">Add Python Strategy</div>
+            <div className="mt-1 font-mono text-[11px] text-slate-400">Upload .py script</div>
           </button>
         </div>
       )}

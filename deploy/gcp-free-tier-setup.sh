@@ -54,9 +54,9 @@ rsync -a --delete \
   "$SRC_DIR/" "$APP_DIR/"
 
 cd "$APP_DIR"
-npm install --no-audit --no-fund
+npm install --no-audit --no-fund --legacy-peer-deps
 npm run build
-npm prune --omit=dev
+npm prune --omit=dev --legacy-peer-deps
 chown -R algodesk:algodesk "$APP_DIR" "$DATA_DIR" "$BACKUP_DIR"
 
 echo "==> [5/7] Installing systemd service and Caddy reverse proxy..."

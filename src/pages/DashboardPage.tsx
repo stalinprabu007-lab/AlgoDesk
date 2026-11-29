@@ -347,7 +347,7 @@ export const DashboardPage: React.FC<DashboardPageProps> = ({
                 selectedStrategy.slug === 'renko_3_blocks_15m' ||
                 ((selectedStrategy.target_pts ?? 0) <= 0 && (selectedStrategy.sl_pts ?? 0) <= 0);
               return (
-                <div className="mb-3 flex flex-wrap items-center justify-between gap-2 font-mono text-[13px] text-slate-400">
+                <div className="mb-3 flex flex-wrap items-center justify-between gap-2 font-mono text-[11px] text-slate-400">
                   <div className="flex flex-wrap items-center gap-x-2 gap-y-1">
                     <span>
                       {anchorTime} {selectedStrategy.timeframe || '5m'} Spot:{' '}
@@ -394,7 +394,7 @@ export const DashboardPage: React.FC<DashboardPageProps> = ({
                       Max {selectedStrategy.max_trades_per_day ?? 2}/day · ₹{selectedStrategy.max_daily_loss ?? 2600} cap
                     </span>
                   </div>
-                  <span className="text-xs text-emerald-300/85">
+                  <span className="text-[10px] text-emerald-300/85">
                     {data.feed_status?.feed_mode || 'Async Live Feed'} ·{' '}
                     {data.feed_status?.last_tick_ist || lastSyncedTime || 'Syncing'} IST
                   </span>
@@ -404,7 +404,7 @@ export const DashboardPage: React.FC<DashboardPageProps> = ({
 
             <div className="mt-2 overflow-x-auto border-t border-slate-400/15 pt-3">
               {strategyTrades.length === 0 ? (
-                <div className="flex flex-wrap items-center justify-between gap-2 py-3 text-sm text-slate-400">
+                <div className="flex flex-wrap items-center justify-between gap-2 py-3 text-xs text-slate-400">
                   <span>No trades executed yet for {selectedStrategy?.name}.</span>
                   {marketOpen ? (
                     <button
@@ -421,9 +421,9 @@ export const DashboardPage: React.FC<DashboardPageProps> = ({
                   )}
                 </div>
               ) : (
-                <table className="w-full text-left text-sm font-mono tabular-nums">
+                <table className="w-full text-left text-xs font-mono tabular-nums">
                   <thead>
-                    <tr className="border-b border-slate-400/15 text-[13px] uppercase tracking-wider text-slate-400">
+                    <tr className="border-b border-slate-400/15 text-[11px] uppercase tracking-wider text-slate-400">
                       <th className="py-2 pr-3 font-medium">#</th>
                       <th className="py-2 pr-3 font-medium">Contract</th>
                       <th className="py-2 pr-3 font-medium">Entry</th>
@@ -611,19 +611,19 @@ export const DashboardPage: React.FC<DashboardPageProps> = ({
                       <button
                         type="button"
                         onClick={() => handleSelectStrategy(st.slug)}
-                        className="text-left text-sm font-semibold text-slate-100 hover:text-emerald-200"
+                        className="text-left text-xs font-semibold text-slate-100 hover:text-emerald-200"
                       >
                         {st.name}
                       </button>
                       <span
-                        className={`font-mono text-sm font-semibold tabular-nums ${
+                        className={`font-mono text-xs font-semibold tabular-nums ${
                           pnl > 0 ? 'text-emerald-300' : pnl < 0 ? 'text-rose-400' : 'text-slate-400'
                         }`}
                       >
                         {formatSignedINR(pnl)}
                       </span>
                     </div>
-                    <div className="mt-1 flex items-center justify-between gap-2 font-mono text-[13px] text-slate-400">
+                    <div className="mt-1 flex items-center justify-between gap-2 font-mono text-[11px] text-slate-400">
                       <div className="flex items-center gap-2">
                         <span className="text-emerald-300">{st.index_symbol}</span>
                         <span>·</span>
@@ -647,7 +647,7 @@ export const DashboardPage: React.FC<DashboardPageProps> = ({
                         <button
                           type="button"
                           onClick={() => onOpenStrategyReport(st.slug)}
-                          className="font-sans text-[13px] text-slate-400 hover:text-emerald-300"
+                          className="font-sans text-[11px] text-slate-400 hover:text-emerald-300"
                         >
                           Report
                         </button>
@@ -662,16 +662,16 @@ export const DashboardPage: React.FC<DashboardPageProps> = ({
           {/* Live Log Feed */}
           <div className="glass-panel rounded-xl p-4">
             <div className="mb-3 flex items-center justify-between">
-              <h2 className="text-base font-semibold text-white">Live log</h2>
+              <h2 className="text-sm font-semibold text-white">Live log</h2>
               <button
                 type="button"
                 onClick={() => onNavigate('logs')}
-                className="text-[13px] font-medium text-slate-400 hover:text-emerald-300"
+                className="text-xs font-medium text-slate-400 hover:text-emerald-300"
               >
                 Open console
               </button>
             </div>
-            <div className="max-h-[420px] space-y-2.5 overflow-y-auto pr-1 font-mono text-[13px]">
+            <div className="max-h-[420px] space-y-2.5 overflow-y-auto pr-1 font-mono text-[11px]">
               {data.logs.map((log) => (
                 <div key={log.id} className="flex items-start gap-2.5 leading-relaxed">
                   <span className="shrink-0 text-slate-500 tabular-nums">{log.timestamp_ist}</span>

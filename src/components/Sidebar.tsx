@@ -69,35 +69,35 @@ export const Sidebar: React.FC<SidebarProps> = ({
   const renderAside = (isCompact: boolean) => (
     <aside
       className={`glass-bar flex h-full flex-col border-r border-slate-400/15 transition-[width] duration-200 ${
-        isCompact ? 'w-[88px]' : 'w-64'
+        isCompact ? 'w-[82px]' : 'w-56'
       }`}
     >
       {/* Brand */}
       <div
         className={`flex items-center ${
-          isCompact ? 'flex-col justify-center gap-1.5 px-1.5 py-3.5' : 'justify-between px-4 py-4'
+          isCompact ? 'flex-col justify-center gap-1 px-1.5 py-3' : 'justify-between px-3.5 py-3.5'
         }`}
       >
-        <div className={`flex items-center min-w-0 ${isCompact ? 'flex-col gap-1' : 'gap-3'}`}>
+        <div className={`flex items-center min-w-0 ${isCompact ? 'flex-col gap-1' : 'gap-2.5'}`}>
           <button
             type="button"
             onClick={() => isCompact && setCollapsed(false)}
             title={isCompact ? 'Expand AlgoDesk menu' : 'AlgoDesk'}
             aria-label="AlgoDesk"
-            className="mint-gloss-btn flex h-9 w-9 shrink-0 items-center justify-center rounded-xl"
+            className="mint-gloss-btn flex h-8.5 w-8.5 shrink-0 items-center justify-center rounded-xl"
           >
-            <Zap className="h-4.5 w-4.5 fill-current" />
+            <Zap className="h-4 w-4 fill-current" />
           </button>
           {isCompact ? (
-            <span className="font-display text-xs font-bold tracking-tight text-white whitespace-nowrap">
+            <span className="font-display text-[11px] font-bold tracking-tight text-white whitespace-nowrap">
               AlgoDesk
             </span>
           ) : (
             <div className="min-w-0">
-              <div className="font-display text-base font-bold tracking-tight text-white whitespace-nowrap">
+              <div className="font-display text-sm font-bold tracking-tight text-white whitespace-nowrap">
                 AlgoDesk
               </div>
-              <div className="text-[13px] text-slate-400 whitespace-nowrap">NIFTY · SENSEX options</div>
+              <div className="text-[11px] text-slate-400 whitespace-nowrap">NIFTY · SENSEX options</div>
             </div>
           )}
         </div>
@@ -109,7 +109,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
               onClick={() => setCollapsed(true)}
               aria-label="Collapse sidebar"
               title="Collapse sidebar"
-              className="hidden rounded-md p-1.5 text-slate-400 hover:bg-white/5 hover:text-white lg:inline-flex"
+              className="hidden rounded-md p-1 text-slate-400 hover:bg-white/5 hover:text-white lg:inline-flex"
             >
               <PanelLeftClose className="h-4 w-4" />
             </button>
@@ -117,7 +117,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
               type="button"
               onClick={onCloseMobile}
               aria-label="Close navigation"
-              className="rounded-md p-1.5 text-slate-400 hover:bg-white/5 hover:text-white lg:hidden"
+              className="rounded-md p-1 text-slate-400 hover:bg-white/5 hover:text-white lg:hidden"
             >
               <X className="h-4 w-4" />
             </button>
@@ -126,7 +126,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
       </div>
 
       {/* Navigation */}
-      <nav aria-label="Main navigation" className={`flex-1 space-y-1.5 ${isCompact ? 'px-1.5 py-2' : 'px-2.5 py-2'}`}>
+      <nav aria-label="Main navigation" className={`flex-1 space-y-1 ${isCompact ? 'px-1.5 py-1.5' : 'px-2.5 py-2'}`}>
         {NAV_ITEMS.map((item) => {
           const Icon = item.icon;
           const isActive = activeRoute === item.id;
@@ -142,16 +142,16 @@ export const Sidebar: React.FC<SidebarProps> = ({
               }}
               className={`flex w-full items-center ${
                 isCompact
-                  ? 'flex-col justify-center gap-1 px-1 py-2 text-center'
-                  : 'gap-3 px-3 py-2.5 text-left'
+                  ? 'flex-col justify-center gap-0.5 px-1 py-2 text-center'
+                  : 'gap-2.5 px-3 py-2 text-left'
               } rounded-xl font-medium transition-colors whitespace-nowrap shrink-0 ${
                 isActive
                   ? 'border border-emerald-400/35 bg-emerald-400/14 text-emerald-200 shadow-[inset_0_1px_0_rgba(255,255,255,0.1)]'
                   : 'border border-transparent text-slate-400 hover:bg-white/[0.05] hover:text-slate-100'
               }`}
             >
-              <Icon className={`h-4.5 w-4.5 shrink-0 ${isActive ? 'text-emerald-300' : 'text-slate-400'}`} />
-              <span className={isCompact ? 'text-xs leading-tight' : 'text-[15px]'}>
+              <Icon className={`h-4 w-4 shrink-0 ${isActive ? 'text-emerald-300' : 'text-slate-400'}`} />
+              <span className={isCompact ? 'text-[10.5px] leading-tight' : 'text-[13px]'}>
                 {isCompact ? item.compactLabel || item.label : item.label}
               </span>
             </button>
@@ -160,7 +160,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
       </nav>
 
       {/* Bottom Broker + Expand + Profile */}
-      <div className={`space-y-2 border-t border-slate-400/15 ${isCompact ? 'p-1.5' : 'p-3'}`}>
+      <div className={`space-y-2 border-t border-slate-400/15 ${isCompact ? 'p-1.5' : 'p-2.5'}`}>
         {isCompact ? (
           <>
             <button
@@ -170,8 +170,8 @@ export const Sidebar: React.FC<SidebarProps> = ({
               title="Expand sidebar"
               className="flex w-full flex-col items-center justify-center gap-0.5 rounded-xl px-1 py-1.5 text-slate-400 hover:bg-white/5 hover:text-white"
             >
-              <PanelLeftOpen className="h-4 w-4" />
-              <span className="text-xs leading-tight">Expand</span>
+              <PanelLeftOpen className="h-3.5 w-3.5" />
+              <span className="text-[10.5px] leading-tight">Expand</span>
             </button>
             <button
               type="button"
@@ -185,10 +185,10 @@ export const Sidebar: React.FC<SidebarProps> = ({
                   : `Paper ${formatCompactINR(user.paper_capital)}`
               }
               aria-label="Broker connection"
-              className="glass-panel-subtle flex w-full flex-col items-center justify-center gap-0.5 rounded-xl px-1 py-2 hover:border-emerald-400/30"
+              className="glass-panel-subtle flex w-full flex-col items-center justify-center gap-0.5 rounded-xl px-1 py-1.5 hover:border-emerald-400/30"
             >
-              <PlugZap className={`h-4 w-4 ${isConnected ? 'text-emerald-300' : 'text-sky-300'}`} />
-              <span className="text-xs font-medium leading-tight text-slate-300">
+              <PlugZap className={`h-3.5 w-3.5 ${isConnected ? 'text-emerald-300' : 'text-sky-300'}`} />
+              <span className="text-[10.5px] font-medium leading-tight text-slate-300">
                 {isConnected ? 'Live API' : 'Paper'}
               </span>
             </button>
@@ -199,8 +199,8 @@ export const Sidebar: React.FC<SidebarProps> = ({
               aria-label="Sign out"
               className="flex w-full flex-col items-center justify-center gap-0.5 rounded-xl px-1 py-1.5 text-slate-400 transition-colors hover:bg-white/5 hover:text-rose-300"
             >
-              <LogOut className="h-4 w-4" />
-              <span className="text-xs leading-tight">Sign out</span>
+              <LogOut className="h-3.5 w-3.5" />
+              <span className="text-[10.5px] leading-tight">Sign out</span>
             </button>
           </>
         ) : (
@@ -211,27 +211,27 @@ export const Sidebar: React.FC<SidebarProps> = ({
                 onNavigate('brokers');
                 onCloseMobile();
               }}
-              className="glass-panel-subtle w-full rounded-xl p-3 text-left transition-colors hover:border-emerald-400/30"
+              className="glass-panel-subtle w-full rounded-xl p-2.5 text-left transition-colors hover:border-emerald-400/30"
             >
               <div className="flex items-center justify-between gap-2">
-                <span className="truncate text-sm font-semibold text-slate-100">
+                <span className="truncate text-xs font-semibold text-slate-100">
                   {isConnected ? primaryBroker?.display_name : 'Paper + Live Feed'}
                 </span>
-                <span className="font-mono text-xs text-emerald-300">{feedLatencyMs}ms</span>
+                <span className="font-mono text-[10px] text-emerald-300">{feedLatencyMs}ms</span>
               </div>
-              <div className="mt-1 font-mono text-[13px] text-slate-400 tabular-nums">
+              <div className="mt-1 font-mono text-[11px] text-slate-400 tabular-nums">
                 {isConnected
                   ? `${primaryBroker?.client_id || 'LIVE'} · rtt ${primaryBroker?.feed_latency_ms || feedLatencyMs}ms`
                   : `Paper ${formatCompactINR(user.paper_capital)}`}
               </div>
-              <div className="mt-2.5">
-                <div className="flex items-center justify-between text-[13px]">
+              <div className="mt-2">
+                <div className="flex items-center justify-between text-[11px]">
                   <span className="text-slate-400">{isConnected ? 'Margin used' : 'Paper balance'}</span>
                   <span className="font-mono text-emerald-200 tabular-nums">
                     {isConnected ? `${marginPct}%` : formatCompactINR(user.paper_capital)}
                   </span>
                 </div>
-                <div className="mt-1.5 h-1.5 w-full overflow-hidden rounded-full bg-[#091326]">
+                <div className="mt-1 h-1.5 w-full overflow-hidden rounded-full bg-[#091326]">
                   <div
                     className="h-full rounded-full bg-gradient-to-r from-emerald-400 to-teal-300 transition-all"
                     style={{ width: `${isConnected ? Math.max(4, marginPct) : 100}%` }}
@@ -240,19 +240,19 @@ export const Sidebar: React.FC<SidebarProps> = ({
               </div>
             </button>
 
-            <div className="glass-panel-subtle flex items-center justify-between gap-2 rounded-xl px-3 py-2">
+            <div className="glass-panel-subtle flex items-center justify-between gap-2 rounded-xl px-2.5 py-2">
               <div className="min-w-0">
-                <div className="truncate text-sm font-medium text-slate-100">{user.full_name}</div>
-                <div className="truncate text-[13px] text-slate-400">{user.email}</div>
+                <div className="truncate text-xs font-medium text-slate-100">{user.full_name}</div>
+                <div className="truncate text-[11px] text-slate-400">{user.email}</div>
               </div>
               <button
                 type="button"
                 onClick={onLogout}
                 title="Sign out"
                 aria-label="Sign out"
-                className="rounded-md p-1.5 text-slate-400 transition-colors hover:bg-white/5 hover:text-rose-300"
+                className="rounded-md p-1 text-slate-400 transition-colors hover:bg-white/5 hover:text-rose-300"
               >
-                <LogOut className="h-4 w-4" />
+                <LogOut className="h-3.5 w-3.5" />
               </button>
             </div>
           </>
