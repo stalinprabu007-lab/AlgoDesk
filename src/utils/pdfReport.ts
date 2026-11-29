@@ -1,0 +1,698 @@
+import { jsPDF } from 'jspdf';
+import { BacktestResult, StrategyPerformanceReport } from '../types/trading';
+
+export interface EquityPointInput {
+  label: string;
+  equity: number;
+  drawdown: number;
+}
+
+export interface EquityDiagramGeometry {
+  minVal: number;
+  maxVal: number;
+  zeroY: number;
+  equityCoords: Array<{ x: number; y: number; label: string; equity: number }>;
+  drawdownBars: Array<{ x: number; y: number; w: number; h: number; drawdown: number }>;
+  xTicks: Array<{ x: number; label: string }>;
+}
+
+export function formatPdfINR(value: number, signed = false, withDecimals = false): string {
+  const safe = Number.isFinite(value) ? value : 0;
+  const abs = Math.abs(safe);
+  const formatted = new Intl.NumberFormat('en-IN', {
+    minimumFractionDigits: withDecimals ? 2 : 0,
+    maximumFractionDigits: withDecimals ? 2 : 0,
+  }).format(abs);
+  if (signed) {
+    if (safe > 0) return `+Rs. ${formatted}`;
+    if (safe < 0) return `-Rs. ${formatted}`;
+    return `Rs. ${formatted}`;
+  }
+  return `${safe < 0 ? '-' : ''}Rs. ${formatted}`;
+}
+
+export function buildEquityDiagramGeometry(
+  points: EquityPointInput[],
+  plotX: number,
+  plotY: number,
+  plotW: number,
+  plotH: number
+): EquityDiagramGeometry {
+  if (points.length === 0) {
+    return {
+      minVal: -1000,
+      maxVal: 1000,
+      zeroY: plotY + plotH / 2,
+      equityCoords: [],
+      drawdownBars: [],
+      xTicks: [],
+    };
+  }
+
+  const allVals = [0, ...points.map((p) => p.equity), ...points.map((p) => p.drawdown)];
+  let minVal = Math.min(...allVals);
+  let maxVal = Math.max(...allVals);
+  if (maxVal === minVal) {
+    maxVal += 100;
+    minVal -= 100;
+  }
+  const pad = Math.max(50, (maxVal - minVal) * 0.1);
+  minVal -= pad;
+  maxVal += pad;
+  const span = Math.max(1, maxVal - minVal);
+
+  const toY = (val: number) => plotY + ((maxVal - val) / span) * plotH;
+  const zeroY = toY(0);
+  const count = points.length;
+
+  const equityCoords = points.map((p, idx) => {
+    const x = count === 1 ? plotX + plotW / 2 : plotX + (idx / (count - 1)) * plotW;
+    return { x, y: toY(p.equity), label: p.label, equity: p.equity };
+  });
+
+  const barW = Math.min(8, Math.max(2, (plotW / Math.max(1, count)) * 0.45));
+  const drawdownBars = points
+    .map((p, idx) => {
+      if (p.drawdown >= 0) return null;
+      const xCenter = count === 1 ? plotX + plotW / 2 : plotX + (idx / (count - 1)) * plotW;
+      const ddY = toY(p.drawdown);
+      return {
+        x: xCenter - barW / 2,
+        y: Math.min(zeroY, ddY),
+        w: barW,
+        h: Math.max(1.5, Math.abs(ddY - zeroY)),
+        drawdown: p.drawdown,
+      };
+    })
+    .filter((b): b is { x: number; y: number; w: number; h: number; drawdown: number } => b !== null);
+
+  const step = Math.max(1, Math.ceil(count / 5));
+  const xTicks: Array<{ x: number; label: string }> = [];
+  for (let i = 0; i < count; i += step) {
+    xTicks.push({ x: equityCoords[i].x, label: points[i].label });
+  }
+  if (count > 1 && xTicks[xTicks.length - 1]?.label !== points[count - 1].label) {
+    xTicks.push({ x: equityCoords[count - 1].x, label: points[count - 1].label });
+  }
+
+  return { minVal, maxVal, zeroY, equityCoords, drawdownBars, xTicks };
+}
+
+function drawEquityAndDrawdownChart(
+  doc: jsPDF,
+  x: number,
+  y: number,
+  w: number,
+  h: number,
+  title: string,
+  points: EquityPointInput[]
+): void {
+  doc.setFillColor(248, 250, 252);
+  doc.setDrawColor(203, 213, 225);
+  doc.roundedRect(x, y, w, h, 2.5, 2.5, 'FD');
+
+  doc.setFont('helvetica', 'bold');
+  doc.setFontSize(9.5);
+  doc.setTextColor(15, 23, 42);
+  doc.text(title, x + 4, y + 6.5);
+
+  // Legend
+  doc.setFont('helvetica', 'normal');
+  doc.setFontSize(7.5);
+  doc.setFillColor(16, 185, 129);
+  doc.rect(x + w - 58, y + 4.2, 3, 2.2, 'F');
+  doc.setTextColor(51, 65, 85);
+  doc.text('Equity', x + w - 53.5, y + 6.2);
+  doc.setFillColor(244, 63, 94);
+  doc.rect(x + w - 33, y + 4.2, 3, 2.2, 'F');
+  doc.text('Drawdown', x + w - 28.5, y + 6.2);
+
+  const plotX = x + 24;
+  const plotY = y + 11;
+  const plotW = w - 30;
+  const plotH = h - 20;
+
+  if (points.length === 0) {
+    doc.setDrawColor(226, 232, 240);
+    doc.line(plotX, plotY + plotH / 2, plotX + plotW, plotY + plotH / 2);
+    doc.setFontSize(8.5);
+    doc.setTextColor(100, 116, 139);
+    doc.text('No closed trades recorded yet to plot equity & drawdown curve.', plotX + plotW / 2, plotY + plotH / 2 - 3, {
+      align: 'center',
+    });
+    return;
+  }
+
+  const geom = buildEquityDiagramGeometry(points, plotX, plotY, plotW, plotH);
+
+  // Grid & Y-axis labels
+  doc.setFont('helvetica', 'normal');
+  doc.setFontSize(7);
+  doc.setTextColor(100, 116, 139);
+  const ySteps = [0, 0.25, 0.5, 0.75, 1];
+  for (const frac of ySteps) {
+    const gy = plotY + frac * plotH;
+    const val = geom.maxVal - frac * (geom.maxVal - geom.minVal);
+    doc.setDrawColor(226, 232, 240);
+    doc.setLineWidth(0.2);
+    doc.line(plotX, gy, plotX + plotW, gy);
+    doc.text(formatPdfINR(val, false, false), plotX - 2, gy + 1.2, { align: 'right' });
+  }
+
+  // Zero line
+  doc.setDrawColor(148, 163, 184);
+  doc.setLineWidth(0.35);
+  doc.line(plotX, geom.zeroY, plotX + plotW, geom.zeroY);
+
+  // Drawdown bars
+  doc.setFillColor(251, 113, 133);
+  for (const b of geom.drawdownBars) {
+    doc.rect(b.x, b.y, b.w, b.h, 'F');
+  }
+
+  // Equity polyline
+  doc.setDrawColor(5, 150, 105);
+  doc.setLineWidth(0.8);
+  for (let i = 1; i < geom.equityCoords.length; i++) {
+    const p1 = geom.equityCoords[i - 1];
+    const p2 = geom.equityCoords[i];
+    doc.line(p1.x, p1.y, p2.x, p2.y);
+  }
+  doc.setFillColor(5, 150, 105);
+  for (const pt of geom.equityCoords) {
+    doc.circle(pt.x, pt.y, 0.9, 'F');
+  }
+
+  // X-axis tick labels
+  doc.setFontSize(6.8);
+  doc.setTextColor(100, 116, 139);
+  for (const tk of geom.xTicks) {
+    doc.text(tk.label, tk.x, plotY + plotH + 4.5, { align: 'center' });
+  }
+}
+
+function drawAttributionDiagram(
+  doc: jsPDF,
+  x: number,
+  y: number,
+  w: number,
+  h: number,
+  opts: {
+    wins: number;
+    losses: number;
+    winRate: number;
+    targetCount: number;
+    slCount: number;
+    timeCount: number;
+    otherCount: number;
+    cePnl?: number;
+    pePnl?: number;
+    ceTrades?: number;
+    peTrades?: number;
+  }
+): void {
+  doc.setFillColor(248, 250, 252);
+  doc.setDrawColor(203, 213, 225);
+  doc.roundedRect(x, y, w, h, 2.5, 2.5, 'FD');
+
+  doc.setFont('helvetica', 'bold');
+  doc.setFontSize(9.5);
+  doc.setTextColor(15, 23, 42);
+  doc.text('Win Rate, Exit Attribution & Option Split Diagram', x + 4, y + 6.5);
+
+  const innerX = x + 5;
+  const innerW = w - 10;
+
+  // 1. Win Rate bar
+  const totalWL = Math.max(1, opts.wins + opts.losses);
+  const winRatio = opts.wins + opts.losses > 0 ? opts.wins / totalWL : 0;
+  doc.setFont('helvetica', 'bold');
+  doc.setFontSize(7.8);
+  doc.setTextColor(51, 65, 85);
+  doc.text(`Win Rate: ${opts.winRate.toFixed(1)}% (${opts.wins}W / ${opts.losses}L)`, innerX, y + 13);
+
+  const barY = y + 15.2;
+  const barH = 4.2;
+  doc.setFillColor(226, 232, 240);
+  doc.roundedRect(innerX, barY, innerW, barH, 1, 1, 'F');
+  if (opts.wins + opts.losses > 0) {
+    const winW = Math.max(0, innerW * winRatio);
+    const lossW = Math.max(0, innerW - winW);
+    if (winW > 0) {
+      doc.setFillColor(16, 185, 129);
+      doc.rect(innerX, barY, winW, barH, 'F');
+    }
+    if (lossW > 0) {
+      doc.setFillColor(244, 63, 94);
+      doc.rect(innerX + winW, barY, lossW, barH, 'F');
+    }
+  }
+
+  // 2. Exit Reason horizontal bars
+  const exitY = y + 25.5;
+  doc.setFont('helvetica', 'bold');
+  doc.setFontSize(7.8);
+  doc.setTextColor(51, 65, 85);
+  doc.text('Exit Reason Distribution', innerX, exitY);
+
+  const exitItems: Array<{ label: string; count: number; color: [number, number, number] }> = [
+    { label: 'Target / Green', count: opts.targetCount, color: [16, 185, 129] },
+    { label: 'Stop-Loss / Red', count: opts.slCount, color: [244, 63, 94] },
+    { label: 'Time / EOD', count: opts.timeCount, color: [14, 165, 233] },
+    { label: 'Manual / Other', count: opts.otherCount, color: [100, 116, 139] },
+  ];
+  const maxExit = Math.max(1, ...exitItems.map((e) => e.count));
+  const halfW = innerW / 2 - 4;
+  exitItems.forEach((item, idx) => {
+    const col = idx < 2 ? 0 : 1;
+    const row = idx % 2;
+    const bx = innerX + col * (halfW + 8);
+    const by = exitY + 4 + row * 8.2;
+    doc.setFont('helvetica', 'normal');
+    doc.setFontSize(7.2);
+    doc.setTextColor(71, 85, 105);
+    doc.text(`${item.label}: ${item.count}`, bx, by);
+    doc.setFillColor(226, 232, 240);
+    doc.rect(bx, by + 1.4, halfW, 2.5, 'F');
+    if (item.count > 0) {
+      doc.setFillColor(item.color[0], item.color[1], item.color[2]);
+      doc.rect(bx, by + 1.4, (item.count / maxExit) * halfW, 2.5, 'F');
+    }
+  });
+
+  // 3. Optional CE vs PE attribution bar
+  if (opts.cePnl !== undefined && opts.pePnl !== undefined) {
+    const sideY = y + 46.5;
+    doc.setFont('helvetica', 'bold');
+    doc.setFontSize(7.5);
+    doc.setTextColor(51, 65, 85);
+    doc.text(
+      `Calls (CE): ${formatPdfINR(opts.cePnl, true)} (${opts.ceTrades ?? 0})   |   Puts (PE): ${formatPdfINR(
+        opts.pePnl,
+        true
+      )} (${opts.peTrades ?? 0})`,
+      innerX,
+      sideY
+    );
+  }
+}
+
+function drawPdfHeader(
+  doc: jsPDF,
+  title: string,
+  subtitle: string,
+  metaLine: string
+): number {
+  doc.setFillColor(7, 14, 32);
+  doc.rect(0, 0, 210, 28, 'F');
+  doc.setFillColor(16, 185, 129);
+  doc.rect(0, 27, 210, 1.3, 'F');
+
+  doc.setFont('helvetica', 'bold');
+  doc.setFontSize(14);
+  doc.setTextColor(255, 255, 255);
+  doc.text(`AlgoDesk · ${title}`, 12, 11.5);
+
+  doc.setFont('helvetica', 'normal');
+  doc.setFontSize(9);
+  doc.setTextColor(167, 243, 208);
+  doc.text(subtitle, 12, 17.5);
+
+  doc.setFontSize(7.8);
+  doc.setTextColor(148, 163, 184);
+  doc.text(metaLine, 12, 23);
+
+  doc.setFontSize(7.5);
+  doc.text(`Generated ${new Date().toLocaleString('en-IN')}`, 198, 11.5, { align: 'right' });
+
+  return 34;
+}
+
+function drawMetricGrid(
+  doc: jsPDF,
+  startY: number,
+  cards: Array<{ label: string; value: string; sub?: string; tone?: 'pos' | 'neg' | 'neutral' }>
+): number {
+  const cols = 4;
+  const gap = 3;
+  const cardW = (186 - gap * (cols - 1)) / cols;
+  const cardH = 16.5;
+
+  cards.forEach((c, idx) => {
+    const col = idx % cols;
+    const row = Math.floor(idx / cols);
+    const cx = 12 + col * (cardW + gap);
+    const cy = startY + row * (cardH + gap);
+
+    doc.setFillColor(248, 250, 252);
+    doc.setDrawColor(203, 213, 225);
+    doc.roundedRect(cx, cy, cardW, cardH, 2, 2, 'FD');
+
+    doc.setFont('helvetica', 'bold');
+    doc.setFontSize(6.8);
+    doc.setTextColor(100, 116, 139);
+    doc.text(c.label.toUpperCase(), cx + 3, cy + 4.8);
+
+    doc.setFont('helvetica', 'bold');
+    doc.setFontSize(10.5);
+    if (c.tone === 'pos') doc.setTextColor(5, 150, 105);
+    else if (c.tone === 'neg') doc.setTextColor(225, 29, 72);
+    else doc.setTextColor(15, 23, 42);
+    doc.text(c.value, cx + 3, cy + 10.6);
+
+    if (c.sub) {
+      doc.setFont('helvetica', 'normal');
+      doc.setFontSize(6.8);
+      doc.setTextColor(100, 116, 139);
+      doc.text(c.sub, cx + 3, cy + 14.5);
+    }
+  });
+
+  const rows = Math.ceil(cards.length / cols);
+  return startY + rows * (cardH + gap) + 2;
+}
+
+function drawTradesTable(
+  doc: jsPDF,
+  startY: number,
+  sectionTitle: string,
+  rows: Array<{
+    date: string;
+    contract: string;
+    mode: string;
+    qty: number;
+    entry: string;
+    exit: string;
+    reason: string;
+    charges: string;
+    pnl: string;
+    pnlVal: number;
+  }>
+): void {
+  let y = startY;
+  if (y > 255) {
+    doc.addPage();
+    y = 16;
+  }
+
+  doc.setFont('helvetica', 'bold');
+  doc.setFontSize(10);
+  doc.setTextColor(15, 23, 42);
+  doc.text(sectionTitle, 12, y);
+  y += 4;
+
+  const drawTableHeader = (hy: number) => {
+    doc.setFillColor(15, 23, 42);
+    doc.rect(12, hy, 186, 6.5, 'F');
+    doc.setFont('helvetica', 'bold');
+    doc.setFontSize(7.2);
+    doc.setTextColor(255, 255, 255);
+    doc.text('Date', 14, hy + 4.4);
+    doc.text('Contract', 33, hy + 4.4);
+    doc.text('Mode', 66, hy + 4.4);
+    doc.text('Qty', 91, hy + 4.4, { align: 'right' });
+    doc.text('Entry', 114, hy + 4.4, { align: 'right' });
+    doc.text('Exit', 137, hy + 4.4, { align: 'right' });
+    doc.text('Reason', 140, hy + 4.4);
+    doc.text('Charges', 175, hy + 4.4, { align: 'right' });
+    doc.text('Net P&L', 196, hy + 4.4, { align: 'right' });
+    return hy + 6.5;
+  };
+
+  if (rows.length === 0) {
+    doc.setFillColor(248, 250, 252);
+    doc.setDrawColor(203, 213, 225);
+    doc.roundedRect(12, y, 186, 12, 2, 2, 'FD');
+    doc.setFont('helvetica', 'normal');
+    doc.setFontSize(8.5);
+    doc.setTextColor(100, 116, 139);
+    doc.text('No executed trades recorded yet for this strategy.', 105, y + 7.5, { align: 'center' });
+    return;
+  }
+
+  y = drawTableHeader(y);
+
+  rows.forEach((r, idx) => {
+    if (y > 280) {
+      doc.addPage();
+      y = drawTableHeader(14);
+    }
+    if (idx % 2 === 1) {
+      doc.setFillColor(248, 250, 252);
+      doc.rect(12, y, 186, 5.6, 'F');
+    }
+    doc.setDrawColor(226, 232, 240);
+    doc.line(12, y + 5.6, 198, y + 5.6);
+
+    doc.setFont('helvetica', 'normal');
+    doc.setFontSize(7.1);
+    doc.setTextColor(51, 65, 85);
+    doc.text(r.date, 14, y + 4);
+    doc.setFont('helvetica', 'bold');
+    doc.text(r.contract.slice(0, 18), 33, y + 4);
+    doc.setFont('helvetica', 'normal');
+    doc.text(r.mode, 66, y + 4);
+    doc.text(String(r.qty), 91, y + 4, { align: 'right' });
+    doc.text(r.entry, 114, y + 4, { align: 'right' });
+    doc.text(r.exit, 137, y + 4, { align: 'right' });
+    doc.text(r.reason.slice(0, 13), 140, y + 4);
+    doc.text(r.charges, 175, y + 4, { align: 'right' });
+    doc.setFont('helvetica', 'bold');
+    if (r.pnlVal > 0) doc.setTextColor(5, 150, 105);
+    else if (r.pnlVal < 0) doc.setTextColor(225, 29, 72);
+    else doc.setTextColor(51, 65, 85);
+    doc.text(r.pnl, 196, y + 4, { align: 'right' });
+
+    y += 5.6;
+  });
+}
+
+export function exportStrategyReportPdf(report: StrategyPerformanceReport): void {
+  const doc = new jsPDF({ orientation: 'portrait', unit: 'mm', format: 'a4' });
+
+  let y = drawPdfHeader(
+    doc,
+    'Strategy Performance Report',
+    `${report.name} (${report.index_symbol} · ${report.timeframe || '5m'} · ${report.apply_on})`,
+    `Mode: ${report.mode}  |  Lots: ${report.lots}  |  Total Trades: ${report.total_trades} (${report.closed_trades} closed, ${report.open_trades} open)`
+  );
+
+  y = drawMetricGrid(doc, y, [
+    {
+      label: 'Net P&L',
+      value: formatPdfINR(report.net_pnl, true),
+      sub: `Today ${formatPdfINR(report.today_pnl, true)}`,
+      tone: report.net_pnl > 0 ? 'pos' : report.net_pnl < 0 ? 'neg' : 'neutral',
+    },
+    {
+      label: 'Win Rate',
+      value: `${report.win_rate.toFixed(1)}%`,
+      sub: `${report.wins}W / ${report.losses}L`,
+      tone: report.win_rate >= 50 ? 'pos' : 'neutral',
+    },
+    {
+      label: 'Max Drawdown',
+      value: report.max_drawdown < 0 ? formatPdfINR(report.max_drawdown, true) : formatPdfINR(0),
+      sub: `Charges ${formatPdfINR(report.total_charges, false, true)}`,
+      tone: report.max_drawdown < 0 ? 'neg' : 'neutral',
+    },
+    {
+      label: 'Profit Factor',
+      value: report.profit_factor.toFixed(2),
+      sub: `Gross ${formatPdfINR(report.gross_pnl, true)}`,
+      tone: report.profit_factor >= 1 ? 'pos' : 'neutral',
+    },
+    {
+      label: 'Expectancy / Trade',
+      value: formatPdfINR(report.expectancy, true),
+      sub: `Avg W ${formatPdfINR(report.avg_win)}`,
+      tone: report.expectancy >= 0 ? 'pos' : 'neg',
+    },
+    {
+      label: 'Best Trade',
+      value: formatPdfINR(report.best_trade, true),
+      sub: `Avg Loss ${formatPdfINR(report.avg_loss)}`,
+      tone: report.best_trade > 0 ? 'pos' : 'neutral',
+    },
+    {
+      label: 'Worst Trade',
+      value: formatPdfINR(report.worst_trade, true),
+      sub: `Calls ${report.ce_trades} · Puts ${report.pe_trades}`,
+      tone: report.worst_trade < 0 ? 'neg' : 'neutral',
+    },
+    {
+      label: 'Trading Details',
+      value: `${report.index_symbol} ${report.timeframe || '5m'}`,
+      sub: `${report.apply_on === 'BOTH' ? 'CE & PE' : report.apply_on} · ${report.lots} lot(s)`,
+    },
+  ]);
+
+  // Diagram 1: Equity & Drawdown
+  drawEquityAndDrawdownChart(
+    doc,
+    12,
+    y,
+    186,
+    58,
+    `Performance Diagram · Equity Curve & Drawdown (${report.name})`,
+    report.equity_curve.map((pt) => ({
+      label: pt.date,
+      equity: pt.equity,
+      drawdown: pt.drawdown,
+    }))
+  );
+  y += 62;
+
+  // Diagram 2: Win Rate & Attribution
+  drawAttributionDiagram(doc, 12, y, 186, 51, {
+    wins: report.wins,
+    losses: report.losses,
+    winRate: report.win_rate,
+    targetCount: report.exit_breakdown.target,
+    slCount: report.exit_breakdown.sl,
+    timeCount: report.exit_breakdown.time,
+    otherCount: report.exit_breakdown.other,
+    cePnl: report.ce_pnl,
+    pePnl: report.pe_pnl,
+    ceTrades: report.ce_trades,
+    peTrades: report.pe_trades,
+  });
+  y += 57;
+
+  drawTradesTable(
+    doc,
+    y,
+    `Trading Details & Executed Ledger (${report.trades.length} records)`,
+    report.trades.map((t) => ({
+      date: t.session_date,
+      contract: t.contract_symbol,
+      mode: t.mode,
+      qty: t.qty,
+      entry: `${t.entry_price.toFixed(2)} ${t.entry_time}`,
+      exit: `${(t.status === 'OPEN' ? t.ltp : t.exit_price).toFixed(2)} ${t.status === 'OPEN' ? 'LTP' : t.exit_time}`,
+      reason: t.status === 'OPEN' ? 'OPEN' : t.exit_reason,
+      charges: formatPdfINR(t.charges, false, true),
+      pnl: formatPdfINR(t.pnl, true),
+      pnlVal: t.pnl,
+    }))
+  );
+
+  doc.save(`algodesk_${report.slug}_performance_report.pdf`);
+}
+
+export function exportBacktestReportPdf(
+  result: BacktestResult,
+  strategyName: string,
+  params: { period: string; lots: number; targetPts: number; slPts: number; isRenko?: boolean }
+): void {
+  const doc = new jsPDF({ orientation: 'portrait', unit: 'mm', format: 'a4' });
+
+  const bracketLabel = params.isRenko
+    ? 'Renko Red Block Close'
+    : `TGT +${params.targetPts} pts / SL -${params.slPts} pts`;
+
+  let y = drawPdfHeader(
+    doc,
+    'Historical Backtest Report',
+    `${strategyName} (${result.index_symbol} · ${params.period})`,
+    `Lots: ${params.lots}  |  Rules: ${bracketLabel}  |  Sessions: ${result.sessions_count}  |  Trades: ${result.total_trades}`
+  );
+
+  y = drawMetricGrid(doc, y, [
+    {
+      label: 'Net P&L',
+      value: formatPdfINR(result.net_pnl, true),
+      sub: `Gross ${formatPdfINR(result.gross_pnl, true)}`,
+      tone: result.net_pnl > 0 ? 'pos' : result.net_pnl < 0 ? 'neg' : 'neutral',
+    },
+    {
+      label: 'Win Rate',
+      value: `${result.win_rate.toFixed(1)}%`,
+      sub: `${result.wins}W / ${result.losses}L (${result.total_trades})`,
+      tone: result.win_rate >= 50 ? 'pos' : 'neutral',
+    },
+    {
+      label: 'Max Drawdown',
+      value: result.max_drawdown < 0 ? formatPdfINR(result.max_drawdown, true) : formatPdfINR(0),
+      sub: `Charges ${formatPdfINR(result.total_charges)}`,
+      tone: result.max_drawdown < 0 ? 'neg' : 'neutral',
+    },
+    {
+      label: 'Profit Factor & Sharpe',
+      value: `${result.profit_factor.toFixed(2)} PF`,
+      sub: `Sharpe ${result.sharpe.toFixed(2)}`,
+      tone: result.profit_factor >= 1 ? 'pos' : 'neutral',
+    },
+    {
+      label: 'Best Trade',
+      value: formatPdfINR(result.best_trade, true),
+      tone: result.best_trade > 0 ? 'pos' : 'neutral',
+    },
+    {
+      label: 'Worst Trade',
+      value: formatPdfINR(result.worst_trade, true),
+      tone: result.worst_trade < 0 ? 'neg' : 'neutral',
+    },
+    {
+      label: 'Test Period',
+      value: result.period,
+      sub: `${result.sessions_count} NSE/BSE sessions`,
+    },
+    {
+      label: 'Trading Details',
+      value: `${result.index_symbol} · ${params.lots} lots`,
+      sub: bracketLabel,
+    },
+  ]);
+
+  drawEquityAndDrawdownChart(
+    doc,
+    12,
+    y,
+    186,
+    58,
+    `Backtest Diagram · Equity Curve & Drawdown (${strategyName} · ${result.period})`,
+    result.equity_curve.map((pt) => ({
+      label: pt.date,
+      equity: pt.equity,
+      drawdown: pt.drawdown,
+    }))
+  );
+  y += 62;
+
+  const targetCount = result.trades.filter((t) => t.reason === 'TARGET').length;
+  const slCount = result.trades.filter((t) => t.reason === 'SL' || t.reason === 'MAX_LOSS_CAP').length;
+  const timeCount = result.trades.filter((t) => t.reason === 'TIME_1510' || t.reason === 'EOD').length;
+  const otherCount = Math.max(0, result.trades.length - targetCount - slCount - timeCount);
+
+  drawAttributionDiagram(doc, 12, y, 186, 44, {
+    wins: result.wins,
+    losses: result.losses,
+    winRate: result.win_rate,
+    targetCount,
+    slCount,
+    timeCount,
+    otherCount,
+  });
+  y += 50;
+
+  drawTradesTable(
+    doc,
+    y,
+    `Simulated Trading Details (${result.trades.length} trades)`,
+    result.trades.map((t) => ({
+      date: t.date,
+      contract: t.contract,
+      mode: 'BACKTEST',
+      qty: t.qty,
+      entry: `${t.entry.toFixed(2)} ${t.entry_time}`,
+      exit: `${t.exit.toFixed(2)} ${t.exit_time}`,
+      reason: t.reason,
+      charges: formatPdfINR(t.charges, false, true),
+      pnl: formatPdfINR(t.pnl, true),
+      pnlVal: t.pnl,
+    }))
+  );
+
+  doc.save(`algodesk_${result.strategy_slug}_${result.period}_backtest_report.pdf`);
+}

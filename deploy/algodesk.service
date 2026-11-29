@@ -1,0 +1,34 @@
+[Unit]
+Description=AlgoDesk Trading Terminal (Node + Python Engine)
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=algodesk
+Group=algodesk
+WorkingDirectory=/opt/algodesk
+Environment=NODE_ENV=production
+Environment=PORT=3000
+Environment=PYTHON_ENGINE_PORT=8001
+Environment=PYTHONUNBUFFERED=1
+Environment=PYTHONDONTWRITEBYTECODE=1
+Environment=GAMMADESK_DB_PATH=/var/lib/algodesk/gammadesk.db
+ExecStart=/usr/bin/node /opt/algodesk/server.ts
+Restart=always
+RestartSec=3
+TimeoutStopSec=15
+
+# Safe memory & file descriptor limits for 1 GB RAM e2-micro Free Tier
+MemoryHigh=650M
+MemoryMax=820M
+LimitNOFILE=65536
+NoNewPrivileges=true
+PrivateTmp=true
+
+StandardOutput=journal
+StandardError=journal
+SyslogIdentifier=algodesk
+
+[Install]
+WantedBy=multi-user.target

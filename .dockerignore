@@ -1,0 +1,11 @@
+node_modules
+dist
+.git
+.gitignore
+.playwright-cli
+data/*.db*
+backend/*.db*
+*.log
+.env
+.env.*
+!.env.example
