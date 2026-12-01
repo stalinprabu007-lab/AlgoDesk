@@ -671,8 +671,8 @@ def evaluate_signal(option_candles, indicators, params):
                         {"ts": 6, "time": "23:55", "hhmm": "23:55", "date": "2026-11-27", "open": 142.0, "high": 142.0, "low": 115.0, "close": 118.0, "volume": 100},
                     ]
                 }
-                # Patch entry_time so fake 23:55 red brick occurs after entry_time, and spot slightly above entry -> TARGET
-                conn.execute("UPDATE positions SET entry_time = '09:30', entry_price = 100.0 WHERE user_id = ?", (uid,))
+                # Patch entry_time so fake 23:55 red brick occurs after entry_time, and spot slightly above entry -> TARGET (safe on expiry mornings)
+                conn.execute("UPDATE positions SET entry_time = '09:30', entry_price = 20.0 WHERE user_id = ?", (uid,))
                 with mock.patch.object(market_data, "get_live_market_snapshot", return_value=snap), mock.patch.object(
                     market_data, "get_option_ohlc_candles", return_value=fake_opt_bars
                 ):
@@ -1051,6 +1051,175 @@ def evaluate_signal(option_candles, indicators, params):
                 ord_count = conn.execute("SELECT COUNT(*) AS c FROM orders WHERE user_id = ?", (uid,)).fetchone()["c"]
                 self.assertEqual(pos_count, 0)
                 self.assertEqual(ord_count, 0)
+            finally:
+                conn.close()
+
+    def test_daily_broker_session_expiry_auto_login_and_auto_engine_resilience(self):
+        from datetime import datetime
+        from unittest import mock
+        import engine
+
+        cutoff_ref = datetime(2026, 12, 1, 9, 20, tzinfo=db.IST)
+        self.assertTrue(engine.is_broker_session_stale("2026-11-30T14:30:00+05:30", now_dt=cutoff_ref))
+        self.assertTrue(engine.is_broker_session_stale("2026-12-01T05:55:00+05:30", now_dt=cutoff_ref))
+        self.assertFalse(engine.is_broker_session_stale("2026-12-01T06:05:00+05:30", now_dt=cutoff_ref))
+
+        with tempfile.TemporaryDirectory() as tmp:
+            db.DB_PATH = os.path.join(tmp, "daily_login.db")
+            db.init_db()
+            created = db.create_user("daily@gammadesk.in", "Daily Trader", "Secret123!")
+            uid = created["user"]["id"]
+            # New accounts must default auto_engine_enabled=1 so active paper strategies actually execute
+            self.assertTrue(created["user"]["auto_engine_enabled"])
+
+            conn = db.get_conn()
+            try:
+                yesterday_iso = "2026-11-30T09:16:00+05:30"
+                # Seed yesterday's CONNECTED Zerodha (manual token) and Angel One (with saved TOTP)
+                conn.execute(
+                    """
+                    UPDATE broker_connections
+                    SET status = 'CONNECTED', api_key = 'kite_key', access_token = 'old_kite_tok',
+                        last_verified_at = ?
+                    WHERE user_id = ? AND broker_code = 'zerodha'
+                    """,
+                    (yesterday_iso, uid),
+                )
+                conn.execute(
+                    """
+                    UPDATE broker_connections
+                    SET status = 'CONNECTED', api_key = 'ang_key', client_id = 'A101',
+                        password_pin = '1234', totp_secret = 'JBSWY3DPEHPK3PXP',
+                        access_token = 'old_ang_jwt', last_verified_at = ?
+                    WHERE user_id = ? AND broker_code = 'angelone'
+                    """,
+                    (yesterday_iso, uid),
+                )
+                conn.commit()
+                engine._DAILY_REFRESH_ATTEMPTS.clear()
+
+                with mock.patch.object(
+                    brokers.AngelOneClient,
+                    "login",
+                    return_value={"jwt_token": "fresh_ang_jwt", "feed_token": "fresh_feed"},
+                ), mock.patch.object(
+                    brokers.AngelOneClient,
+                    "verify_and_margins",
+                    return_value={"margin_available": 250000.0, "margin_used": 0.0, "latency_ms": 18},
+                ):
+                    summary = engine._ensure_daily_broker_sessions(conn, uid, now_dt=cutoff_ref)
+
+                self.assertIn("angelone", summary["refreshed"])
+                self.assertIn("zerodha", summary["expired"])
+
+                z_row = conn.execute(
+                    "SELECT status, access_token FROM broker_connections WHERE user_id = ? AND broker_code = 'zerodha'",
+                    (uid,),
+                ).fetchone()
+                a_row = conn.execute(
+                    "SELECT status, access_token, last_verified_at FROM broker_connections WHERE user_id = ? AND broker_code = 'angelone'",
+                    (uid,),
+                ).fetchone()
+                self.assertEqual(z_row["status"], "EXPIRED")
+                self.assertEqual(z_row["access_token"], "")
+                self.assertEqual(a_row["status"], "CONNECTED")
+                self.assertEqual(a_row["access_token"], "fresh_ang_jwt")
+                self.assertFalse(engine.is_broker_session_stale(a_row["last_verified_at"]))
+
+                # Verify Dhan auth error during live sync immediately marks Dhan EXPIRED
+                today_iso = db.now_ist_iso()
+                conn.execute(
+                    """
+                    UPDATE broker_connections
+                    SET status = 'CONNECTED', client_id = 'D99', access_token = 'bad_dhan_jwt', last_verified_at = ?
+                    WHERE user_id = ? AND broker_code = 'dhan'
+                    """,
+                    (today_iso, uid),
+                )
+                conn.commit()
+                with mock.patch.object(
+                    brokers.DhanHQClient,
+                    "get_positions",
+                    side_effect=RuntimeError("401 Invalid or expired token"),
+                ), mock.patch.object(
+                    brokers.AngelOneClient,
+                    "get_positions",
+                    return_value=[],
+                ), mock.patch.object(
+                    brokers.AngelOneClient,
+                    "get_holdings",
+                    return_value=[],
+                ), mock.patch.object(
+                    brokers.AngelOneClient,
+                    "get_orders",
+                    return_value=[],
+                ):
+                    live_res = engine._fetch_live_broker_data(conn, uid)
+                d_item = [b for b in live_res["brokers"] if b["broker_code"] == "dhan"][0]
+                self.assertEqual(d_item["status"], "EXPIRED")
+
+                # Verify exception in one strategy's scan does NOT halt remaining PAPER strategies in _run_auto_engine_cycle
+                conn.execute("UPDATE strategies SET mode = 'PAUSED' WHERE user_id = ?", (uid,))
+                conn.execute(
+                    "UPDATE strategies SET mode = 'PAPER' WHERE user_id = ? AND slug IN ('orb_breakout', 'orm_breakout_15m')",
+                    (uid,),
+                )
+                snap = {"tickers": {"NIFTY": {"price": 24350.0}, "SENSEX": {"price": 80000.0}, "INDIAVIX": {"price": 14.0}}}
+
+                def fake_scan(slug, **kwargs):
+                    if slug == "orb_breakout":
+                        raise RuntimeError("Transient Yahoo candle failure")
+                    return {
+                        "triggered": True,
+                        "chosen": {
+                            "strike": 24350,
+                            "option_type": "CE",
+                            "contract_symbol": "NIFTY 24350 CE",
+                            "ltp": 125.0,
+                            "reason": "15m Breakout",
+                        },
+                    }
+
+                with mock.patch.object(market_data, "get_live_market_snapshot", return_value=snap), mock.patch.object(
+                    market_data, "scan_live_option_signals", side_effect=fake_scan
+                ):
+                    placed = engine._run_auto_engine_cycle(conn, uid, "09:35", db.now_ist().strftime("%Y-%m-%d"), True)
+                self.assertEqual(placed, 1)
+                pos_rows = conn.execute("SELECT strategy_slug, mode FROM positions WHERE user_id = ?", (uid,)).fetchall()
+                self.assertEqual(len(pos_rows), 1)
+                self.assertEqual(pos_rows[0]["strategy_slug"], "orm_breakout_15m")
+                self.assertEqual(pos_rows[0]["mode"], "PAPER")
+
+                # Verify _deploy_all_paper activates all strategies in PAPER and turns Auto-Engine ON
+                conn.execute("UPDATE users SET auto_engine_enabled = 0 WHERE id = ?", (uid,))
+                conn.execute("UPDATE strategies SET mode = 'PAUSED' WHERE user_id = ?", (uid,))
+                conn.commit()
+                p_res = engine._deploy_all_paper(conn, uid)
+                self.assertTrue(p_res["ok"])
+                self.assertGreaterEqual(p_res["deployed_count"], 7)
+                modes = {r["mode"] for r in conn.execute("SELECT mode FROM strategies WHERE user_id = ?", (uid,)).fetchall()}
+                self.assertEqual(modes, {"PAPER"})
+                self.assertEqual(
+                    conn.execute("SELECT auto_engine_enabled FROM users WHERE id = ?", (uid,)).fetchone()["auto_engine_enabled"],
+                    1,
+                )
+
+                # Verify _deploy_all_live requires a valid today-connected broker, then switches all strategies to LIVE
+                conn.execute("UPDATE broker_connections SET status = 'DISCONNECTED', access_token = '' WHERE user_id = ?", (uid,))
+                conn.commit()
+                with self.assertRaises(ValueError):
+                    engine._deploy_all_live(conn, uid)
+
+                conn.execute(
+                    "UPDATE broker_connections SET status = 'CONNECTED', api_key = 'ang_key', client_id = 'A101', access_token = 'live_tok', last_verified_at = ? WHERE user_id = ? AND broker_code = 'angelone'",
+                    (db.now_ist_iso(), uid),
+                )
+                conn.commit()
+                l_res = engine._deploy_all_live(conn, uid)
+                self.assertTrue(l_res["ok"])
+                self.assertEqual(l_res["broker_code"], "angelone")
+                live_modes = {r["mode"] for r in conn.execute("SELECT mode FROM strategies WHERE user_id = ?", (uid,)).fetchall()}
+                self.assertEqual(live_modes, {"LIVE"})
             finally:
                 conn.close()
 

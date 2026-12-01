@@ -4,6 +4,7 @@ import re
 import sys
 import threading
 import time
+from datetime import datetime, timedelta
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import parse_qs, urlparse
 
@@ -13,6 +14,9 @@ import db
 import market_data
 import brokers
 import live_feed
+
+
+_DAILY_REFRESH_ATTEMPTS: dict[tuple[int, str], float] = {}
 
 
 def _mask_secret(val: str) -> str:
@@ -38,6 +42,47 @@ def _get_bearer_token(headers, qs: dict | None = None) -> str:
     return ""
 
 
+def _broker_session_cutoff(now_dt: datetime | None = None) -> datetime:
+    now = now_dt or db.now_ist()
+    cutoff = now.replace(hour=6, minute=0, second=0, microsecond=0)
+    if now < cutoff:
+        cutoff = cutoff - timedelta(days=1)
+    return cutoff
+
+
+def is_broker_session_stale(last_verified_at: str, now_dt: datetime | None = None) -> bool:
+    if not last_verified_at:
+        return True
+    try:
+        dt = datetime.fromisoformat(str(last_verified_at))
+        if dt.tzinfo is None:
+            dt = dt.replace(tzinfo=db.IST)
+        return dt < _broker_session_cutoff(now_dt)
+    except Exception:
+        return True
+
+
+def _is_auth_error_msg(err_text: str) -> bool:
+    low = str(err_text or "").lower()
+    return any(
+        kw in low
+        for kw in (
+            "401",
+            "403",
+            "token",
+            "session",
+            "expired",
+            "invalid",
+            "unauth",
+            "jwt",
+            "login",
+            "ag8001",
+            "ab1010",
+            "dh-901",
+        )
+    )
+
+
 def _refresh_angelone_session_if_possible(conn, user_id: int, b_row) -> str | None:
     if not b_row or b_row["broker_code"] != "angelone":
         return None
@@ -53,17 +98,146 @@ def _refresh_angelone_session_if_possible(conn, user_id: int, b_row) -> str | No
         jwt_tok = res.get("jwt_token", "")
         feed_tok = res.get("feed_token", "")
         if jwt_tok:
+            client = brokers.AngelOneClient(b_row["api_key"], jwt_tok)
+            margins = client.verify_and_margins()
             ts = db.now_ist_iso()
             conn.execute(
-                "UPDATE broker_connections SET access_token = ?, feed_token = ?, status = 'CONNECTED', last_verified_at = ?, last_error = '', updated_at = ? WHERE id = ?",
-                (jwt_tok, feed_tok, ts, ts, b_row["id"]),
+                """
+                UPDATE broker_connections
+                SET access_token = ?, feed_token = ?, status = 'CONNECTED',
+                    feed_latency_ms = ?, margin_available = ?, margin_used = ?,
+                    last_verified_at = ?, last_error = '', updated_at = ?
+                WHERE id = ?
+                """,
+                (
+                    jwt_tok,
+                    feed_tok,
+                    margins["latency_ms"],
+                    margins["margin_available"],
+                    margins["margin_used"],
+                    ts,
+                    ts,
+                    b_row["id"],
+                ),
             )
             live_feed.live_stream.configure_angelone_ws(b_row["api_key"], b_row["client_id"], jwt_tok, feed_tok)
-            db.add_log(conn, user_id, "INFO", "angelone", "Auto-refreshed Angel One SmartAPI JWT & WebSocket feed token via TOTP")
+            db.add_log(
+                conn,
+                user_id,
+                "INFO",
+                "angelone",
+                f"Daily Angel One login completed via TOTP · Margin ₹{margins['margin_available']:,.2f} · RTT {margins['latency_ms']}ms",
+            )
             return jwt_tok
-    except Exception:
-        pass
+    except Exception as exc:
+        ts = db.now_ist_iso()
+        conn.execute(
+            "UPDATE broker_connections SET status = 'EXPIRED', last_error = ?, updated_at = ? WHERE id = ?",
+            (f"Daily Angel One login failed: {exc}", ts, b_row["id"]),
+        )
+        db.add_log(conn, user_id, "WARN", "angelone", f"Daily Angel One login failed: {exc}")
     return None
+
+
+def _ensure_daily_broker_sessions(
+    conn,
+    user_id: int,
+    *,
+    force_refresh: bool = False,
+    now_dt: datetime | None = None,
+) -> dict:
+    """
+    Validates that CONNECTED broker sessions belong to today's trading day (after 06:00 IST reset).
+    - Angel One with saved API Key + Client Code + PIN + TOTP automatically re-authenticates daily.
+    - Zerodha / Dhan (or JWT-only Angel One) whose session predates today's 06:00 IST cutoff are marked EXPIRED
+      instead of misleadingly remaining CONNECTED with dead tokens.
+    """
+    rows = conn.execute(
+        "SELECT * FROM broker_connections WHERE user_id = ? ORDER BY is_primary DESC, id ASC",
+        (user_id,),
+    ).fetchall()
+    now_ts = time.time()
+    refreshed: list[str] = []
+    expired: list[str] = []
+    valid: list[str] = []
+    changed = False
+
+    for r in rows:
+        code = r["broker_code"]
+        status = str(r["status"] or "DISCONNECTED")
+        stale = is_broker_session_stale(str(r["last_verified_at"] or ""), now_dt=now_dt)
+
+        if code == "angelone" and (status in ("CONNECTED", "EXPIRED") or (force_refresh and r["api_key"] and r["client_id"])):
+            has_totp_creds = bool(r["api_key"] and r["client_id"] and r["password_pin"] and r["totp_secret"])
+            if stale or force_refresh:
+                last_try = _DAILY_REFRESH_ATTEMPTS.get((user_id, code), 0.0)
+                if has_totp_creds and (force_refresh or (now_ts - last_try) >= 180.0):
+                    _DAILY_REFRESH_ATTEMPTS[(user_id, code)] = now_ts
+                    new_jwt = _refresh_angelone_session_if_possible(conn, user_id, r)
+                    changed = True
+                    if new_jwt:
+                        refreshed.append(code)
+                    else:
+                        expired.append(code)
+                elif not has_totp_creds and status == "CONNECTED" and stale:
+                    ts = db.now_ist_iso()
+                    msg = "Daily broker session expired (resets 06:00 IST) · Re-login required for today"
+                    conn.execute(
+                        "UPDATE broker_connections SET status = 'EXPIRED', access_token = '', feed_token = '', last_error = ?, updated_at = ? WHERE id = ?",
+                        (msg, ts, r["id"]),
+                    )
+                    live_feed.live_stream.clear_angelone_ws()
+                    db.add_log(conn, user_id, "WARN", code, msg)
+                    changed = True
+                    expired.append(code)
+                elif status == "EXPIRED":
+                    expired.append(code)
+            else:
+                valid.append(code)
+        elif status == "CONNECTED" and stale:
+            ts = db.now_ist_iso()
+            msg = "Daily broker token expired (resets 06:00 IST) · Complete today's daily login"
+            conn.execute(
+                "UPDATE broker_connections SET status = 'EXPIRED', access_token = '', last_error = ?, updated_at = ? WHERE id = ?",
+                (msg, ts, r["id"]),
+            )
+            db.add_log(conn, user_id, "WARN", code, f"{code.upper()}: {msg}")
+            changed = True
+            expired.append(code)
+        elif status == "CONNECTED":
+            if force_refresh and r["access_token"]:
+                try:
+                    if code == "zerodha":
+                        margins = brokers.ZerodhaKiteClient(r["api_key"], r["access_token"]).verify_and_margins()
+                    elif code == "dhan":
+                        margins = brokers.DhanHQClient(r["client_id"], r["access_token"]).verify_and_margins()
+                    else:
+                        margins = brokers.AngelOneClient(r["api_key"], r["access_token"]).verify_and_margins()
+                    ts = db.now_ist_iso()
+                    conn.execute(
+                        "UPDATE broker_connections SET feed_latency_ms = ?, margin_available = ?, margin_used = ?, last_verified_at = ?, last_error = '', updated_at = ? WHERE id = ?",
+                        (margins["latency_ms"], margins["margin_available"], margins["margin_used"], ts, ts, r["id"]),
+                    )
+                    changed = True
+                    valid.append(code)
+                except Exception as exc:
+                    ts = db.now_ist_iso()
+                    err_s = str(exc)
+                    if _is_auth_error_msg(err_s):
+                        conn.execute(
+                            "UPDATE broker_connections SET status = 'EXPIRED', access_token = '', last_error = ?, updated_at = ? WHERE id = ?",
+                            (f"Daily login required: {err_s}", ts, r["id"]),
+                        )
+                        changed = True
+                        expired.append(code)
+            else:
+                valid.append(code)
+        elif status == "EXPIRED":
+            expired.append(code)
+
+    if changed:
+        conn.commit()
+    return {"refreshed": refreshed, "expired": expired, "valid": valid}
 
 
 def _close_live_broker_position(conn, user_id: int, pos, exit_p: float, reason: str) -> str:
@@ -245,6 +419,7 @@ def _mark_to_market_paper_positions(conn, user_id: int) -> None:
 
 
 def _fetch_live_broker_data(conn, user_id: int) -> dict:
+    _ensure_daily_broker_sessions(conn, user_id)
     rows = conn.execute(
         "SELECT * FROM broker_connections WHERE user_id = ? ORDER BY is_primary DESC, id ASC",
         (user_id,),
@@ -253,6 +428,7 @@ def _fetch_live_broker_data(conn, user_id: int) -> dict:
     live_positions = []
     live_holdings = []
     live_orders = []
+    expired_changed = False
 
     for r in rows:
         item = {
@@ -263,6 +439,14 @@ def _fetch_live_broker_data(conn, user_id: int) -> dict:
             "api_key_masked": _mask_secret(r["api_key"]),
             "has_api_key": bool(r["api_key"]),
             "has_access_token": bool(r["access_token"]),
+            "can_auto_daily_login": bool(
+                r["broker_code"] == "angelone"
+                and r["api_key"]
+                and r["client_id"]
+                and r["password_pin"]
+                and r["totp_secret"]
+            ),
+            "session_stale": is_broker_session_stale(str(r["last_verified_at"] or "")),
             "feed_latency_ms": r["feed_latency_ms"],
             "margin_available": r["margin_available"],
             "margin_used": r["margin_used"],
@@ -283,7 +467,30 @@ def _fetch_live_broker_data(conn, user_id: int) -> dict:
                 live_holdings.extend(client.get_holdings())
                 live_orders.extend(client.get_orders())
             except Exception as exc:
-                item["sync_warning"] = str(exc)
+                err_str = str(exc)
+                item["sync_warning"] = err_str
+                if _is_auth_error_msg(err_str):
+                    if r["broker_code"] == "angelone":
+                        new_jwt = _refresh_angelone_session_if_possible(conn, user_id, r)
+                        if new_jwt:
+                            item["status"] = "CONNECTED"
+                            item["last_error"] = ""
+                            item.pop("sync_warning", None)
+                            expired_changed = True
+                            continue
+                    ts = db.now_ist_iso()
+                    exp_msg = f"Daily login required ({err_str})"
+                    conn.execute(
+                        "UPDATE broker_connections SET status = 'EXPIRED', access_token = '', last_error = ?, updated_at = ? WHERE id = ?",
+                        (exp_msg, ts, r["id"]),
+                    )
+                    item["status"] = "EXPIRED"
+                    item["has_access_token"] = False
+                    item["last_error"] = exp_msg
+                    expired_changed = True
+
+    if expired_changed:
+        conn.commit()
 
     return {
         "brokers": broker_list,
@@ -639,6 +846,67 @@ def _compute_strategy_report(strat: dict, positions: list[dict], today_str: str)
         "equity_curve": equity_curve,
         "daily": [daily_map[k] for k in sorted(daily_map.keys())],
         "trades": formatted_trades[-50:][::-1],
+    }
+
+
+def _deploy_all_paper(conn, user_id: int) -> dict:
+    ts = db.now_ist_iso()
+    cur = conn.execute(
+        "UPDATE strategies SET mode = 'PAPER', updated_at = ? WHERE user_id = ?",
+        (ts, user_id),
+    )
+    conn.execute("UPDATE users SET auto_engine_enabled = 1 WHERE id = ?", (user_id,))
+    market_open, market_label = market_data.is_indian_market_open()
+    db.add_log(
+        conn,
+        user_id,
+        "INFO",
+        "engine",
+        f"Deployed all {cur.rowcount} strategies in PAPER mode · Auto-Engine ON ({market_label})",
+    )
+    conn.commit()
+    return {
+        "ok": True,
+        "deployed_count": cur.rowcount,
+        "auto_engine_enabled": True,
+        "market_open": market_open,
+        "market_status": market_label,
+    }
+
+
+def _deploy_all_live(conn, user_id: int) -> dict:
+    _ensure_daily_broker_sessions(conn, user_id)
+    connected = conn.execute(
+        "SELECT broker_code, display_name FROM broker_connections WHERE user_id = ? AND status = 'CONNECTED' AND access_token != '' ORDER BY is_primary DESC LIMIT 1",
+        (user_id,),
+    ).fetchone()
+    if not connected:
+        raise ValueError(
+            "No broker API is connected for today. Complete Daily Broker Login in Brokers & API before activating All Live."
+        )
+    ts = db.now_ist_iso()
+    cur = conn.execute(
+        "UPDATE strategies SET mode = 'LIVE', updated_at = ? WHERE user_id = ?",
+        (ts, user_id),
+    )
+    conn.execute("UPDATE users SET auto_engine_enabled = 1 WHERE id = ?", (user_id,))
+    market_open, market_label = market_data.is_indian_market_open()
+    db.add_log(
+        conn,
+        user_id,
+        "INFO",
+        "engine",
+        f"Deployed all {cur.rowcount} strategies in LIVE mode via {connected['display_name']} · Auto-Engine ON ({market_label})",
+    )
+    conn.commit()
+    return {
+        "ok": True,
+        "deployed_count": cur.rowcount,
+        "broker_code": connected["broker_code"],
+        "broker_name": connected["display_name"],
+        "auto_engine_enabled": True,
+        "market_open": market_open,
+        "market_status": market_label,
     }
 
 
@@ -1311,13 +1579,17 @@ class RequestHandler(BaseHTTPRequestHandler):
                 code = m_connect.group(1)
                 conn = db.get_conn()
                 try:
-                    client_id = str(body.get("client_id", "")).strip()
-                    api_key = str(body.get("api_key", "")).strip()
-                    api_secret = str(body.get("api_secret", "")).strip()
+                    existing_b = conn.execute(
+                        "SELECT * FROM broker_connections WHERE user_id = ? AND broker_code = ?",
+                        (user_id, code),
+                    ).fetchone()
+                    client_id = str(body.get("client_id", "")).strip() or (existing_b["client_id"] if existing_b else "")
+                    api_key = str(body.get("api_key", "")).strip() or (existing_b["api_key"] if existing_b else "")
+                    api_secret = str(body.get("api_secret", "")).strip() or (existing_b["api_secret"] if existing_b else "")
                     access_token = str(body.get("access_token", "")).strip()
                     request_token = str(body.get("request_token", "")).strip()
-                    password_pin = str(body.get("password_pin", "")).strip()
-                    totp_secret = str(body.get("totp_secret", "")).strip()
+                    password_pin = str(body.get("password_pin", "")).strip() or (existing_b["password_pin"] if existing_b else "")
+                    totp_secret = str(body.get("totp_secret", "")).strip() or (existing_b["totp_secret"] if existing_b else "")
 
                     feed_token = str(body.get("feed_token", "")).strip()
                     if code == "zerodha":
@@ -1434,6 +1706,21 @@ class RequestHandler(BaseHTTPRequestHandler):
                 conn = db.get_conn()
                 try:
                     data = _fetch_live_broker_data(conn, user_id)
+                    data["feed_status"] = live_feed.live_stream.status()
+                    data["instrument_status"] = brokers.instrument_master.status()
+                    self._send_json(200, data)
+                finally:
+                    conn.close()
+                return
+
+            if path == "/api/brokers/daily-login":
+                conn = db.get_conn()
+                try:
+                    summary = _ensure_daily_broker_sessions(conn, user_id, force_refresh=True)
+                    data = _fetch_live_broker_data(conn, user_id)
+                    data["feed_status"] = live_feed.live_stream.status()
+                    data["instrument_status"] = brokers.instrument_master.status()
+                    data["daily_login"] = summary
                     self._send_json(200, data)
                 finally:
                     conn.close()
@@ -1523,6 +1810,22 @@ class RequestHandler(BaseHTTPRequestHandler):
                     db.add_log(conn, user_id, "INFO", slug, f"Imported Python strategy {filename} in PAPER mode")
                     conn.commit()
                     self._send_json(201, {"ok": True, "slug": slug})
+                finally:
+                    conn.close()
+                return
+
+            if path == "/api/strategies/deploy-paper":
+                conn = db.get_conn()
+                try:
+                    self._send_json(200, _deploy_all_paper(conn, user_id))
+                finally:
+                    conn.close()
+                return
+
+            if path == "/api/strategies/deploy-live":
+                conn = db.get_conn()
+                try:
+                    self._send_json(200, _deploy_all_live(conn, user_id))
                 finally:
                     conn.close()
                 return
@@ -1730,7 +2033,15 @@ def _reconcile_live_orders(conn, user_id: int) -> None:
                         (b_status, str(bo.get("text") or bo.get("omsErrorDescription") or b_status), lo["id"]),
                     )
                     db.add_log(conn, user_id, "WARN", lo["strategy_slug"], f"[{code.upper()}] Order #{lo['broker_order_id']} {b_status}")
-        except Exception:
+        except Exception as exc:
+            if _is_auth_error_msg(str(exc)):
+                if code == "angelone" and _refresh_angelone_session_if_possible(conn, user_id, b_row):
+                    continue
+                ts = db.now_ist_iso()
+                conn.execute(
+                    "UPDATE broker_connections SET status = 'EXPIRED', access_token = '', last_error = ?, updated_at = ? WHERE id = ?",
+                    (f"Daily login required ({exc})", ts, b_row["id"]),
+                )
             continue
 
 
@@ -1780,22 +2091,26 @@ def _run_auto_engine_cycle(conn, user_id: int, now_hm: str, today: str, market_o
             continue
 
         is_renko = slug in ("renko_2_blocks", "renko_2_blocks_15m", "renko_3_blocks", "renko_3_blocks_15m")
-        scan_res = market_data.scan_live_option_signals(
-            slug=slug,
-            index_symbol=st["index_symbol"],
-            apply_on=st["apply_on"] or "BOTH",
-            ntz_start=ntz_start,
-            ntz_end=ntz_end,
-            force_execute=False,
-            code_text=st["code_text"],
-            params={
-                "target_pts": 0.0 if is_renko else (st["target_pts"] or 20.0),
-                "sl_pts": 0.0 if is_renko else (st["sl_pts"] or 10.0),
-                "lots": st["lots"] or 2,
-            },
-            timeframe=st["timeframe"] or "5m",
-            strike_mode=st["strike_mode"] or "ITM1_915",
-        )
+        try:
+            scan_res = market_data.scan_live_option_signals(
+                slug=slug,
+                index_symbol=st["index_symbol"],
+                apply_on=st["apply_on"] or "BOTH",
+                ntz_start=ntz_start,
+                ntz_end=ntz_end,
+                force_execute=False,
+                code_text=st["code_text"],
+                params={
+                    "target_pts": 0.0 if is_renko else (st["target_pts"] or 20.0),
+                    "sl_pts": 0.0 if is_renko else (st["sl_pts"] or 10.0),
+                    "lots": st["lots"] or 2,
+                },
+                timeframe=st["timeframe"] or "5m",
+                strike_mode=st["strike_mode"] or "ITM1_915",
+            )
+        except Exception as scan_exc:
+            db.add_log(conn, user_id, "ERROR", slug, f"[AUTO-ENGINE] Scan error: {scan_exc}")
+            continue
         if not scan_res.get("triggered") or not scan_res.get("chosen"):
             continue
 
@@ -1832,6 +2147,11 @@ def _bootstrap_connected_streams_and_masters() -> None:
     try:
         conn = db.get_conn()
         try:
+            uid_rows = conn.execute(
+                "SELECT DISTINCT user_id FROM broker_connections WHERE status IN ('CONNECTED', 'EXPIRED')"
+            ).fetchall()
+            for ur in uid_rows:
+                _ensure_daily_broker_sessions(conn, ur["user_id"])
             row = conn.execute(
                 "SELECT api_key, client_id, access_token, feed_token FROM broker_connections WHERE broker_code = 'angelone' AND status = 'CONNECTED' AND access_token != '' LIMIT 1"
             ).fetchone()
@@ -1851,6 +2171,7 @@ def _bootstrap_connected_streams_and_masters() -> None:
 def _strategy_worker_loop() -> None:
     last_scan_ts = 0.0
     last_reconcile_ts = 0.0
+    last_daily_broker_ts = 0.0
     while True:
         try:
             now_ts = time.time()
@@ -1859,16 +2180,21 @@ def _strategy_worker_loop() -> None:
             market_open, _ = market_data.is_indian_market_open()
             run_scan = (now_ts - last_scan_ts) >= 5.0
             run_reconcile = (now_ts - last_reconcile_ts) >= 20.0
+            run_daily_broker = (now_ts - last_daily_broker_ts) >= 60.0
             if run_scan:
                 last_scan_ts = now_ts
             if run_reconcile:
                 last_reconcile_ts = now_ts
+            if run_daily_broker:
+                last_daily_broker_ts = now_ts
 
             conn = db.get_conn()
             try:
                 users = conn.execute("SELECT id, auto_engine_enabled FROM users").fetchall()
                 for u in users:
                     uid = u["id"]
+                    if run_daily_broker:
+                        _ensure_daily_broker_sessions(conn, uid)
                     _mark_to_market_paper_positions(conn, uid)
                     if run_reconcile:
                         _reconcile_live_orders(conn, uid)
@@ -1877,8 +2203,8 @@ def _strategy_worker_loop() -> None:
                 conn.commit()
             finally:
                 conn.close()
-        except Exception:
-            pass
+        except Exception as worker_exc:
+            print(f"[GammaDeskWorker] Loop error: {worker_exc}", flush=True)
         time.sleep(1.5)
 
 

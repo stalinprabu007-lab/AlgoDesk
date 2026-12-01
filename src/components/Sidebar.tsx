@@ -60,6 +60,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
 }) => {
   const [collapsed, setCollapsed] = useState(true);
   const isConnected = primaryBroker?.status === 'CONNECTED';
+  const isExpired = primaryBroker?.status === 'EXPIRED';
   const totalMargin = (primaryBroker?.margin_available || 0) + (primaryBroker?.margin_used || 0);
   const marginPct =
     isConnected && totalMargin > 0
@@ -182,14 +183,24 @@ export const Sidebar: React.FC<SidebarProps> = ({
               title={
                 isConnected
                   ? `${primaryBroker?.display_name} (${primaryBroker?.client_id})`
+                  : isExpired
+                  ? `${primaryBroker?.display_name} · Daily login required`
                   : `Paper ${formatCompactINR(user.paper_capital)}`
               }
               aria-label="Broker connection"
               className="glass-panel-subtle flex w-full flex-col items-center justify-center gap-0.5 rounded-xl px-1 py-1.5 hover:border-emerald-400/30"
             >
-              <PlugZap className={`h-3.5 w-3.5 ${isConnected ? 'text-emerald-300' : 'text-sky-300'}`} />
-              <span className="text-[10.5px] font-medium leading-tight text-slate-300">
-                {isConnected ? 'Live API' : 'Paper'}
+              <PlugZap
+                className={`h-3.5 w-3.5 ${
+                  isConnected ? 'text-emerald-300' : isExpired ? 'text-amber-300' : 'text-sky-300'
+                }`}
+              />
+              <span
+                className={`text-[10.5px] font-medium leading-tight ${
+                  isExpired ? 'text-amber-300' : 'text-slate-300'
+                }`}
+              >
+                {isConnected ? 'Live API' : isExpired ? 'Expired' : 'Paper'}
               </span>
             </button>
             <button
@@ -215,13 +226,17 @@ export const Sidebar: React.FC<SidebarProps> = ({
             >
               <div className="flex items-center justify-between gap-2">
                 <span className="truncate text-xs font-semibold text-slate-100">
-                  {isConnected ? primaryBroker?.display_name : 'Paper + Live Feed'}
+                  {isConnected || isExpired ? primaryBroker?.display_name : 'Paper + Live Feed'}
                 </span>
-                <span className="font-mono text-[10px] text-emerald-300">{feedLatencyMs}ms</span>
+                <span className={`font-mono text-[10px] ${isExpired ? 'text-amber-300' : 'text-emerald-300'}`}>
+                  {isExpired ? 'EXPIRED' : `${feedLatencyMs}ms`}
+                </span>
               </div>
-              <div className="mt-1 font-mono text-[11px] text-slate-400 tabular-nums">
+              <div className={`mt-1 font-mono text-[11px] tabular-nums ${isExpired ? 'text-amber-200' : 'text-slate-400'}`}>
                 {isConnected
                   ? `${primaryBroker?.client_id || 'LIVE'} · rtt ${primaryBroker?.feed_latency_ms || feedLatencyMs}ms`
+                  : isExpired
+                  ? 'Daily login required (06:00 IST)'
                   : `Paper ${formatCompactINR(user.paper_capital)}`}
               </div>
               <div className="mt-2">
@@ -233,7 +248,11 @@ export const Sidebar: React.FC<SidebarProps> = ({
                 </div>
                 <div className="mt-1 h-1.5 w-full overflow-hidden rounded-full bg-[#091326]">
                   <div
-                    className="h-full rounded-full bg-gradient-to-r from-emerald-400 to-teal-300 transition-all"
+                    className={`h-full rounded-full transition-all ${
+                      isExpired
+                        ? 'bg-gradient-to-r from-amber-400 to-amber-300'
+                        : 'bg-gradient-to-r from-emerald-400 to-teal-300'
+                    }`}
                     style={{ width: `${isConnected ? Math.max(4, marginPct) : 100}%` }}
                   />
                 </div>

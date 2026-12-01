@@ -182,11 +182,13 @@ export interface StrategyRecord {
 export interface BrokerConnection {
   broker_code: 'zerodha' | 'dhan' | 'angelone';
   display_name: string;
-  status: 'CONNECTED' | 'DISCONNECTED' | 'ERROR';
+  status: 'CONNECTED' | 'DISCONNECTED' | 'EXPIRED' | 'ERROR';
   client_id: string;
   api_key_masked: string;
   has_api_key: boolean;
   has_access_token: boolean;
+  can_auto_daily_login?: boolean;
+  session_stale?: boolean;
   feed_latency_ms: number;
   margin_available: number;
   margin_used: number;

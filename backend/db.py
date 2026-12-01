@@ -414,7 +414,7 @@ def init_db() -> None:
                 password_hash TEXT NOT NULL,
                 salt TEXT NOT NULL,
                 paper_capital REAL NOT NULL DEFAULT 1000000.0,
-                auto_engine_enabled INTEGER NOT NULL DEFAULT 0,
+                auto_engine_enabled INTEGER NOT NULL DEFAULT 1,
                 created_at TEXT NOT NULL
             );
 
@@ -557,7 +557,7 @@ def init_db() -> None:
 def _migrate_strategies_schema_and_defaults(conn: sqlite3.Connection) -> None:
     user_cols = {row["name"] for row in conn.execute("PRAGMA table_info(users)").fetchall()}
     if "auto_engine_enabled" not in user_cols:
-        conn.execute("ALTER TABLE users ADD COLUMN auto_engine_enabled INTEGER NOT NULL DEFAULT 0")
+        conn.execute("ALTER TABLE users ADD COLUMN auto_engine_enabled INTEGER NOT NULL DEFAULT 1")
 
     broker_cols = {row["name"] for row in conn.execute("PRAGMA table_info(broker_connections)").fetchall()}
     if "feed_token" not in broker_cols:

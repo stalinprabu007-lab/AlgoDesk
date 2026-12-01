@@ -37,6 +37,8 @@ export const StrategiesPage: React.FC<StrategiesPageProps> = ({
 }) => {
   const [strategies, setStrategies] = useState<StrategyRecord[]>([]);
   const [loading, setLoading] = useState(true);
+  const [deployingPaper, setDeployingPaper] = useState(false);
+  const [deployingLive, setDeployingLive] = useState(false);
   const [modeFilter, setModeFilter] = useState<'ALL' | 'LIVE' | 'PAPER'>('ALL');
   const [stateFilter, setStateFilter] = useState<'ANY' | 'ACTIVE' | 'PAUSED'>('ANY');
   const [indexFilter, setIndexFilter] = useState<'ANY' | 'NIFTY' | 'SENSEX'>('ANY');
@@ -79,12 +81,74 @@ export const StrategiesPage: React.FC<StrategiesPageProps> = ({
     loadStrategies();
   }, []);
 
+  const handleDeployAllPaper = async () => {
+    setDeployingPaper(true);
+    setFeedback(null);
+    try {
+      const res = await apiRequest<{
+        ok: boolean;
+        deployed_count: number;
+        auto_engine_enabled: boolean;
+        market_open: boolean;
+        market_status: string;
+      }>('/api/strategies/deploy-paper', { method: 'POST', body: '{}' });
+      setFeedback({
+        type: 'ok',
+        text: `Activated all ${res.deployed_count} strategies in Paper mode · Auto-Engine ON${
+          res.market_open ? ' (scanning live)' : ` (${res.market_status})`
+        }.`,
+      });
+      await loadStrategies();
+      onRefreshParent();
+    } catch (err) {
+      setFeedback({ type: 'err', text: err instanceof Error ? err.message : 'Could not deploy paper strategies' });
+    } finally {
+      setDeployingPaper(false);
+    }
+  };
+
+  const handleDeployAllLive = async () => {
+    setDeployingLive(true);
+    setFeedback(null);
+    try {
+      const res = await apiRequest<{
+        ok: boolean;
+        deployed_count: number;
+        broker_name: string;
+        auto_engine_enabled: boolean;
+        market_open: boolean;
+        market_status: string;
+      }>('/api/strategies/deploy-live', { method: 'POST', body: '{}' });
+      setFeedback({
+        type: 'ok',
+        text: `Activated all ${res.deployed_count} strategies in LIVE mode via ${res.broker_name} · Auto-Engine ON${
+          res.market_open ? ' (live routing active)' : ` (${res.market_status})`
+        }.`,
+      });
+      await loadStrategies();
+      onRefreshParent();
+    } catch (err) {
+      setFeedback({ type: 'err', text: err instanceof Error ? err.message : 'Could not activate live strategies' });
+    } finally {
+      setDeployingLive(false);
+    }
+  };
+
   const handleModeChange = async (st: StrategyRecord, nextMode: 'LIVE' | 'PAPER' | 'PAUSED') => {
     setFeedback(null);
     try {
       await apiRequest(`/api/strategies/${st.slug}`, {
         method: 'PATCH',
         body: JSON.stringify({ mode: nextMode }),
+      });
+      setFeedback({
+        type: 'ok',
+        text:
+          nextMode === 'LIVE'
+            ? `${st.name} activated in LIVE mode (routes real broker orders).`
+            : nextMode === 'PAPER'
+            ? `${st.name} activated in PAPER mode.`
+            : `${st.name} paused.`,
       });
       await loadStrategies();
       onRefreshParent();
@@ -280,6 +344,26 @@ export const StrategiesPage: React.FC<StrategiesPageProps> = ({
 
           <button
             type="button"
+            onClick={handleDeployAllPaper}
+            disabled={deployingPaper || deployingLive || loading}
+            className="inline-flex items-center gap-1.5 rounded-lg border border-sky-400/35 bg-sky-400/12 px-3 py-1.5 text-xs font-semibold text-sky-200 transition-colors hover:bg-sky-400/20 disabled:opacity-50 whitespace-nowrap shrink-0"
+          >
+            <Play className="h-3.5 w-3.5" />
+            <span>{deployingPaper ? 'Activating…' : 'Activate All Paper'}</span>
+          </button>
+
+          <button
+            type="button"
+            onClick={handleDeployAllLive}
+            disabled={deployingLive || deployingPaper || loading}
+            className="inline-flex items-center gap-1.5 rounded-lg border border-emerald-400/40 bg-emerald-500/15 px-3 py-1.5 text-xs font-semibold text-emerald-200 transition-colors hover:bg-emerald-500/25 disabled:opacity-50 whitespace-nowrap shrink-0"
+          >
+            <Play className="h-3.5 w-3.5" />
+            <span>{deployingLive ? 'Activating…' : 'Activate All Live'}</span>
+          </button>
+
+          <button
+            type="button"
             onClick={() => setImportOpen(true)}
             className="mint-gloss-btn inline-flex items-center gap-1.5 rounded-lg px-3 py-1.5 text-xs font-semibold whitespace-nowrap shrink-0"
           >
@@ -451,38 +535,56 @@ export const StrategiesPage: React.FC<StrategiesPageProps> = ({
                 className="glass-panel flex min-w-0 flex-col justify-between rounded-xl p-3 transition-colors hover:border-emerald-400/30"
               >
                 <div>
-                  {/* Row 1: Index + Mode Switcher + Running State */}
+                  {/* Row 1: Index + Status + Separate Paper & Live Activation Buttons */}
                   <div className="flex items-center justify-between gap-2">
-                    <div className="flex items-center gap-1.5 font-mono text-[11px]">
-                      <span className="font-bold text-slate-200">{st.index_symbol}</span>
-                      <span className="text-slate-600">·</span>
-                      <button
-                        type="button"
-                        onClick={() => handleModeChange(st, st.mode === 'LIVE' ? 'PAPER' : 'LIVE')}
-                        title="Switch between Paper and Live mode"
-                        className={`font-semibold transition-colors ${
-                          st.mode === 'LIVE'
-                            ? 'text-emerald-300 hover:text-emerald-200'
-                            : st.mode === 'PAPER'
-                            ? 'text-sky-300 hover:text-sky-200'
-                            : 'text-slate-400 hover:text-slate-200'
+                    <div className="flex items-center gap-1.5 font-mono text-[10px]">
+                      <span className="text-[11px] font-bold text-slate-200">{st.index_symbol}</span>
+                      <span
+                        className={`rounded px-1.5 py-0.5 font-bold tracking-wider ${
+                          isPaused
+                            ? 'bg-slate-700/60 text-slate-300'
+                            : st.mode === 'LIVE'
+                            ? 'bg-emerald-500/20 text-emerald-300 border border-emerald-400/35'
+                            : 'bg-sky-500/20 text-sky-300 border border-sky-400/35'
                         }`}
                       >
-                        {st.mode === 'PAUSED' ? 'PAPER' : st.mode}
-                      </button>
+                        {isPaused ? 'STOPPED' : 'RUNNING'}
+                      </span>
                     </div>
 
-                    <button
-                      type="button"
-                      onClick={() => handleModeChange(st, isPaused ? 'PAPER' : 'PAUSED')}
-                      className={`rounded px-2 py-0.5 font-mono text-[10px] font-bold tracking-wider transition-colors ${
-                        isPaused
-                          ? 'bg-slate-700/60 text-slate-300 hover:bg-slate-700'
-                          : 'bg-emerald-500/20 text-emerald-300 border border-emerald-400/35 hover:bg-emerald-500/30'
-                      }`}
-                    >
-                      {isPaused ? 'STOPPED' : 'RUNNING'}
-                    </button>
+                    <div className="flex items-center gap-1 shrink-0 font-mono text-[10px]">
+                      <button
+                        type="button"
+                        aria-label={`Activate Paper for ${st.name}`}
+                        aria-pressed={st.mode === 'PAPER'}
+                        onClick={() => handleModeChange(st, 'PAPER')}
+                        title="Activate Paper trading for this strategy"
+                        className={`inline-flex items-center gap-1 rounded px-2 py-0.5 font-semibold transition-colors whitespace-nowrap ${
+                          st.mode === 'PAPER'
+                            ? 'border border-sky-400/50 bg-sky-500/25 text-sky-200'
+                            : 'border border-slate-400/20 bg-slate-900/50 text-slate-400 hover:border-sky-400/35 hover:text-sky-200'
+                        }`}
+                      >
+                        <Play className="h-2.5 w-2.5" />
+                        <span>Paper</span>
+                      </button>
+
+                      <button
+                        type="button"
+                        aria-label={`Activate Live for ${st.name}`}
+                        aria-pressed={st.mode === 'LIVE'}
+                        onClick={() => handleModeChange(st, 'LIVE')}
+                        title="Activate Live broker trading for this strategy"
+                        className={`inline-flex items-center gap-1 rounded px-2 py-0.5 font-semibold transition-colors whitespace-nowrap ${
+                          st.mode === 'LIVE'
+                            ? 'border border-emerald-400/50 bg-emerald-500/25 text-emerald-200'
+                            : 'border border-slate-400/20 bg-slate-900/50 text-slate-400 hover:border-emerald-400/35 hover:text-emerald-200'
+                        }`}
+                      >
+                        <Play className="h-2.5 w-2.5" />
+                        <span>Live</span>
+                      </button>
+                    </div>
                   </div>
 
                   {/* Row 2: Strategy Title + Quiet Unboxed Config Strip */}
@@ -605,20 +707,22 @@ export const StrategiesPage: React.FC<StrategiesPageProps> = ({
                 {/* Row 7: Quiet Footer + Compact Single-Line Actions */}
                 <div className="mt-2.5 flex items-center justify-between gap-1 border-t border-slate-400/12 pt-2">
                   <div className="flex items-center gap-1 shrink-0">
-                    <button
-                      type="button"
-                      onClick={() => handleModeChange(st, isPaused ? 'PAPER' : 'PAUSED')}
-                      title={isPaused ? 'Resume strategy' : 'Pause strategy'}
-                      aria-label={isPaused ? `Resume ${st.name}` : `Pause ${st.name}`}
-                      className="inline-flex h-7 items-center gap-1 rounded-md border border-slate-400/15 bg-slate-900/50 px-1.5 text-[11px] font-medium text-slate-200 hover:border-slate-300/35 hover:text-white whitespace-nowrap"
-                    >
-                      {isPaused ? (
-                        <Play className="h-3 w-3 text-sky-300" />
-                      ) : (
+                    {!isPaused ? (
+                      <button
+                        type="button"
+                        onClick={() => handleModeChange(st, 'PAUSED')}
+                        title="Pause strategy"
+                        aria-label={`Pause ${st.name}`}
+                        className="inline-flex h-7 items-center gap-1 rounded-md border border-slate-400/15 bg-slate-900/50 px-1.5 text-[11px] font-medium text-slate-200 hover:border-slate-300/35 hover:text-white whitespace-nowrap"
+                      >
                         <Pause className="h-3 w-3 text-emerald-300" />
-                      )}
-                      <span>{isPaused ? 'Run' : 'Pause'}</span>
-                    </button>
+                        <span>Pause</span>
+                      </button>
+                    ) : (
+                      <span className="inline-flex h-7 items-center rounded-md border border-slate-400/12 bg-slate-900/40 px-2 font-mono text-[10px] text-slate-400 whitespace-nowrap">
+                        Paused
+                      </span>
+                    )}
 
                     <button
                       type="button"

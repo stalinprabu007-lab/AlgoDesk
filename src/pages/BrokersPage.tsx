@@ -13,6 +13,11 @@ interface BrokerSyncResponse {
   brokers: BrokerConnection[];
   feed_status?: FeedStatus;
   instrument_status?: InstrumentStatus;
+  daily_login?: {
+    refreshed: string[];
+    expired: string[];
+    valid: string[];
+  };
   live_positions: Array<{
     broker: string;
     symbol: string;
@@ -31,6 +36,7 @@ export const BrokersPage: React.FC<BrokersPageProps> = ({ paperCapital, onRefres
   const [data, setData] = useState<BrokerSyncResponse | null>(null);
   const [loading, setLoading] = useState(true);
   const [syncing, setSyncing] = useState(false);
+  const [dailyLoggingIn, setDailyLoggingIn] = useState(false);
   const [activeTab, setActiveTab] = useState<'positions' | 'holdings' | 'orders' | 'paper'>('positions');
   const [statusMsg, setStatusMsg] = useState<{ type: 'ok' | 'err'; text: string } | null>(null);
 
@@ -105,6 +111,31 @@ export const BrokersPage: React.FC<BrokersPageProps> = ({ paperCapital, onRefres
       setStatusMsg({ type: 'err', text: err instanceof Error ? err.message : 'Sync failed' });
     } finally {
       setSyncing(false);
+    }
+  };
+
+  const handleDailyLogin = async () => {
+    setDailyLoggingIn(true);
+    setStatusMsg(null);
+    try {
+      const res = await apiRequest<BrokerSyncResponse>('/api/brokers/daily-login', { method: 'POST', body: '{}' });
+      setData(res);
+      const dl = res.daily_login || { refreshed: [], expired: [], valid: [] };
+      const parts: string[] = [];
+      if (dl.refreshed.length) parts.push(`Refreshed: ${dl.refreshed.map((b) => b.toUpperCase()).join(', ')}`);
+      if (dl.valid.length) parts.push(`Verified today: ${dl.valid.map((b) => b.toUpperCase()).join(', ')}`);
+      if (dl.expired.length) parts.push(`Re-login required: ${dl.expired.map((b) => b.toUpperCase()).join(', ')}`);
+      setStatusMsg({
+        type: dl.expired.length && !dl.refreshed.length && !dl.valid.length ? 'err' : 'ok',
+        text: parts.length
+          ? parts.join(' · ')
+          : 'No saved broker sessions found. Enter your broker credentials below to complete daily login.',
+      });
+      onRefreshParent();
+    } catch (err) {
+      setStatusMsg({ type: 'err', text: err instanceof Error ? err.message : 'Daily broker login check failed' });
+    } finally {
+      setDailyLoggingIn(false);
     }
   };
 
@@ -199,8 +230,14 @@ export const BrokersPage: React.FC<BrokersPageProps> = ({ paperCapital, onRefres
   const brokerByCode = (code: 'zerodha' | 'dhan' | 'angelone') =>
     data?.brokers.find((b) => b.broker_code === code);
 
+  const formatVerifiedIst = (iso?: string) => {
+    if (!iso) return '';
+    return `${iso.slice(0, 16).replace('T', ' ')} IST`;
+  };
+
   const renderStatusHeader = (b: BrokerConnection | undefined, fallbackTitle: string, subtitle: string) => {
     const isConnected = b?.status === 'CONNECTED';
+    const isExpired = b?.status === 'EXPIRED';
     const isError = b?.status === 'ERROR';
     return (
       <div className="mb-4 flex items-start justify-between gap-2 border-b border-slate-400/15 pb-3">
@@ -212,6 +249,10 @@ export const BrokersPage: React.FC<BrokersPageProps> = ({ paperCapital, onRefres
           {isConnected ? (
             <span className="inline-flex items-center gap-1 text-emerald-300">
               <CheckCircle2 className="h-3.5 w-3.5" /> CONNECTED
+            </span>
+          ) : isExpired ? (
+            <span className="inline-flex items-center gap-1 text-amber-300">
+              <AlertTriangle className="h-3.5 w-3.5" /> EXPIRED · LOGIN REQ
             </span>
           ) : isError ? (
             <span className="inline-flex items-center gap-1 text-rose-400">
@@ -228,6 +269,7 @@ export const BrokersPage: React.FC<BrokersPageProps> = ({ paperCapital, onRefres
   const zBroker = brokerByCode('zerodha');
   const dBroker = brokerByCode('dhan');
   const aBroker = brokerByCode('angelone');
+  const angelHasEmptyInputs = !aApiKey.trim() && !aClientCode.trim() && !aPin.trim() && !aTotpSecret.trim() && !aJwtToken.trim();
 
   return (
     <div className="space-y-6">
@@ -235,18 +277,29 @@ export const BrokersPage: React.FC<BrokersPageProps> = ({ paperCapital, onRefres
         <div>
           <h1 className="text-2xl font-bold tracking-tight text-white">Brokers &amp; Live API</h1>
           <p className="mt-1 text-xs text-slate-400">
-            Connect Zerodha Kite Connect v3, Dhan HQ v2, and Angel One SmartAPI for live order routing and cross-broker portfolio tracking.
+            Connect Zerodha Kite Connect v3, Dhan HQ v2, and Angel One SmartAPI for daily 06:00 IST token refresh and live order routing.
           </p>
         </div>
-        <button
-          type="button"
-          onClick={handleSync}
-          disabled={syncing || loading}
-          className="flex items-center gap-2 rounded-lg border border-slate-400/20 bg-slate-900/50 px-3.5 py-2 text-xs font-medium text-slate-200 transition-colors hover:border-emerald-400/35 hover:text-white disabled:opacity-50 whitespace-nowrap shrink-0"
-        >
-          <RefreshCw className={`h-3.5 w-3.5 ${syncing ? 'animate-spin text-emerald-300' : ''}`} />
-          <span>Sync Live Portfolio</span>
-        </button>
+        <div className="flex flex-wrap items-center gap-2">
+          <button
+            type="button"
+            onClick={handleDailyLogin}
+            disabled={dailyLoggingIn || loading}
+            className="flex items-center gap-2 rounded-lg border border-sky-400/35 bg-sky-400/12 px-3.5 py-2 text-xs font-semibold text-sky-200 transition-colors hover:bg-sky-400/20 disabled:opacity-50 whitespace-nowrap shrink-0"
+          >
+            <KeyRound className={`h-3.5 w-3.5 ${dailyLoggingIn ? 'animate-pulse text-sky-300' : ''}`} />
+            <span>{dailyLoggingIn ? 'Checking Daily Sessions…' : 'Daily Broker Login'}</span>
+          </button>
+          <button
+            type="button"
+            onClick={handleSync}
+            disabled={syncing || loading}
+            className="flex items-center gap-2 rounded-lg border border-slate-400/20 bg-slate-900/50 px-3.5 py-2 text-xs font-medium text-slate-200 transition-colors hover:border-emerald-400/35 hover:text-white disabled:opacity-50 whitespace-nowrap shrink-0"
+          >
+            <RefreshCw className={`h-3.5 w-3.5 ${syncing ? 'animate-spin text-emerald-300' : ''}`} />
+            <span>Sync Live Portfolio</span>
+          </button>
+        </div>
       </div>
 
       {statusMsg && (
@@ -315,9 +368,19 @@ export const BrokersPage: React.FC<BrokersPageProps> = ({ paperCapital, onRefres
                   <span>User {zBroker.client_id || 'Verified'}</span>
                   <span>RTT {zBroker.feed_latency_ms}ms</span>
                 </div>
+                {zBroker.last_verified_at && (
+                  <div className="mt-1 text-[10px] text-slate-400">
+                    Last login: {formatVerifiedIst(zBroker.last_verified_at)}
+                  </div>
+                )}
               </div>
             )}
-            {zBroker?.last_error && (
+            {zBroker?.status === 'EXPIRED' && (
+              <div className="mb-3 rounded border border-amber-400/30 bg-amber-400/10 px-2.5 py-1.5 text-[11px] text-amber-200">
+                Today&apos;s Kite session expired (06:00 IST reset). Paste a new Request Token or Access Token to complete daily login.
+              </div>
+            )}
+            {zBroker?.last_error && zBroker?.status !== 'EXPIRED' && (
               <div className="mb-3 rounded border border-rose-400/25 bg-rose-400/10 px-2.5 py-1.5 text-[11px] text-rose-300">
                 {zBroker.last_error}
               </div>
@@ -393,9 +456,9 @@ export const BrokersPage: React.FC<BrokersPageProps> = ({ paperCapital, onRefres
             >
               <ExternalLink className="h-3.5 w-3.5" />
             </button>
-            {zBroker?.status === 'CONNECTED' && (
+            {(zBroker?.status === 'CONNECTED' || zBroker?.status === 'EXPIRED') && (
               <>
-                {!zBroker.is_primary && (
+                {zBroker?.status === 'CONNECTED' && !zBroker.is_primary && (
                   <button
                     type="button"
                     onClick={() => handleSetPrimary('zerodha')}
@@ -431,9 +494,19 @@ export const BrokersPage: React.FC<BrokersPageProps> = ({ paperCapital, onRefres
                   <span>Client {dBroker.client_id}</span>
                   <span>RTT {dBroker.feed_latency_ms}ms</span>
                 </div>
+                {dBroker.last_verified_at && (
+                  <div className="mt-1 text-[10px] text-slate-400">
+                    Last login: {formatVerifiedIst(dBroker.last_verified_at)}
+                  </div>
+                )}
               </div>
             )}
-            {dBroker?.last_error && (
+            {dBroker?.status === 'EXPIRED' && (
+              <div className="mb-3 rounded border border-amber-400/30 bg-amber-400/10 px-2.5 py-1.5 text-[11px] text-amber-200">
+                Today&apos;s Dhan token expired (06:00 IST reset). Paste a fresh JWT token to complete daily login.
+              </div>
+            )}
+            {dBroker?.last_error && dBroker?.status !== 'EXPIRED' && (
               <div className="mb-3 rounded border border-rose-400/25 bg-rose-400/10 px-2.5 py-1.5 text-[11px] text-rose-300">
                 {dBroker.last_error}
               </div>
@@ -472,9 +545,9 @@ export const BrokersPage: React.FC<BrokersPageProps> = ({ paperCapital, onRefres
             >
               {busyBroker === 'dhan' ? 'Verifying…' : 'Connect Dhan HQ'}
             </button>
-            {dBroker?.status === 'CONNECTED' && (
+            {(dBroker?.status === 'CONNECTED' || dBroker?.status === 'EXPIRED') && (
               <>
-                {!dBroker.is_primary && (
+                {dBroker?.status === 'CONNECTED' && !dBroker.is_primary && (
                   <button
                     type="button"
                     onClick={() => handleSetPrimary('dhan')}
@@ -510,9 +583,21 @@ export const BrokersPage: React.FC<BrokersPageProps> = ({ paperCapital, onRefres
                   <span>Client {aBroker.client_id}</span>
                   <span>RTT {aBroker.feed_latency_ms}ms</span>
                 </div>
+                {aBroker.last_verified_at && (
+                  <div className="mt-1 text-[10px] text-slate-400">
+                    Last login: {formatVerifiedIst(aBroker.last_verified_at)}
+                  </div>
+                )}
               </div>
             )}
-            {aBroker?.last_error && (
+            {aBroker?.status === 'EXPIRED' && (
+              <div className="mb-3 rounded border border-amber-400/30 bg-amber-400/10 px-2.5 py-1.5 text-[11px] text-amber-200">
+                {aBroker.can_auto_daily_login
+                  ? 'Daily session expired (06:00 IST). Click 1-Click Daily Login below using your saved TOTP credentials.'
+                  : 'Daily Angel One session expired (06:00 IST reset). Re-authenticate below for today.'}
+              </div>
+            )}
+            {aBroker?.last_error && aBroker?.status !== 'EXPIRED' && (
               <div className="mb-3 rounded border border-rose-400/25 bg-rose-400/10 px-2.5 py-1.5 text-[11px] text-rose-300">
                 {aBroker.last_error}
               </div>
@@ -591,11 +676,15 @@ export const BrokersPage: React.FC<BrokersPageProps> = ({ paperCapital, onRefres
               disabled={busyBroker === 'angelone'}
               className="mint-gloss-btn flex-1 rounded-lg px-3 py-2 text-xs font-semibold disabled:opacity-50"
             >
-              {busyBroker === 'angelone' ? 'Verifying…' : 'Connect Angel One'}
+              {busyBroker === 'angelone'
+                ? 'Verifying…'
+                : aBroker?.can_auto_daily_login && angelHasEmptyInputs
+                ? '1-Click Daily Login'
+                : 'Connect Angel One'}
             </button>
-            {aBroker?.status === 'CONNECTED' && (
+            {(aBroker?.status === 'CONNECTED' || aBroker?.status === 'EXPIRED') && (
               <>
-                {!aBroker.is_primary && (
+                {aBroker?.status === 'CONNECTED' && !aBroker.is_primary && (
                   <button
                     type="button"
                     onClick={() => handleSetPrimary('angelone')}
