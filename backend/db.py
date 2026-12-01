@@ -389,7 +389,21 @@ def now_ist_time() -> str:
     return now_ist().strftime("%H:%M:%S")
 
 
-def get_conn() -> sqlite3.Connection:
+def _quarantine_corrupt_db() -> None:
+    stamp = now_ist().strftime("%Y%m%d-%H%M%S")
+    for suffix in ("", "-wal", "-shm", "-journal"):
+        path = f"{DB_PATH}{suffix}"
+        if os.path.exists(path):
+            try:
+                os.replace(path, f"{DB_PATH}.corrupt.{stamp}{suffix}")
+            except OSError:
+                try:
+                    os.remove(path)
+                except OSError:
+                    pass
+
+
+def _open_conn() -> sqlite3.Connection:
     os.makedirs(os.path.dirname(os.path.abspath(DB_PATH)), exist_ok=True)
     conn = sqlite3.connect(DB_PATH, timeout=15.0, check_same_thread=False)
     conn.row_factory = sqlite3.Row
@@ -402,9 +416,24 @@ def get_conn() -> sqlite3.Connection:
     return conn
 
 
-def init_db() -> None:
-    conn = get_conn()
+def get_conn() -> sqlite3.Connection:
     try:
+        return _open_conn()
+    except sqlite3.DatabaseError as exc:
+        msg = str(exc).lower()
+        if "not a database" in msg or "malformed" in msg:
+            _quarantine_corrupt_db()
+            init_db()
+            return _open_conn()
+        raise
+
+
+def _init_db_once() -> None:
+    conn = _open_conn()
+    try:
+        qc = conn.execute("PRAGMA quick_check(1);").fetchone()
+        if not qc or str(qc[0]).lower() != "ok":
+            raise sqlite3.DatabaseError(f"integrity check failed: {qc[0] if qc else 'unknown'}")
         conn.executescript(
             """
             CREATE TABLE IF NOT EXISTS users (
@@ -552,6 +581,18 @@ def init_db() -> None:
         conn.commit()
     finally:
         conn.close()
+
+
+def init_db() -> None:
+    try:
+        _init_db_once()
+    except sqlite3.DatabaseError as exc:
+        msg = str(exc).lower()
+        if "not a database" in msg or "malformed" in msg or "integrity check failed" in msg:
+            _quarantine_corrupt_db()
+            _init_db_once()
+        else:
+            raise
 
 
 def _migrate_strategies_schema_and_defaults(conn: sqlite3.Connection) -> None:

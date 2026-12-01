@@ -45,6 +45,17 @@ fi
 mkdir -p "$APP_DIR" "$DATA_DIR" "$BACKUP_DIR"
 
 echo "==> [4/7] Syncing AlgoDesk and building production frontend..."
+systemctl stop algodesk >/dev/null 2>&1 || true
+
+if [ -f "$DATA_DIR/gammadesk.db" ]; then
+  if ! sqlite3 "$DATA_DIR/gammadesk.db" "PRAGMA quick_check;" 2>/dev/null | grep -qx "ok"; then
+    CORRUPT_TS="$(date +%F-%H%M%S)"
+    echo "Warning: Existing $DATA_DIR/gammadesk.db failed integrity check; moving aside to $BACKUP_DIR/corrupt-$CORRUPT_TS/"
+    mkdir -p "$BACKUP_DIR/corrupt-$CORRUPT_TS"
+    mv "$DATA_DIR"/gammadesk.db* "$BACKUP_DIR/corrupt-$CORRUPT_TS/" 2>/dev/null || true
+  fi
+fi
+
 rsync -a --delete \
   --exclude node_modules \
   --exclude dist \
@@ -61,9 +72,15 @@ chown -R algodesk:algodesk "$APP_DIR" "$DATA_DIR" "$BACKUP_DIR"
 
 echo "==> [5/7] Installing systemd service and Caddy reverse proxy..."
 cp "$APP_DIR/deploy/algodesk.service" /etc/systemd/system/algodesk.service
-cp "$APP_DIR/deploy/Caddyfile" /etc/caddy/Caddyfile
+if [ -n "${DOMAIN:-}" ]; then
+  sed "s|^:80 {|${DOMAIN} {|" "$APP_DIR/deploy/Caddyfile" > /etc/caddy/Caddyfile
+  echo "Configured Caddy automatic HTTPS for domain: $DOMAIN"
+else
+  cp "$APP_DIR/deploy/Caddyfile" /etc/caddy/Caddyfile
+fi
 systemctl daemon-reload
-systemctl enable --now algodesk
+systemctl enable algodesk
+systemctl restart algodesk
 systemctl enable --now caddy
 systemctl restart caddy
 
@@ -79,6 +96,14 @@ ufw allow 443/tcp >/dev/null
 ufw --force enable >/dev/null
 
 echo ""
+echo "Waiting for AlgoDesk service to start..."
+for i in $(seq 1 15); do
+  if curl -fsS http://127.0.0.1:3000/api/health >/dev/null 2>&1; then
+    break
+  fi
+  sleep 1
+done
+
 echo "AlgoDesk is live! Health check:"
 curl -fsS http://127.0.0.1:3000/api/health && echo ""
 echo "Access remotely via your Google Cloud VM External IP (http://<EXTERNAL_IP>) or configured domain."

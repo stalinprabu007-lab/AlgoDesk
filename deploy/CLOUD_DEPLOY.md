@@ -37,6 +37,14 @@ sudo journalctl -u algodesk -f
 ```
 Open `http://<YOUR_VM_EXTERNAL_IP>` from any phone or laptop. (For HTTPS without a domain, you can map a free subdomain via DuckDNS/Cloudflare to your VM IP and replace `:80` in `/etc/caddy/Caddyfile` with `yourname.duckdns.org`, then run `sudo systemctl reload caddy`.)
 
+### 4. Updating Your Live SSH Server Later
+Upload your new downloaded `.zip` via SSH-in-browser **UPLOAD FILE** (or `git pull` if using GitHub), then run:
+```bash
+rm -rf ~/algodesk && mkdir -p ~/algodesk && unzip -oq ~/gammadesk.zip -d ~/algodesk
+cd ~/algodesk && sudo bash deploy/gcp-free-tier-setup.sh
+```
+Your SQLite trading database in `/var/lib/algodesk/gammadesk.db` is preserved automatically during updates.
+
 ---
 
 ## Option B: Google Cloud Run Free Tier (`asia-south1` Mumbai)

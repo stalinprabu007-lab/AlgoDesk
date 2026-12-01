@@ -1223,6 +1223,22 @@ def evaluate_signal(option_candles, indicators, params):
             finally:
                 conn.close()
 
+    def test_corrupt_db_auto_recovery(self) -> None:
+        orig_db = db.DB_PATH
+        with tempfile.TemporaryDirectory() as tmp:
+            bad_db = os.path.join(tmp, "gammadesk.db")
+            with open(bad_db, "wb") as f:
+                f.write(b"NOT A VALID SQLITE DATABASE HEADER\x00\x01\x02")
+            db.DB_PATH = bad_db
+            try:
+                db.init_db()
+                created = db.create_user("recover@gammadesk.in", "Recover Trader", "Secret123!")
+                self.assertEqual(created["user"]["email"], "recover@gammadesk.in")
+                corrupt_backups = [p for p in os.listdir(tmp) if ".corrupt." in p]
+                self.assertTrue(len(corrupt_backups) >= 1)
+            finally:
+                db.DB_PATH = orig_db
+
 
 if __name__ == "__main__":
     unittest.main()
