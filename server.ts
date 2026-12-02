@@ -14,8 +14,10 @@ const PYTHON_URL = `http://127.0.0.1:${PYTHON_PORT}`;
 const PORT = Number(process.env.PORT || 3000);
 
 let pythonProc: ChildProcess | null = null;
+let isShuttingDown = false;
 
 function startPythonEngine(): void {
+  if (isShuttingDown) return;
   const engineScript = path.join(__dirname, 'backend', 'engine.py');
   pythonProc = spawn('python3', [engineScript], {
     env: { ...process.env, PYTHON_ENGINE_PORT: String(PYTHON_PORT) },
@@ -23,7 +25,7 @@ function startPythonEngine(): void {
   });
 
   pythonProc.on('exit', (code, signal) => {
-    if (code !== 0 && signal !== 'SIGTERM' && signal !== 'SIGINT') {
+    if (!isShuttingDown && code !== 0 && signal !== 'SIGTERM' && signal !== 'SIGINT') {
       console.error(`Python engine exited unexpectedly (${code || signal}), restarting in 1s...`);
       setTimeout(startPythonEngine, 1000);
     }
@@ -49,10 +51,23 @@ async function main() {
   await waitForPythonHealth();
 
   const cleanup = () => {
-    if (pythonProc && !pythonProc.killed) {
-      pythonProc.kill('SIGTERM');
+    if (isShuttingDown) return;
+    isShuttingDown = true;
+    const proc = pythonProc;
+    if (proc && !proc.killed && proc.exitCode === null) {
+      let finished = false;
+      const done = () => {
+        if (!finished) {
+          finished = true;
+          process.exit(0);
+        }
+      };
+      proc.once('exit', done);
+      proc.kill('SIGTERM');
+      setTimeout(done, 1500);
+    } else {
+      process.exit(0);
     }
-    process.exit(0);
   };
   process.on('SIGINT', cleanup);
   process.on('SIGTERM', cleanup);

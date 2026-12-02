@@ -1235,20 +1235,36 @@ def evaluate_signal(option_candles, indicators, params):
                 conn.close()
 
     def test_corrupt_db_auto_recovery(self) -> None:
+        import sqlite3 as _sqlite3
+
         orig_db = db.DB_PATH
         with tempfile.TemporaryDirectory() as tmp:
             bad_db = os.path.join(tmp, "gammadesk.db")
             with open(bad_db, "wb") as f:
                 f.write(b"NOT A VALID SQLITE DATABASE HEADER\x00\x01\x02")
             db.DB_PATH = bad_db
+            db._LAST_RECOVER_TS = 0.0
             try:
                 db.init_db()
                 created = db.create_user("recover@gammadesk.in", "Recover Trader", "Secret123!")
                 self.assertEqual(created["user"]["email"], "recover@gammadesk.in")
                 corrupt_backups = [p for p in os.listdir(tmp) if ".corrupt." in p]
                 self.assertTrue(len(corrupt_backups) >= 1)
+
+                # Simulate mid-flight malformed DB error during worker loop
+                with open(bad_db, "wb") as f:
+                    f.write(b"CORRUPTED MID-FLIGHT IMAGE\x00\x00")
+                db._LAST_RECOVER_TS = 0.0
+                recovered = db.recover_if_corrupt(_sqlite3.DatabaseError("database disk image is malformed"))
+                self.assertTrue(recovered)
+                conn = db.get_conn()
+                try:
+                    self.assertEqual(conn.execute("PRAGMA quick_check(1);").fetchone()[0], "ok")
+                finally:
+                    conn.close()
             finally:
                 db.DB_PATH = orig_db
+                db._LAST_RECOVER_TS = 0.0
 
     def test_warm_option_subscriptions_populates_watched_tokens(self) -> None:
         orig_watched = dict(live_feed.live_stream._watched_options)
@@ -1922,6 +1938,163 @@ def evaluate_signal(option_candles, indicators, params):
         self.assertEqual(bt_pdc["trades"][0]["date"], d2)
         self.assertEqual(bt_pdc["trades"][0]["target"], 0.0)
         self.assertEqual(bt_pdc["trades"][0]["sl"], 0.0)
+
+    def test_live_trade_tick_rounding_reconcile_and_renko_atr_execution(self) -> None:
+        from unittest import mock
+
+        orig_db = db.DB_PATH
+        with tempfile.TemporaryDirectory() as tmp:
+            db.DB_PATH = os.path.join(tmp, "live_exec.db")
+            db.init_db()
+            created = db.create_user("live@gammadesk.in", "Live Trader", "Secret123!")
+            uid = created["user"]["id"]
+            today_str = db.now_ist().strftime("%Y-%m-%d")
+
+            tmp_master = brokers.InstrumentMasterCache(cache_path=os.path.join(tmp, "live_master.json"))
+            tmp_master.load_from_rows(
+                [
+                    {
+                        "token": "51101",
+                        "symbol": "NIFTY08DEC2625650CE",
+                        "name": "NIFTY",
+                        "expiry": "08DEC2026",
+                        "strike": "2565000.000000",
+                        "lotsize": "65",
+                        "instrumenttype": "OPTIDX",
+                        "exch_seg": "NFO",
+                    }
+                ]
+            )
+
+            placed_orders = []
+
+            def fake_place(self_client, exchange, tradingsymbol, symboltoken, side, qty, order_type, price=0.0, product_type="INTRADAY"):
+                placed_orders.append({
+                    "exchange": exchange,
+                    "tradingsymbol": tradingsymbol,
+                    "symboltoken": symboltoken,
+                    "side": side,
+                    "qty": qty,
+                    "order_type": order_type,
+                    "price": price,
+                })
+                return {"order_id": f"AO{len(placed_orders)}", "latency_ms": 12}
+
+            conn = db.get_conn()
+            try:
+                ts_now = db.now_ist_iso()
+                conn.execute(
+                    """
+                    UPDATE broker_connections
+                    SET status = 'CONNECTED', api_key = 'k1', client_id = 'C1', access_token = 'jwt1', last_verified_at = ?
+                    WHERE user_id = ? AND broker_code = 'angelone'
+                    """,
+                    (ts_now, uid),
+                )
+                conn.execute(
+                    "UPDATE strategies SET mode = 'LIVE' WHERE user_id = ? AND slug IN ('renko_atr_5m', 'pdc_renko_atr_5m')",
+                    (uid,),
+                )
+                conn.execute(
+                    "UPDATE strategies SET mode = 'PAUSED' WHERE user_id = ? AND slug NOT IN ('renko_atr_5m')",
+                    (uid,),
+                )
+                conn.commit()
+
+                # 1. Verify LIVE auto-engine entry on renko_atr_5m rounds limit price to 0.05 tick
+                scan_payload = {
+                    "triggered": True,
+                    "chosen": {
+                        "option_type": "CE",
+                        "strike": 25650,
+                        "contract_symbol": "NIFTY 25650 CE",
+                        "reason": "3 continuous ATR14 (5.00pt) Green Renko blocks -> 4th green block entry",
+                        "strength": 20.0,
+                        "ltp": 226.13,
+                    },
+                }
+                with mock.patch.object(brokers, "instrument_master", tmp_master), mock.patch.object(
+                    live_feed.live_stream, "get_snapshot", return_value={"tickers": {"NIFTY": {"price": 25700.0}, "INDIAVIX": {"price": 14.0}}}
+                ), mock.patch.object(
+                    live_feed.live_stream, "get_option_ltp", return_value=(226.13, "live_bs_tick")
+                ), mock.patch.object(
+                    market_data, "scan_live_option_signals", return_value=scan_payload
+                ), mock.patch.object(
+                    brokers.AngelOneClient, "place_order", fake_place
+                ):
+                    placed = engine._run_auto_engine_cycle(conn, uid, "09:40", today_str, True)
+                self.assertEqual(placed, 1)
+                self.assertEqual(len(placed_orders), 1)
+                self.assertEqual(placed_orders[0]["side"], "BUY")
+                self.assertEqual(placed_orders[0]["symboltoken"], "51101")
+                # 226.13 + 0.50 = 226.63 -> rounded to 0.05 tick = 226.65
+                self.assertEqual(placed_orders[0]["price"], 226.65)
+
+                # 2. Verify MTM red-block exit triggers LIVE SELL with 0.05 tick rounding
+                conn.execute("UPDATE positions SET entry_time = '09:40' WHERE user_id = ? AND mode = 'LIVE'", (uid,))
+                conn.commit()
+                red_bars = [
+                    {"ts": 1, "time": "09:15", "hhmm": "09:15", "date": today_str, "open": 210.0, "high": 227.0, "low": 209.0, "close": 226.0, "volume": 100},
+                    {"ts": 2, "time": "09:45", "hhmm": "09:45", "date": today_str, "open": 226.0, "high": 226.0, "low": 214.0, "close": 215.0, "volume": 100},
+                ]
+                with mock.patch.object(brokers, "instrument_master", tmp_master), mock.patch.object(
+                    live_feed.live_stream, "get_option_ltp", return_value=(220.33, "angelone_ws")
+                ), mock.patch.object(
+                    market_data, "is_indian_market_open", return_value=(True, "Market open")
+                ), mock.patch.object(
+                    market_data,
+                    "get_option_ohlc_candles",
+                    return_value={"session_date": today_str, "candles": red_bars, "indicators": {"renko_atr_brick_size": 5.0}},
+                ), mock.patch.object(
+                    brokers.AngelOneClient, "place_order", fake_place
+                ):
+                    engine._mark_to_market_paper_positions(conn, uid)
+                self.assertEqual(len(placed_orders), 2)
+                self.assertEqual(placed_orders[1]["side"], "SELL")
+                # 220.33 - 0.50 = 219.83 -> rounded to 0.05 tick = 219.85
+                self.assertEqual(placed_orders[1]["price"], 219.85)
+                pos_closed = conn.execute("SELECT status FROM positions WHERE user_id = ? AND mode = 'LIVE'", (uid,)).fetchone()
+                self.assertEqual(pos_closed["status"], "CLOSED")
+
+                # 3. Verify _reconcile_live_orders closes local OPEN LIVE position when broker rejects BUY
+                with mock.patch.object(brokers, "instrument_master", tmp_master), mock.patch.object(
+                    live_feed.live_stream, "get_snapshot", return_value={"tickers": {"NIFTY": {"price": 25700.0}, "INDIAVIX": {"price": 14.0}}}
+                ), mock.patch.object(
+                    live_feed.live_stream, "get_option_ltp", return_value=(230.0, "angelone_ws")
+                ), mock.patch.object(
+                    brokers.AngelOneClient, "place_order", fake_place
+                ):
+                    rej_res = engine._place_order_core(
+                        conn,
+                        uid,
+                        {
+                            "mode": "LIVE",
+                            "broker_code": "angelone",
+                            "strategy_slug": "orb_breakout",
+                            "index_symbol": "NIFTY",
+                            "strike": 25650,
+                            "option_type": "CE",
+                            "side": "BUY",
+                            "order_type": "LIMIT",
+                            "price": 230.50,
+                            "lots": 2,
+                        },
+                    )
+                with mock.patch.object(
+                    brokers.AngelOneClient,
+                    "get_orders",
+                    return_value=[{"orderid": rej_res["broker_order_id"], "status": "rejected", "text": "Insufficient margin"}],
+                ):
+                    engine._reconcile_live_orders(conn, uid)
+                rej_pos = conn.execute(
+                    "SELECT status, exit_reason FROM positions WHERE user_id = ? AND strategy_slug = 'orb_breakout' ORDER BY id DESC LIMIT 1",
+                    (uid,),
+                ).fetchone()
+                self.assertEqual(rej_pos["status"], "CLOSED")
+                self.assertEqual(rej_pos["exit_reason"], "BROKER_REJECTED")
+            finally:
+                conn.close()
+                db.DB_PATH = orig_db
 
 
 if __name__ == "__main__":

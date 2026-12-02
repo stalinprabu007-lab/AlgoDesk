@@ -3,6 +3,8 @@ import sqlite3
 import hashlib
 import hmac
 import secrets
+import threading
+import time
 from datetime import datetime, timedelta, timezone
 
 IST = timezone(timedelta(hours=5, minutes=30))
@@ -606,6 +608,17 @@ def now_ist_time() -> str:
     return now_ist().strftime("%H:%M:%S")
 
 
+_DB_LOCK = threading.RLock()
+_LAST_RECOVER_TS = 0.0
+
+
+def is_corrupt_db_error(exc: Exception) -> bool:
+    if not isinstance(exc, sqlite3.DatabaseError):
+        return False
+    msg = str(exc).lower()
+    return any(tok in msg for tok in ("malformed", "not a database", "corrupt", "integrity check failed", "disk image"))
+
+
 def _quarantine_corrupt_db() -> None:
     stamp = now_ist().strftime("%Y%m%d-%H%M%S")
     for suffix in ("", "-wal", "-shm", "-journal"):
@@ -624,9 +637,8 @@ def _open_conn() -> sqlite3.Connection:
     os.makedirs(os.path.dirname(os.path.abspath(DB_PATH)), exist_ok=True)
     conn = sqlite3.connect(DB_PATH, timeout=15.0, check_same_thread=False)
     conn.row_factory = sqlite3.Row
-    conn.execute("PRAGMA journal_mode=WAL;")
     conn.execute("PRAGMA synchronous=NORMAL;")
-    conn.execute("PRAGMA busy_timeout=5000;")
+    conn.execute("PRAGMA busy_timeout=10000;")
     conn.execute("PRAGMA temp_store=MEMORY;")
     conn.execute("PRAGMA cache_size=-16000;")
     conn.execute("PRAGMA foreign_keys=ON;")
@@ -637,179 +649,251 @@ def get_conn() -> sqlite3.Connection:
     try:
         return _open_conn()
     except sqlite3.DatabaseError as exc:
-        msg = str(exc).lower()
-        if "not a database" in msg or "malformed" in msg:
-            _quarantine_corrupt_db()
-            init_db()
+        if is_corrupt_db_error(exc):
+            recover_if_corrupt(exc)
             return _open_conn()
         raise
 
 
+def recover_if_corrupt(exc: Exception) -> bool:
+    global _LAST_RECOVER_TS
+    if not is_corrupt_db_error(exc):
+        return False
+    with _DB_LOCK:
+        now_ts = time.time()
+        try:
+            probe = _open_conn()
+            try:
+                qc = probe.execute("PRAGMA integrity_check(1);").fetchone()
+                if qc and str(qc[0]).lower() == "ok":
+                    return True
+                try:
+                    probe.execute("REINDEX;")
+                    probe.commit()
+                    qc2 = probe.execute("PRAGMA integrity_check(1);").fetchone()
+                    if qc2 and str(qc2[0]).lower() == "ok":
+                        _LAST_RECOVER_TS = now_ts
+                        return True
+                except sqlite3.DatabaseError:
+                    pass
+            finally:
+                probe.close()
+        except sqlite3.DatabaseError:
+            pass
+
+        if (now_ts - _LAST_RECOVER_TS) < 2.0:
+            return True
+        _LAST_RECOVER_TS = now_ts
+
+        # Salvage readable core user/broker/strategy/trade rows if only an auxiliary table/index broke
+        salvaged: dict[str, list[dict]] = {}
+        try:
+            old_conn = sqlite3.connect(DB_PATH, timeout=5.0, check_same_thread=False)
+            old_conn.row_factory = sqlite3.Row
+            for tbl in ("users", "broker_connections", "strategies", "positions", "orders"):
+                try:
+                    salvaged[tbl] = [dict(r) for r in old_conn.execute(f"SELECT * FROM {tbl}").fetchall()]
+                except Exception:
+                    pass
+            old_conn.close()
+        except Exception:
+            pass
+
+        _quarantine_corrupt_db()
+        _init_db_once()
+
+        if salvaged.get("users"):
+            new_conn = _open_conn()
+            try:
+                for tbl in ("users", "broker_connections", "strategies", "positions", "orders"):
+                    rows = salvaged.get(tbl) or []
+                    if not rows:
+                        continue
+                    cols = list(rows[0].keys())
+                    placeholders = ",".join("?" for _ in cols)
+                    col_list = ",".join(cols)
+                    for r in rows:
+                        try:
+                            new_conn.execute(
+                                f"INSERT OR REPLACE INTO {tbl} ({col_list}) VALUES ({placeholders})",
+                                tuple(r[c] for c in cols),
+                            )
+                        except Exception:
+                            pass
+                _migrate_strategies_schema_and_defaults(new_conn)
+                new_conn.commit()
+            finally:
+                new_conn.close()
+        return True
+
+
 def _init_db_once() -> None:
-    conn = _open_conn()
-    try:
-        qc = conn.execute("PRAGMA quick_check(1);").fetchone()
-        if not qc or str(qc[0]).lower() != "ok":
-            raise sqlite3.DatabaseError(f"integrity check failed: {qc[0] if qc else 'unknown'}")
-        conn.executescript(
-            """
-            CREATE TABLE IF NOT EXISTS users (
-                id INTEGER PRIMARY KEY AUTOINCREMENT,
-                email TEXT UNIQUE NOT NULL,
-                full_name TEXT NOT NULL,
-                password_hash TEXT NOT NULL,
-                salt TEXT NOT NULL,
-                paper_capital REAL NOT NULL DEFAULT 1000000.0,
-                auto_engine_enabled INTEGER NOT NULL DEFAULT 1,
-                created_at TEXT NOT NULL
-            );
+    with _DB_LOCK:
+        conn = _open_conn()
+        try:
+            conn.execute("PRAGMA journal_mode=WAL;")
+            qc = conn.execute("PRAGMA integrity_check(1);").fetchone()
+            if not qc or str(qc[0]).lower() != "ok":
+                raise sqlite3.DatabaseError(f"integrity check failed: {qc[0] if qc else 'unknown'}")
+            conn.executescript(
+                """
+                CREATE TABLE IF NOT EXISTS users (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    email TEXT UNIQUE NOT NULL,
+                    full_name TEXT NOT NULL,
+                    password_hash TEXT NOT NULL,
+                    salt TEXT NOT NULL,
+                    paper_capital REAL NOT NULL DEFAULT 1000000.0,
+                    auto_engine_enabled INTEGER NOT NULL DEFAULT 1,
+                    created_at TEXT NOT NULL
+                );
 
-            CREATE TABLE IF NOT EXISTS sessions (
-                token_hash TEXT PRIMARY KEY,
-                user_id INTEGER NOT NULL,
-                expires_at TEXT NOT NULL,
-                created_at TEXT NOT NULL,
-                FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE
-            );
+                CREATE TABLE IF NOT EXISTS sessions (
+                    token_hash TEXT PRIMARY KEY,
+                    user_id INTEGER NOT NULL,
+                    expires_at TEXT NOT NULL,
+                    created_at TEXT NOT NULL,
+                    FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE
+                );
 
-            CREATE TABLE IF NOT EXISTS broker_connections (
-                id INTEGER PRIMARY KEY AUTOINCREMENT,
-                user_id INTEGER NOT NULL,
-                broker_code TEXT NOT NULL,
-                display_name TEXT NOT NULL,
-                status TEXT NOT NULL DEFAULT 'DISCONNECTED',
-                client_id TEXT NOT NULL DEFAULT '',
-                api_key TEXT NOT NULL DEFAULT '',
-                api_secret TEXT NOT NULL DEFAULT '',
-                access_token TEXT NOT NULL DEFAULT '',
-                feed_token TEXT NOT NULL DEFAULT '',
-                password_pin TEXT NOT NULL DEFAULT '',
-                totp_secret TEXT NOT NULL DEFAULT '',
-                feed_latency_ms INTEGER NOT NULL DEFAULT 0,
-                margin_available REAL NOT NULL DEFAULT 0.0,
-                margin_used REAL NOT NULL DEFAULT 0.0,
-                is_primary INTEGER NOT NULL DEFAULT 0,
-                last_verified_at TEXT NOT NULL DEFAULT '',
-                last_error TEXT NOT NULL DEFAULT '',
-                updated_at TEXT NOT NULL,
-                UNIQUE(user_id, broker_code),
-                FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE
-            );
+                CREATE TABLE IF NOT EXISTS broker_connections (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    user_id INTEGER NOT NULL,
+                    broker_code TEXT NOT NULL,
+                    display_name TEXT NOT NULL,
+                    status TEXT NOT NULL DEFAULT 'DISCONNECTED',
+                    client_id TEXT NOT NULL DEFAULT '',
+                    api_key TEXT NOT NULL DEFAULT '',
+                    api_secret TEXT NOT NULL DEFAULT '',
+                    access_token TEXT NOT NULL DEFAULT '',
+                    feed_token TEXT NOT NULL DEFAULT '',
+                    password_pin TEXT NOT NULL DEFAULT '',
+                    totp_secret TEXT NOT NULL DEFAULT '',
+                    feed_latency_ms INTEGER NOT NULL DEFAULT 0,
+                    margin_available REAL NOT NULL DEFAULT 0.0,
+                    margin_used REAL NOT NULL DEFAULT 0.0,
+                    is_primary INTEGER NOT NULL DEFAULT 0,
+                    last_verified_at TEXT NOT NULL DEFAULT '',
+                    last_error TEXT NOT NULL DEFAULT '',
+                    updated_at TEXT NOT NULL,
+                    UNIQUE(user_id, broker_code),
+                    FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE
+                );
 
-            CREATE TABLE IF NOT EXISTS strategies (
-                id INTEGER PRIMARY KEY AUTOINCREMENT,
-                user_id INTEGER NOT NULL,
-                slug TEXT NOT NULL,
-                name TEXT NOT NULL,
-                index_symbol TEXT NOT NULL,
-                filename TEXT NOT NULL,
-                description TEXT NOT NULL,
-                mode TEXT NOT NULL DEFAULT 'PAPER',
-                lots INTEGER NOT NULL DEFAULT 1,
-                target_pct REAL NOT NULL DEFAULT 24.0,
-                sl_pct REAL NOT NULL DEFAULT 12.0,
-                target_pts REAL NOT NULL DEFAULT 24.0,
-                sl_pts REAL NOT NULL DEFAULT 12.0,
-                apply_on TEXT NOT NULL DEFAULT 'BOTH',
-                strike_mode TEXT NOT NULL DEFAULT 'ITM1_915',
-                force_exit_time TEXT NOT NULL DEFAULT '15:10',
-                max_trades_per_day INTEGER NOT NULL DEFAULT 2,
-                no_trade_start TEXT NOT NULL DEFAULT '11:00',
-                no_trade_end TEXT NOT NULL DEFAULT '13:00',
-                max_daily_loss REAL NOT NULL DEFAULT 1300.0,
-                timeframe TEXT NOT NULL DEFAULT '5m',
-                code_text TEXT NOT NULL DEFAULT '',
-                created_at TEXT NOT NULL,
-                updated_at TEXT NOT NULL,
-                UNIQUE(user_id, slug),
-                FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE
-            );
+                CREATE TABLE IF NOT EXISTS strategies (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    user_id INTEGER NOT NULL,
+                    slug TEXT NOT NULL,
+                    name TEXT NOT NULL,
+                    index_symbol TEXT NOT NULL,
+                    filename TEXT NOT NULL,
+                    description TEXT NOT NULL,
+                    mode TEXT NOT NULL DEFAULT 'PAPER',
+                    lots INTEGER NOT NULL DEFAULT 1,
+                    target_pct REAL NOT NULL DEFAULT 24.0,
+                    sl_pct REAL NOT NULL DEFAULT 12.0,
+                    target_pts REAL NOT NULL DEFAULT 24.0,
+                    sl_pts REAL NOT NULL DEFAULT 12.0,
+                    apply_on TEXT NOT NULL DEFAULT 'BOTH',
+                    strike_mode TEXT NOT NULL DEFAULT 'ITM1_915',
+                    force_exit_time TEXT NOT NULL DEFAULT '15:10',
+                    max_trades_per_day INTEGER NOT NULL DEFAULT 2,
+                    no_trade_start TEXT NOT NULL DEFAULT '11:00',
+                    no_trade_end TEXT NOT NULL DEFAULT '13:00',
+                    max_daily_loss REAL NOT NULL DEFAULT 1300.0,
+                    timeframe TEXT NOT NULL DEFAULT '5m',
+                    code_text TEXT NOT NULL DEFAULT '',
+                    created_at TEXT NOT NULL,
+                    updated_at TEXT NOT NULL,
+                    UNIQUE(user_id, slug),
+                    FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE
+                );
 
-            CREATE TABLE IF NOT EXISTS orders (
-                id INTEGER PRIMARY KEY AUTOINCREMENT,
-                user_id INTEGER NOT NULL,
-                strategy_slug TEXT NOT NULL DEFAULT 'manual',
-                broker_code TEXT NOT NULL DEFAULT 'paper',
-                mode TEXT NOT NULL DEFAULT 'PAPER',
-                contract_symbol TEXT NOT NULL,
-                index_symbol TEXT NOT NULL,
-                strike INTEGER NOT NULL,
-                option_type TEXT NOT NULL,
-                side TEXT NOT NULL,
-                order_type TEXT NOT NULL,
-                qty INTEGER NOT NULL,
-                price REAL NOT NULL,
-                trigger_price REAL NOT NULL DEFAULT 0.0,
-                target_price REAL NOT NULL DEFAULT 0.0,
-                sl_price REAL NOT NULL DEFAULT 0.0,
-                status TEXT NOT NULL DEFAULT 'COMPLETE',
-                broker_order_id TEXT NOT NULL DEFAULT '',
-                rejection_reason TEXT NOT NULL DEFAULT '',
-                created_at TEXT NOT NULL,
-                FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE
-            );
+                CREATE TABLE IF NOT EXISTS orders (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    user_id INTEGER NOT NULL,
+                    strategy_slug TEXT NOT NULL DEFAULT 'manual',
+                    broker_code TEXT NOT NULL DEFAULT 'paper',
+                    mode TEXT NOT NULL DEFAULT 'PAPER',
+                    contract_symbol TEXT NOT NULL,
+                    index_symbol TEXT NOT NULL,
+                    strike INTEGER NOT NULL,
+                    option_type TEXT NOT NULL,
+                    side TEXT NOT NULL,
+                    order_type TEXT NOT NULL,
+                    qty INTEGER NOT NULL,
+                    price REAL NOT NULL,
+                    trigger_price REAL NOT NULL DEFAULT 0.0,
+                    target_price REAL NOT NULL DEFAULT 0.0,
+                    sl_price REAL NOT NULL DEFAULT 0.0,
+                    status TEXT NOT NULL DEFAULT 'COMPLETE',
+                    broker_order_id TEXT NOT NULL DEFAULT '',
+                    rejection_reason TEXT NOT NULL DEFAULT '',
+                    created_at TEXT NOT NULL,
+                    FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE
+                );
 
-            CREATE TABLE IF NOT EXISTS positions (
-                id INTEGER PRIMARY KEY AUTOINCREMENT,
-                user_id INTEGER NOT NULL,
-                strategy_slug TEXT NOT NULL DEFAULT 'manual',
-                broker_code TEXT NOT NULL DEFAULT 'paper',
-                mode TEXT NOT NULL DEFAULT 'PAPER',
-                contract_symbol TEXT NOT NULL,
-                index_symbol TEXT NOT NULL,
-                strike INTEGER NOT NULL,
-                option_type TEXT NOT NULL,
-                qty INTEGER NOT NULL,
-                entry_price REAL NOT NULL,
-                target_price REAL NOT NULL DEFAULT 0.0,
-                sl_price REAL NOT NULL DEFAULT 0.0,
-                ltp REAL NOT NULL,
-                entry_time TEXT NOT NULL,
-                status TEXT NOT NULL DEFAULT 'OPEN',
-                exit_price REAL NOT NULL DEFAULT 0.0,
-                exit_time TEXT NOT NULL DEFAULT '',
-                exit_reason TEXT NOT NULL DEFAULT '',
-                realized_pnl REAL NOT NULL DEFAULT 0.0,
-                charges REAL NOT NULL DEFAULT 0.0,
-                session_date TEXT NOT NULL,
-                created_at TEXT NOT NULL,
-                FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE
-            );
+                CREATE TABLE IF NOT EXISTS positions (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    user_id INTEGER NOT NULL,
+                    strategy_slug TEXT NOT NULL DEFAULT 'manual',
+                    broker_code TEXT NOT NULL DEFAULT 'paper',
+                    mode TEXT NOT NULL DEFAULT 'PAPER',
+                    contract_symbol TEXT NOT NULL,
+                    index_symbol TEXT NOT NULL,
+                    strike INTEGER NOT NULL,
+                    option_type TEXT NOT NULL,
+                    qty INTEGER NOT NULL,
+                    entry_price REAL NOT NULL,
+                    target_price REAL NOT NULL DEFAULT 0.0,
+                    sl_price REAL NOT NULL DEFAULT 0.0,
+                    ltp REAL NOT NULL,
+                    entry_time TEXT NOT NULL,
+                    status TEXT NOT NULL DEFAULT 'OPEN',
+                    exit_price REAL NOT NULL DEFAULT 0.0,
+                    exit_time TEXT NOT NULL DEFAULT '',
+                    exit_reason TEXT NOT NULL DEFAULT '',
+                    realized_pnl REAL NOT NULL DEFAULT 0.0,
+                    charges REAL NOT NULL DEFAULT 0.0,
+                    session_date TEXT NOT NULL,
+                    created_at TEXT NOT NULL,
+                    FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE
+                );
 
-            CREATE TABLE IF NOT EXISTS logs (
-                id INTEGER PRIMARY KEY AUTOINCREMENT,
-                user_id INTEGER NOT NULL,
-                timestamp_ist TEXT NOT NULL,
-                level TEXT NOT NULL,
-                source TEXT NOT NULL,
-                message TEXT NOT NULL,
-                created_at TEXT NOT NULL,
-                FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE
-            );
+                CREATE TABLE IF NOT EXISTS logs (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    user_id INTEGER NOT NULL,
+                    timestamp_ist TEXT NOT NULL,
+                    level TEXT NOT NULL,
+                    source TEXT NOT NULL,
+                    message TEXT NOT NULL,
+                    created_at TEXT NOT NULL,
+                    FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE
+                );
 
-            CREATE TABLE IF NOT EXISTS historical_candles_cache (
-                cache_key TEXT PRIMARY KEY,
-                updated_ts REAL NOT NULL,
-                payload_json TEXT NOT NULL
-            );
-            """
-        )
-        _migrate_strategies_schema_and_defaults(conn)
-        conn.commit()
-    finally:
-        conn.close()
+                CREATE TABLE IF NOT EXISTS historical_candles_cache (
+                    cache_key TEXT PRIMARY KEY,
+                    updated_ts REAL NOT NULL,
+                    payload_json TEXT NOT NULL
+                );
+                """
+            )
+            _migrate_strategies_schema_and_defaults(conn)
+            conn.commit()
+        finally:
+            conn.close()
 
 
 def init_db() -> None:
-    try:
-        _init_db_once()
-    except sqlite3.DatabaseError as exc:
-        msg = str(exc).lower()
-        if "not a database" in msg or "malformed" in msg or "integrity check failed" in msg:
-            _quarantine_corrupt_db()
+    with _DB_LOCK:
+        try:
             _init_db_once()
-        else:
-            raise
+        except sqlite3.DatabaseError as exc:
+            if is_corrupt_db_error(exc):
+                _quarantine_corrupt_db()
+                _init_db_once()
+            else:
+                raise
 
 
 def _migrate_strategies_schema_and_defaults(conn: sqlite3.Connection) -> None:

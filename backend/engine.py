@@ -1,6 +1,7 @@
 import json
 import os
 import re
+import sqlite3
 import sys
 import threading
 import time
@@ -241,6 +242,10 @@ def _ensure_daily_broker_sessions(
     return {"refreshed": refreshed, "expired": expired, "valid": valid}
 
 
+def _round_tick_05(val: float) -> float:
+    return max(0.05, round(round(float(val) / 0.05) * 0.05, 2))
+
+
 def _close_live_broker_position(conn, user_id: int, pos, exit_p: float, reason: str) -> str:
     """
     Sends a real SELL aggressive limit exit order to the connected broker for a LIVE position.
@@ -262,7 +267,7 @@ def _close_live_broker_position(conn, user_id: int, pos, exit_p: float, reason: 
     tradingsymbol = resolved["tradingsymbol"]
     symbol_token = resolved["symbol_token"]
     qty = int(pos["qty"])
-    limit_exit = max(0.05, round(float(exit_p) - 0.50, 2))
+    limit_exit = _round_tick_05(float(exit_p) - 0.50)
 
     try:
         if broker_code == "zerodha":
@@ -615,7 +620,30 @@ def _place_order_core(conn, user_id: int, body: dict, *, enforce_market_hours: b
 
         exchange = market_data.INDEX_CONFIG[index_symbol]["exchange"]
         tradingsymbol = str(body.get("broker_symbol") or resolved_contract["tradingsymbol"] or contract_symbol.replace(" ", ""))
-        broker_order_price = trigger_price if order_type == "SL-M" and trigger_price > 0 else exec_price
+        if order_type == "LIMIT" and float(body.get("price") or 0.0) <= 0:
+            try:
+                if broker_code == "zerodha":
+                    q_res = brokers.ZerodhaKiteClient(b_row["api_key"], b_row["access_token"]).get_ltp([f"{exchange}:{tradingsymbol}"])
+                    q_ltp = float(((q_res.get("data") or {}).get(f"{exchange}:{tradingsymbol}") or {}).get("last_price") or 0.0)
+                    if q_ltp > 0:
+                        live_opt = q_ltp
+                        exec_price = round(live_opt + (limit_buffer if side == "BUY" else -limit_buffer), 2)
+                elif broker_code == "dhan":
+                    sec_id_q = str(body.get("security_id") or resolved_contract.get("symbol_token") or "")
+                    if sec_id_q.isdigit():
+                        seg_q = "NSE_FNO" if exchange == "NFO" else "BSE_FNO"
+                        q_res = brokers.DhanHQClient(b_row["client_id"], b_row["access_token"]).get_ltp(seg_q, [int(sec_id_q)])
+                        q_ltp = float((((q_res.get("data") or {}).get(seg_q) or {}).get(sec_id_q) or {}).get("last_price") or 0.0)
+                        if q_ltp > 0:
+                            live_opt = q_ltp
+                            exec_price = round(live_opt + (limit_buffer if side == "BUY" else -limit_buffer), 2)
+            except Exception:
+                pass
+        if order_type in ("LIMIT", "SL"):
+            exec_price = _round_tick_05(exec_price)
+        if trigger_price > 0:
+            trigger_price = _round_tick_05(trigger_price)
+        broker_order_price = _round_tick_05(trigger_price if order_type == "SL-M" and trigger_price > 0 else exec_price)
         if broker_code == "zerodha":
             client = brokers.ZerodhaKiteClient(b_row["api_key"], b_row["access_token"])
             res = client.place_order(exchange, tradingsymbol, side, qty, order_type, broker_order_price)
@@ -1401,8 +1429,14 @@ class RequestHandler(BaseHTTPRequestHandler):
             self._send_json(404, {"error": f"Unknown endpoint {path}"})
         except ValueError as e:
             self._send_json(400, {"error": str(e)})
+        except sqlite3.DatabaseError as db_exc:
+            db.recover_if_corrupt(db_exc)
+            self._send_json(503, {"error": "Database recovered from storage error; please retry."})
         except Exception as e:
-            self._send_json(500, {"error": str(e)})
+            if db.recover_if_corrupt(e):
+                self._send_json(503, {"error": "Database recovered from storage error; please retry."})
+            else:
+                self._send_json(500, {"error": str(e)})
 
     def do_POST(self) -> None:
         parsed = urlparse(self.path)
@@ -1922,8 +1956,14 @@ class RequestHandler(BaseHTTPRequestHandler):
             self._send_json(404, {"error": f"Unknown endpoint {path}"})
         except ValueError as e:
             self._send_json(400, {"error": str(e)})
+        except sqlite3.DatabaseError as db_exc:
+            db.recover_if_corrupt(db_exc)
+            self._send_json(503, {"error": "Database recovered from storage error; please retry."})
         except Exception as e:
-            self._send_json(500, {"error": str(e)})
+            if db.recover_if_corrupt(e):
+                self._send_json(503, {"error": "Database recovered from storage error; please retry."})
+            else:
+                self._send_json(500, {"error": str(e)})
 
     def do_PATCH(self) -> None:
         parsed = urlparse(self.path)
@@ -1947,6 +1987,14 @@ class RequestHandler(BaseHTTPRequestHandler):
                     mode = str(body.get("mode", st["mode"])).upper()
                     if mode not in ("LIVE", "PAPER", "PAUSED"):
                         raise ValueError("Strategy mode must be LIVE, PAPER, or PAUSED")
+                    if mode == "LIVE" and st["mode"] != "LIVE":
+                        _ensure_daily_broker_sessions(conn, user_id)
+                        conn_broker = conn.execute(
+                            "SELECT broker_code FROM broker_connections WHERE user_id = ? AND status = 'CONNECTED' AND access_token != '' LIMIT 1",
+                            (user_id,),
+                        ).fetchone()
+                        if not conn_broker:
+                            raise ValueError("No broker API is connected for today. Connect Angel One, Zerodha, or Dhan in Brokers before switching to LIVE.")
                     lots = int(body.get("lots", st["lots"]))
                     target_pts = float(body.get("target_pts", st["target_pts"] if st["target_pts"] is not None else 20.0))
                     sl_pts = float(body.get("sl_pts", st["sl_pts"] if st["sl_pts"] is not None else 10.0))
@@ -1993,8 +2041,14 @@ class RequestHandler(BaseHTTPRequestHandler):
             self._send_json(404, {"error": f"Unknown endpoint {path}"})
         except ValueError as e:
             self._send_json(400, {"error": str(e)})
+        except sqlite3.DatabaseError as db_exc:
+            db.recover_if_corrupt(db_exc)
+            self._send_json(503, {"error": "Database recovered from storage error; please retry."})
         except Exception as e:
-            self._send_json(500, {"error": str(e)})
+            if db.recover_if_corrupt(e):
+                self._send_json(503, {"error": "Database recovered from storage error; please retry."})
+            else:
+                self._send_json(500, {"error": str(e)})
 
 
 def _reconcile_live_orders(conn, user_id: int) -> None:
@@ -2039,13 +2093,42 @@ def _reconcile_live_orders(conn, user_id: int) -> None:
                 b_status = str(bo.get("status") or bo.get("orderStatus") or "").upper()
                 avg_px = float(bo.get("averageprice") or bo.get("average_price") or bo.get("tradedPrice") or 0.0)
                 if avg_px > 0 and abs(avg_px - float(lo["price"])) > 0.01:
+                    old_px = float(lo["price"])
                     conn.execute("UPDATE orders SET price = ? WHERE id = ?", (avg_px, lo["id"]))
+                    if lo["side"] == "BUY":
+                        open_match = conn.execute(
+                            """
+                            SELECT id, entry_price, target_price, sl_price FROM positions
+                            WHERE user_id = ? AND strategy_slug = ? AND broker_code = ? AND mode = 'LIVE' AND status = 'OPEN' AND contract_symbol = ?
+                            ORDER BY id DESC LIMIT 1
+                            """,
+                            (user_id, lo["strategy_slug"], code, lo["contract_symbol"]),
+                        ).fetchone()
+                        if open_match:
+                            t_p = float(open_match["target_price"] or 0.0)
+                            s_p = float(open_match["sl_price"] or 0.0)
+                            new_t = round(avg_px + max(0.0, t_p - old_px), 2) if t_p > 0 else 0.0
+                            new_s = round(max(0.05, avg_px - max(0.0, old_px - s_p)), 2) if s_p > 0 else 0.0
+                            conn.execute(
+                                "UPDATE positions SET entry_price = ?, target_price = ?, sl_price = ? WHERE id = ?",
+                                (avg_px, new_t, new_s, open_match["id"]),
+                            )
                 if b_status in ("REJECTED", "CANCELLED") and lo["status"] != b_status:
+                    rej_text = str(bo.get("text") or bo.get("omsErrorDescription") or b_status)
                     conn.execute(
                         "UPDATE orders SET status = ?, rejection_reason = ? WHERE id = ?",
-                        (b_status, str(bo.get("text") or bo.get("omsErrorDescription") or b_status), lo["id"]),
+                        (b_status, rej_text, lo["id"]),
                     )
-                    db.add_log(conn, user_id, "WARN", lo["strategy_slug"], f"[{code.upper()}] Order #{lo['broker_order_id']} {b_status}")
+                    if lo["side"] == "BUY":
+                        conn.execute(
+                            """
+                            UPDATE positions
+                            SET status = 'CLOSED', exit_price = 0.0, exit_time = ?, exit_reason = ?, realized_pnl = 0.0, charges = 0.0
+                            WHERE user_id = ? AND strategy_slug = ? AND broker_code = ? AND mode = 'LIVE' AND status = 'OPEN' AND contract_symbol = ?
+                            """,
+                            (db.now_ist().strftime("%H:%M"), f"BROKER_{b_status}", user_id, lo["strategy_slug"], code, lo["contract_symbol"]),
+                        )
+                    db.add_log(conn, user_id, "WARN", lo["strategy_slug"], f"[{code.upper()}] Order #{lo['broker_order_id']} {b_status}: {rej_text}")
         except Exception as exc:
             if _is_auth_error_msg(str(exc)):
                 if code == "angelone" and _refresh_angelone_session_if_possible(conn, user_id, b_row):
@@ -2223,6 +2306,7 @@ def _strategy_worker_loop() -> None:
     last_daily_broker_ts = 0.0
     last_warm_ts = 0.0
     while True:
+        market_open = False
         try:
             now_ts = time.time()
             now_hm = db.now_ist().strftime("%H:%M")
@@ -2258,8 +2342,16 @@ def _strategy_worker_loop() -> None:
                 conn.commit()
             finally:
                 conn.close()
+        except sqlite3.DatabaseError as db_exc:
+            if db.recover_if_corrupt(db_exc):
+                print(f"[GammaDeskWorker] Recovered SQLite database after error: {db_exc}", flush=True)
+            else:
+                print(f"[GammaDeskWorker] Loop DB error: {db_exc}", flush=True)
         except Exception as worker_exc:
-            print(f"[GammaDeskWorker] Loop error: {worker_exc}", flush=True)
+            if db.recover_if_corrupt(worker_exc):
+                print(f"[GammaDeskWorker] Recovered SQLite database after error: {worker_exc}", flush=True)
+            else:
+                print(f"[GammaDeskWorker] Loop error: {worker_exc}", flush=True)
         time.sleep(0.25 if market_open else 1.5)
 
 
