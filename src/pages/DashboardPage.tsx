@@ -341,8 +341,16 @@ export const DashboardPage: React.FC<DashboardPageProps> = ({
               const isRenko2 =
                 selectedStrategy.slug === 'renko_2_blocks' ||
                 selectedStrategy.slug === 'renko_2_blocks_15m';
+              const isRenko3_10 = selectedStrategy.slug === 'renko_3_10_block_size';
+              const isRenko2_10 = selectedStrategy.slug === 'renko_2_10_block_size';
+              const isRenkoAtr5m = selectedStrategy.slug === 'renko_atr_5m';
+              const isPdcRenkoAtr5m = selectedStrategy.slug === 'pdc_renko_atr_5m';
               const isRenko =
                 isRenko2 ||
+                isRenko3_10 ||
+                isRenko2_10 ||
+                isRenkoAtr5m ||
+                isPdcRenkoAtr5m ||
                 selectedStrategy.slug === 'renko_3_blocks' ||
                 selectedStrategy.slug === 'renko_3_blocks_15m' ||
                 ((selectedStrategy.target_pts ?? 0) <= 0 && (selectedStrategy.sl_pts ?? 0) <= 0);
@@ -368,7 +376,17 @@ export const DashboardPage: React.FC<DashboardPageProps> = ({
                         <span>
                           Renko{' '}
                           <span className="text-emerald-300">
-                            {isRenko2 ? '10pt · 2nd Green Entry' : '10pt · 3G Buy 4th'}
+                            {isRenkoAtr5m
+                              ? 'ATR(14) · 3G -> 4th Green Entry'
+                              : isPdcRenkoAtr5m
+                              ? 'ATR(14) · PDC Red + 1st G -> 2nd Green'
+                              : isRenko3_10
+                              ? '10pt · 3G -> 4th Green Entry'
+                              : isRenko2_10
+                              ? '10pt · 2G -> 3rd Green Entry'
+                              : isRenko2
+                              ? '10pt · 2nd Green Entry'
+                              : '10pt · 3G Buy 4th'}
                           </span>
                         </span>
                         <span>·</span>

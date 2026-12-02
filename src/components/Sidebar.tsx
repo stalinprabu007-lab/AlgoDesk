@@ -41,9 +41,9 @@ const NAV_ITEMS: Array<{
   icon: React.FC<{ className?: string }>;
 }> = [
   { id: 'dashboard', label: 'Dashboard', icon: LayoutGrid },
-  { id: 'brokers', label: 'Brokers & API', compactLabel: 'Brokers', icon: PlugZap },
   { id: 'strategies', label: 'Strategies', icon: Cpu },
   { id: 'backtest', label: 'Backtest', icon: FlaskConical },
+  { id: 'brokers', label: 'Brokers & API', compactLabel: 'Brokers', icon: PlugZap },
   { id: 'pnl', label: 'P&L', icon: TrendingUp },
   { id: 'logs', label: 'Logs', icon: ScrollText },
 ];

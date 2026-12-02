@@ -271,9 +271,9 @@ export const StrategiesPage: React.FC<StrategiesPageProps> = ({
     if (indexFilter !== 'ANY' && st.index_symbol !== indexFilter) return false;
     if (tfFilter !== 'ANY' && (st.timeframe || '5m') !== tfFilter) return false;
     if (applyFilter !== 'ANY' && (st.apply_on || 'BOTH') !== applyFilter) return false;
-    if (setupFilter === 'RENKO' && !st.slug.startsWith('renko_')) return false;
+    if (setupFilter === 'RENKO' && !st.slug.includes('renko')) return false;
     if (setupFilter === 'ORB' && !st.slug.includes('orb') && !st.slug.includes('breakout')) return false;
-    if (setupFilter === 'CUSTOM' && (st.slug.startsWith('renko_') || st.slug.includes('orb') || st.slug.includes('breakout'))) return false;
+    if (setupFilter === 'CUSTOM' && (st.slug.includes('renko') || st.slug.includes('orb') || st.slug.includes('breakout'))) return false;
     return true;
   });
 
@@ -519,11 +519,15 @@ export const StrategiesPage: React.FC<StrategiesPageProps> = ({
             const todayWins = st.today_wins ?? 0;
             const todayLosses = st.today_losses ?? 0;
             const isPaused = st.mode === 'PAUSED';
+            const isAtrRenko = st.slug === 'renko_atr_5m' || st.slug === 'pdc_renko_atr_5m';
             const isRenko =
+              isAtrRenko ||
               st.slug === 'renko_2_blocks' ||
               st.slug === 'renko_2_blocks_15m' ||
               st.slug === 'renko_3_blocks' ||
               st.slug === 'renko_3_blocks_15m' ||
+              st.slug === 'renko_3_10_block_size' ||
+              st.slug === 'renko_2_10_block_size' ||
               ((st.target_pts ?? 0) <= 0 && (st.sl_pts ?? 0) <= 0);
             const qty = st.lots * (st.index_symbol === 'NIFTY' ? 65 : 20);
             const totalWL = wins + losses;
@@ -593,7 +597,7 @@ export const StrategiesPage: React.FC<StrategiesPageProps> = ({
                     <div className="mt-0.5 truncate font-mono text-[11px] text-slate-400 tabular-nums">
                       {(st.timeframe || '5m').toUpperCase()} · {formatApplyShort(st.apply_on)} · {qty}q ·{' '}
                       {isRenko ? (
-                        <span className="text-emerald-300">Red Close 10pt</span>
+                        <span className="text-emerald-300">{isAtrRenko ? 'Red Close ATR14' : 'Red Close 10pt'}</span>
                       ) : (
                         <span>
                           +{st.target_pts ?? 20}/-{st.sl_pts ?? 10}
@@ -862,7 +866,7 @@ export const StrategiesPage: React.FC<StrategiesPageProps> = ({
                 </div>
                 <div>
                   <label htmlFor="edit-target-pts" className="mb-1 block text-xs text-slate-400">
-                    Profit Target (Pts{editing.slug.startsWith('renko_') ? ', 0 = Red Close' : ''})
+                    Profit Target (Pts{editing.slug.includes('renko') ? ', 0 = Red Close' : ''})
                   </label>
                   <input
                     id="edit-target-pts"
@@ -880,7 +884,7 @@ export const StrategiesPage: React.FC<StrategiesPageProps> = ({
                 </div>
                 <div>
                   <label htmlFor="edit-sl-pts" className="mb-1 block text-xs text-slate-400">
-                    Stop Loss (Pts{editing.slug.startsWith('renko_') ? ', 0 = Red Close' : ''})
+                    Stop Loss (Pts{editing.slug.includes('renko') ? ', 0 = Red Close' : ''})
                   </label>
                   <input
                     id="edit-sl-pts"

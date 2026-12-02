@@ -8,6 +8,8 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import market_data
 import brokers
 import db
+import live_feed
+import engine
 
 
 class TestGammaDeskPythonEngine(unittest.TestCase):
@@ -124,6 +126,10 @@ class TestGammaDeskPythonEngine(unittest.TestCase):
                         "renko_2_blocks",
                         "renko_3_blocks_15m",
                         "renko_2_blocks_15m",
+                        "renko_3_10_block_size",
+                        "renko_2_10_block_size",
+                        "renko_atr_5m",
+                        "pdc_renko_atr_5m",
                     ],
                 )
                 by_slug = {r["slug"]: dict(r) for r in rows}
@@ -154,12 +160,16 @@ class TestGammaDeskPythonEngine(unittest.TestCase):
                 self.assertEqual(by_slug["nifty_breakout_bot"]["max_daily_loss"], 2600.0)
                 self.assertEqual(by_slug["nifty_breakout_bot"]["force_exit_time"], "15:10")
 
-                # Renko 3 Blocks & Renko 2 Blocks (5m & 15m): 10pt Renko, 09:15 ITM1 CE & PE, target_pts=0 / sl_pts=0, 2 lots, ₹2,600 cap
+                # Renko strategies: 09:15 ITM1 CE & PE, target_pts=0 / sl_pts=0
                 for r_slug, r_name, r_tf in (
                     ("renko_3_blocks", "Renko 3 Blocks", "5m"),
                     ("renko_2_blocks", "Renko 2 Blocks", "5m"),
                     ("renko_3_blocks_15m", "Renko 3 Blocks 15M", "15m"),
                     ("renko_2_blocks_15m", "Renko 2 Blocks 15M", "15m"),
+                    ("renko_3_10_block_size", "Renko_3_10-Block Size", "5m"),
+                    ("renko_2_10_block_size", "Renko_2_10-Block Size", "5m"),
+                    ("renko_atr_5m", "Renko_ATR_5M", "5m"),
+                    ("pdc_renko_atr_5m", "PDC_Renko_ATR_5M", "5m"),
                 ):
                     self.assertEqual(by_slug[r_slug]["name"], r_name)
                     self.assertEqual(by_slug[r_slug]["timeframe"], r_tf)
@@ -662,6 +672,7 @@ def evaluate_signal(option_candles, indicators, params):
                 self.assertEqual(open_pos["sl_price"], 0.0)
 
                 fake_opt_bars = {
+                    "session_date": db.now_ist().strftime("%Y-%m-%d"),
                     "candles": [
                         {"ts": 1, "time": "09:15", "hhmm": "09:15", "date": "2026-11-27", "open": 100.0, "high": 102.0, "low": 99.0, "close": 101.0, "volume": 100},
                         {"ts": 2, "time": "09:20", "hhmm": "09:20", "date": "2026-11-27", "open": 101.0, "high": 112.0, "low": 101.0, "close": 111.0, "volume": 100},
@@ -1238,6 +1249,679 @@ def evaluate_signal(option_candles, indicators, params):
                 self.assertTrue(len(corrupt_backups) >= 1)
             finally:
                 db.DB_PATH = orig_db
+
+    def test_warm_option_subscriptions_populates_watched_tokens(self) -> None:
+        orig_watched = dict(live_feed.live_stream._watched_options)
+        live_feed.live_stream._watched_options.clear()
+        orig_status = brokers.instrument_master.status
+        orig_resolve = brokers.instrument_master.resolve_option_contract
+        orig_snap = live_feed.live_stream.get_snapshot
+        try:
+            brokers.instrument_master.status = lambda: {"contracts_count": 100, "age_seconds": 10}
+            brokers.instrument_master.resolve_option_contract = lambda idx, strike, opt: {
+                "exchange": "NFO" if idx == "NIFTY" else "BFO",
+                "symbol_token": f"{idx}_{int(strike)}_{opt}",
+            }
+            live_feed.live_stream.get_snapshot = lambda: {
+                "tickers": {
+                    "NIFTY": {"price": 25900.0},
+                    "SENSEX": {"price": 84500.0},
+                }
+            }
+            count = engine._warm_option_subscriptions()
+            self.assertEqual(count, 12)
+            self.assertEqual(live_feed.live_stream.status()["subscribed_options"], 12)
+        finally:
+            brokers.instrument_master.status = orig_status
+            brokers.instrument_master.resolve_option_contract = orig_resolve
+            live_feed.live_stream.get_snapshot = orig_snap
+            live_feed.live_stream._watched_options.clear()
+            live_feed.live_stream._watched_options.update(orig_watched)
+
+    def test_live_signal_waits_for_today_session_and_closed_candles(self) -> None:
+        from datetime import datetime
+        from unittest import mock
+
+        today_str = "2026-12-01"
+        yesterday_str = "2026-11-30"
+
+        def make_opt_chart(session_date: str, candles: list[dict]) -> dict:
+            orb_915_hi = candles[0]["high"] if candles else 0.0
+            return {
+                "index_symbol": "NIFTY",
+                "contract_symbol": "NIFTY 26050 PE",
+                "strike": 26050,
+                "option_type": "PE",
+                "interval": "15m",
+                "range": "1d",
+                "anchor_hhmm": "09:15",
+                "session_date": session_date,
+                "sessions_count": 2,
+                "spot": 25950.0,
+                "spot_915_close": 25980.0,
+                "spot_anchor_close": 25980.0,
+                "itm1_ce": 25950,
+                "itm1_pe": 26050,
+                "vix": 15.8,
+                "fetched_at": f"{session_date}T09:15:05+05:30",
+                "indicators": {"pdh": 270.0, "pdl": 200.0, "orb_915_high": orb_915_hi, "orb_930_high": None},
+                "candles": candles,
+            }
+
+        # 1. At 09:15:05 IST when Yahoo still only returns yesterday's session -> MUST NOT trigger
+        yest_candles = [
+            {"ts": int(datetime(2026, 11, 30, 9, 15, tzinfo=market_data.IST).timestamp()), "time": "09:15", "hhmm": "09:15", "date": yesterday_str, "open": 250.0, "high": 263.97, "low": 245.0, "close": 260.0, "volume": 1000},
+            {"ts": int(datetime(2026, 11, 30, 15, 0, tzinfo=market_data.IST).timestamp()), "time": "15:00", "hhmm": "15:00", "date": yesterday_str, "open": 262.0, "high": 286.0, "low": 261.0, "close": 283.91, "volume": 1200},
+            {"ts": int(datetime(2026, 11, 30, 15, 15, tzinfo=market_data.IST).timestamp()), "time": "15:15", "hhmm": "15:15", "date": yesterday_str, "open": 284.0, "high": 289.0, "low": 280.0, "close": 285.0, "volume": 900},
+        ]
+        with mock.patch.object(
+            market_data,
+            "get_option_ohlc_candles",
+            return_value=make_opt_chart(yesterday_str, yest_candles),
+        ):
+            res_yest = market_data.scan_live_option_signals(
+                "orm_breakout_15m",
+                "NIFTY",
+                timeframe="15m",
+                now_dt=datetime(2026, 12, 1, 9, 15, 5, tzinfo=market_data.IST),
+            )
+            self.assertFalse(res_yest["triggered"])
+
+        # 2. Today's 15m session: 09:15 closed (high 264), 09:30 forming (close 284 > 264)
+        # At 09:32:00 and 09:44:59 IST -> MUST NOT trigger because 09:30 15m candle closes at 09:45:00!
+        # At 09:45:05 IST -> triggers cleanly for 09:45 candle open!
+        today_15m = [
+            {"ts": int(datetime(2026, 12, 1, 9, 15, tzinfo=market_data.IST).timestamp()), "time": "09:15", "hhmm": "09:15", "date": today_str, "open": 250.0, "high": 264.0, "low": 245.0, "close": 260.0, "volume": 1000},
+            {"ts": int(datetime(2026, 12, 1, 9, 30, tzinfo=market_data.IST).timestamp()), "time": "09:30", "hhmm": "09:30", "date": today_str, "open": 261.0, "high": 288.0, "low": 260.0, "close": 284.0, "volume": 1500},
+        ]
+        with mock.patch.object(
+            market_data,
+            "get_option_ohlc_candles",
+            return_value=make_opt_chart(today_str, today_15m),
+        ):
+            self.assertFalse(
+                market_data.scan_live_option_signals(
+                    "orm_breakout_15m",
+                    "NIFTY",
+                    timeframe="15m",
+                    now_dt=datetime(2026, 12, 1, 9, 16, 0, tzinfo=market_data.IST),
+                )["triggered"]
+            )
+            self.assertFalse(
+                market_data.scan_live_option_signals(
+                    "orm_breakout_15m",
+                    "NIFTY",
+                    timeframe="15m",
+                    now_dt=datetime(2026, 12, 1, 9, 32, 0, tzinfo=market_data.IST),
+                )["triggered"]
+            )
+            self.assertFalse(
+                market_data.scan_live_option_signals(
+                    "orm_breakout_15m",
+                    "NIFTY",
+                    timeframe="15m",
+                    now_dt=datetime(2026, 12, 1, 9, 44, 59, tzinfo=market_data.IST),
+                )["triggered"]
+            )
+            res_15m_ok = market_data.scan_live_option_signals(
+                "orm_breakout_15m",
+                "NIFTY",
+                timeframe="15m",
+                now_dt=datetime(2026, 12, 1, 9, 45, 5, tzinfo=market_data.IST),
+            )
+            self.assertTrue(res_15m_ok["triggered"])
+            self.assertIn("15m close", res_15m_ok["chosen"]["reason"])
+
+        # 3. Today's 5m session: 09:15 closed (high 264), 09:20 forming/closed (close 275 > 264)
+        # Blocked at 09:21:00 and 09:24:59 -> Triggers at 09:25:05 IST
+        today_5m = [
+            {"ts": int(datetime(2026, 12, 1, 9, 15, tzinfo=market_data.IST).timestamp()), "time": "09:15", "hhmm": "09:15", "date": today_str, "open": 250.0, "high": 264.0, "low": 245.0, "close": 260.0, "volume": 1000},
+            {"ts": int(datetime(2026, 12, 1, 9, 20, tzinfo=market_data.IST).timestamp()), "time": "09:20", "hhmm": "09:20", "date": today_str, "open": 261.0, "high": 278.0, "low": 260.0, "close": 275.0, "volume": 1200},
+        ]
+        with mock.patch.object(
+            market_data,
+            "get_option_ohlc_candles",
+            return_value=make_opt_chart(today_str, today_5m),
+        ):
+            self.assertFalse(
+                market_data.scan_live_option_signals(
+                    "orb_breakout",
+                    "NIFTY",
+                    timeframe="5m",
+                    now_dt=datetime(2026, 12, 1, 9, 21, 0, tzinfo=market_data.IST),
+                )["triggered"]
+            )
+            self.assertFalse(
+                market_data.scan_live_option_signals(
+                    "orb_breakout",
+                    "NIFTY",
+                    timeframe="5m",
+                    now_dt=datetime(2026, 12, 1, 9, 24, 59, tzinfo=market_data.IST),
+                )["triggered"]
+            )
+            res_5m_ok = market_data.scan_live_option_signals(
+                "orb_breakout",
+                "NIFTY",
+                timeframe="5m",
+                now_dt=datetime(2026, 12, 1, 9, 25, 5, tzinfo=market_data.IST),
+            )
+            self.assertTrue(res_5m_ok["triggered"])
+            self.assertIn("5m close", res_5m_ok["chosen"]["reason"])
+
+    def test_fetch_yahoo_chart_merges_intraday_live_ticks(self) -> None:
+        import json as _json
+        from datetime import datetime
+        from unittest import mock
+
+        ts_915 = int(datetime(2026, 12, 1, 9, 15, 0, tzinfo=market_data.IST).timestamp())
+        ts_930 = int(datetime(2026, 12, 1, 9, 30, 0, tzinfo=market_data.IST).timestamp())
+        ts_932_tick = int(datetime(2026, 12, 1, 9, 32, 14, tzinfo=market_data.IST).timestamp())
+        fake_yahoo = {
+            "chart": {
+                "result": [
+                    {
+                        "meta": {"regularMarketPrice": 25890.0, "chartPreviousClose": 25950.0},
+                        "timestamp": [ts_915, ts_930, ts_932_tick],
+                        "indicators": {
+                            "quote": [
+                                {
+                                    "open": [25980.0, 25940.0, 25910.0],
+                                    "high": [25995.0, 25945.0, 25955.0],
+                                    "low": [25930.0, 25900.0, 25885.0],
+                                    "close": [25940.0, 25910.0, 25890.0],
+                                    "volume": [100, 120, 80],
+                                }
+                            ]
+                        },
+                    }
+                ]
+            }
+        }
+
+        class FakeResp:
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *args):
+                return False
+
+            def read(self):
+                return _json.dumps(fake_yahoo).encode("utf-8")
+
+        market_data._CACHE.clear()
+        with mock.patch("urllib.request.urlopen", return_value=FakeResp()):
+            res = market_data.fetch_yahoo_chart("^NSEI", interval="15m", range_str="1d", ttl_seconds=0)
+        candles = res["candles"]
+        self.assertEqual(len(candles), 2)
+        self.assertEqual(candles[0]["time"], "09:15")
+        self.assertEqual(candles[1]["time"], "09:30")
+        self.assertEqual(candles[1]["open"], 25940.0)
+        self.assertEqual(candles[1]["high"], 25955.0)
+        self.assertEqual(candles[1]["low"], 25885.0)
+        self.assertEqual(candles[1]["close"], 25890.0)
+        self.assertEqual(candles[1]["volume"], 200)
+
+    def test_ws_spot_preserved_during_poll(self) -> None:
+        import time
+        from unittest import mock
+
+        stream = live_feed.LiveMarketStream()
+        stream._snapshot = {
+            "tickers": {
+                "NIFTY": {"price": 25700.0, "prev_close": 25900.0, "change": -200.0, "change_pct": -0.77},
+                "SENSEX": {"price": 83700.0, "prev_close": 84500.0, "change": -800.0, "change_pct": -0.95},
+                "INDIAVIX": {"price": 15.8},
+            }
+        }
+        stream._ws_connected = True
+        stream._apply_ws_tick({"exchange_type": 1, "token": "99926000", "ltp": 25712.45})
+        self.assertEqual(stream._snapshot["tickers"]["NIFTY"]["price"], 25712.45)
+        self.assertGreater(stream._ws_spot_ts, 0.0)
+        now_ts = time.time()
+        self.assertTrue(stream._ws_connected and (now_ts - stream._ws_spot_ts) < 30.0)
+
+    def test_market_clock_updates_live_when_ws_snapshot_was_preopen(self) -> None:
+        import time
+        from unittest import mock
+
+        stream = live_feed.LiveMarketStream()
+        stream._running = True
+        stream._ws_connected = True
+        stream._ws_spot_ts = time.time()
+        stream._snapshot = {
+            "market_open": False,
+            "market_status": "Pre-open · Market opens 09:15 IST",
+            "tickers": {
+                "NIFTY": {"price": 25659.55, "prev_close": 26150.55, "change": -491.0, "change_pct": -1.88},
+                "SENSEX": {"price": 83580.75, "prev_close": 85021.02, "change": -1440.27, "change_pct": -1.69},
+                "INDIAVIX": {"price": 16.0, "prev_close": 16.38, "change": -0.38, "change_pct": -2.36},
+            },
+        }
+        with mock.patch.object(market_data, "is_indian_market_open", return_value=(True, "Market open · NSE/BSE F&O live")):
+            snap1 = stream.get_snapshot()
+            self.assertTrue(snap1["market_open"])
+            self.assertEqual(snap1["market_status"], "Market open · NSE/BSE F&O live")
+
+            stream._apply_ws_tick({"exchange_type": 1, "token": "99926000", "ltp": 25680.0})
+            _, snap2 = stream.wait_for_tick(0, timeout=0.05)
+            self.assertTrue(snap2["market_open"])
+            self.assertEqual(snap2["market_status"], "Market open · NSE/BSE F&O live")
+
+    def test_angelone_direct_snapshot_option_candles_and_no_yahoo_calls(self) -> None:
+        from unittest import mock
+
+        orig_db = db.DB_PATH
+        with tempfile.TemporaryDirectory() as tmp:
+            db.DB_PATH = os.path.join(tmp, "ao_direct.db")
+            db.init_db()
+            created = db.create_user("ao@gammadesk.in", "AO Direct", "Secret123!")
+            uid = created["user"]["id"]
+            conn = db.get_conn()
+            try:
+                conn.execute(
+                    """
+                    UPDATE broker_connections
+                    SET status = 'CONNECTED', api_key = 'ao_key', client_id = 'C100', access_token = 'ao_live_jwt'
+                    WHERE user_id = ? AND broker_code = 'angelone'
+                    """,
+                    (uid,),
+                )
+                conn.commit()
+            finally:
+                conn.close()
+
+            tmp_master = brokers.InstrumentMasterCache(cache_path=os.path.join(tmp, "ao_master.json"))
+            tmp_master.load_from_rows(
+                [
+                    {
+                        "token": "48211",
+                        "symbol": "NIFTY01DEC2625700PE",
+                        "name": "NIFTY",
+                        "expiry": "01DEC2026",
+                        "strike": "2570000.000000",
+                        "lotsize": "65",
+                        "instrumenttype": "OPTIDX",
+                        "exch_seg": "NFO",
+                    }
+                ]
+            )
+            market_data._CACHE.clear()
+            market_data._AO_FAIL_COOLDOWN.clear()
+
+            def fake_quote(self_client, exchange_tokens, mode="OHLC"):
+                return {
+                    "quotes": {
+                        "NSE:99926000": {"exchange": "NSE", "symbolToken": "99926000", "ltp": 25660.0, "close": 26150.0, "open": 25900.0},
+                        "BSE:99919000": {"exchange": "BSE", "symbolToken": "99919000", "ltp": 83580.0, "close": 85020.0, "open": 84100.0},
+                        "NSE:99926017": {"exchange": "NSE", "symbolToken": "99926017", "ltp": 16.0, "close": 16.38, "open": 16.1},
+                        "NFO:48211": {"exchange": "NFO", "symbolToken": "48211", "ltp": 248.55},
+                    },
+                    "fetched": [],
+                    "latency_ms": 14,
+                }
+
+            def fake_candles(self_client, exchange, symboltoken, interval, fromdate, todate):
+                if exchange == "NFO" and symboltoken == "48211":
+                    return {
+                        "candles": [
+                            ["2026-12-01T09:15:00+05:30", 190.0, 205.0, 185.0, 200.0, 12000],
+                            ["2026-12-02T09:15:00+05:30", 210.0, 228.0, 208.0, 224.0, 25000],
+                            ["2026-12-02T09:30:00+05:30", 224.0, 252.0, 222.0, 248.5, 31000],
+                        ],
+                        "latency_ms": 19,
+                    }
+                return {
+                    "candles": [
+                        ["2026-12-01T09:15:00+05:30", 25900.0, 25950.0, 25880.0, 25920.0, 1000],
+                        ["2026-12-02T09:15:00+05:30", 25720.0, 25760.0, 25690.0, 25710.0, 1500],
+                        ["2026-12-02T09:30:00+05:30", 25710.0, 25715.0, 25640.0, 25660.0, 1800],
+                    ],
+                    "latency_ms": 16,
+                }
+
+            try:
+                with mock.patch.object(
+                    market_data, "fetch_yahoo_chart", side_effect=AssertionError("Yahoo Finance should not be called")
+                ), mock.patch.object(brokers, "instrument_master", tmp_master), mock.patch.object(
+                    brokers.AngelOneClient, "get_market_quote", fake_quote
+                ), mock.patch.object(
+                    brokers.AngelOneClient, "get_candle_data", fake_candles
+                ):
+                    snap = market_data.get_live_market_snapshot()
+                    self.assertEqual(snap["data_source"], "AngelOne SmartAPI")
+                    self.assertEqual(snap["tickers"]["NIFTY"]["price"], 25660.0)
+                    self.assertEqual(snap["tickers"]["SENSEX"]["price"], 83580.0)
+
+                    opt_chart = market_data.get_option_ohlc_candles("NIFTY", 25700, "PE", interval="15m", range_str="1d")
+                    self.assertEqual(opt_chart["data_source"], "angelone_option_candles")
+                    self.assertEqual(opt_chart["session_date"], "2026-12-02")
+                    self.assertEqual(opt_chart["candles"][-1]["close"], 248.5)
+                    self.assertEqual(opt_chart["indicators"]["pdh"], 205.0)
+
+                    stream = live_feed.LiveMarketStream()
+                    ltp_val, ltp_src = stream.get_option_ltp("NIFTY", 25700, "PE", symbol_token="48211", exchange="NFO")
+                    self.assertEqual(ltp_val, 248.55)
+                    self.assertEqual(ltp_src, "angelone_rest")
+            finally:
+                db.DB_PATH = orig_db
+                market_data._CACHE.clear()
+                market_data._AO_FAIL_COOLDOWN.clear()
+
+    def test_renko_bar0_surge_and_strict_930_orb_and_boundary_cache(self) -> None:
+        from datetime import datetime
+        from unittest import mock
+
+        today_str = "2026-12-02"
+        # 1. Replicate NIFTY 08 DEC 25700 PUT chart: 09:15 bar surges +74 pts (132 -> 206, 7 green Renko bricks inside bar 0),
+        # followed by consolidation (09:20..09:40) without closing above 09:30 high (234.45).
+        bars_5m = [
+            {"ts": int(datetime(2026, 12, 2, 9, 15, tzinfo=market_data.IST).timestamp()), "time": "09:15", "hhmm": "09:15", "date": today_str, "open": 132.0, "high": 214.0, "low": 132.0, "close": 206.0, "volume": 15000},
+            {"ts": int(datetime(2026, 12, 2, 9, 20, tzinfo=market_data.IST).timestamp()), "time": "09:20", "hhmm": "09:20", "date": today_str, "open": 205.0, "high": 223.0, "low": 198.0, "close": 208.0, "volume": 12000},
+            {"ts": int(datetime(2026, 12, 2, 9, 25, tzinfo=market_data.IST).timestamp()), "time": "09:25", "hhmm": "09:25", "date": today_str, "open": 208.0, "high": 230.0, "low": 203.0, "close": 227.0, "volume": 14000},
+            {"ts": int(datetime(2026, 12, 2, 9, 30, tzinfo=market_data.IST).timestamp()), "time": "09:30", "hhmm": "09:30", "date": today_str, "open": 230.1, "high": 234.45, "low": 213.0, "close": 219.6, "volume": 16000},
+            {"ts": int(datetime(2026, 12, 2, 9, 35, tzinfo=market_data.IST).timestamp()), "time": "09:35", "hhmm": "09:35", "date": today_str, "open": 221.0, "high": 229.0, "low": 210.0, "close": 224.0, "volume": 11000},
+            {"ts": int(datetime(2026, 12, 2, 9, 40, tzinfo=market_data.IST).timestamp()), "time": "09:40", "hhmm": "09:40", "date": today_str, "open": 224.0, "high": 230.0, "low": 217.0, "close": 226.0, "volume": 9000},
+        ]
+        inds_5m = market_data.compute_option_indicators(bars_5m, None)
+        self.assertEqual(inds_5m["orb_930_high"], 234.45)
+
+        # ALL 4 Renko strategies MUST trigger immediately on bar 0 AND when allow_active_streak=True at bar 5
+        for slug in ("renko_2_blocks", "renko_3_blocks", "renko_2_blocks_15m", "renko_3_blocks_15m"):
+            sig_bar0 = market_data.evaluate_option_strategy(slug, bars_5m, 0, inds_5m)
+            self.assertIsNotNone(sig_bar0, f"{slug} should trigger on bar_idx == 0 surge")
+            self.assertIsNone(market_data.evaluate_option_strategy(slug, bars_5m, 5, inds_5m, params={"allow_active_streak": False}))
+            sig_active = market_data.evaluate_option_strategy(slug, bars_5m, 5, inds_5m, params={"allow_active_streak": True})
+            self.assertIsNotNone(sig_active, f"{slug} should catch ongoing active green streak when allow_active_streak=True")
+
+        # Live scan for 5m & 15m Renko must trigger cleanly even during first bar (len == 1) and never skip bar 0
+        one_bar_15m = [bars_5m[0]]
+        chart_pe_15m = {
+            "index_symbol": "NIFTY",
+            "contract_symbol": "NIFTY 25700 PE",
+            "strike": 25700,
+            "option_type": "PE",
+            "interval": "15m",
+            "range": "1d",
+            "anchor_hhmm": "09:15",
+            "session_date": today_str,
+            "sessions_count": 1,
+            "spot": 25660.0,
+            "spot_915_close": 25690.0,
+            "spot_anchor_close": 25690.0,
+            "itm1_ce": 25650,
+            "itm1_pe": 25700,
+            "vix": 16.0,
+            "indicators": {"pdh": 140.0, "pdl": 100.0, "orb_915_high": 214.0, "orb_930_high": None},
+            "candles": one_bar_15m,
+        }
+        with mock.patch.object(market_data, "get_option_ohlc_candles", return_value=chart_pe_15m):
+            for slug, tf in (
+                ("renko_2_blocks", "5m"),
+                ("renko_3_blocks", "5m"),
+                ("renko_2_blocks_15m", "15m"),
+                ("renko_3_blocks_15m", "15m"),
+            ):
+                res = market_data.scan_live_option_signals(
+                    slug,
+                    "NIFTY",
+                    apply_on="PE",
+                    timeframe=tf,
+                    params={"allow_active_streak": True},
+                    now_dt=datetime(2026, 12, 2, 9, 19, 10, tzinfo=market_data.IST),
+                )
+                self.assertTrue(res["triggered"], f"Live scan for {slug} should trigger on bar-0 7-brick rally")
+
+        # 2. Verify nifty_breakout_bot does NOT falsely enter when 09:30 high (234.45) is never closed above
+        chart_pe_930 = dict(chart_pe_15m)
+        chart_pe_930["interval"] = "5m"
+        chart_pe_930["candles"] = bars_5m
+        with mock.patch.object(market_data, "get_option_ohlc_candles", return_value=chart_pe_930):
+            res_930_false = market_data.scan_live_option_signals(
+                "nifty_breakout_bot",
+                "NIFTY",
+                apply_on="PE",
+                timeframe="5m",
+                now_dt=datetime(2026, 12, 2, 9, 43, 5, tzinfo=market_data.IST),
+            )
+            self.assertFalse(res_930_false["triggered"])
+
+        # Missing 09:30 bar in live hours must NOT guess bar[3]
+        bars_missing_930 = [b for b in bars_5m if b["hhmm"] != "09:30"] + [
+            {"ts": int(datetime(2026, 12, 2, 9, 45, tzinfo=market_data.IST).timestamp()), "time": "09:45", "hhmm": "09:45", "date": today_str, "open": 225.0, "high": 240.0, "low": 224.0, "close": 238.0, "volume": 9000}
+        ]
+        chart_missing = dict(chart_pe_930)
+        chart_missing["candles"] = bars_missing_930
+        with mock.patch.object(market_data, "get_option_ohlc_candles", return_value=chart_missing):
+            res_missing = market_data.scan_live_option_signals(
+                "nifty_breakout_bot",
+                "NIFTY",
+                apply_on="PE",
+                timeframe="5m",
+                now_dt=datetime(2026, 12, 2, 9, 50, 5, tzinfo=market_data.IST),
+            )
+            self.assertFalse(res_missing["triggered"])
+
+        # 3. Verify intraday candle cache invalidates immediately across a 5m bar boundary
+        market_data._CACHE.clear()
+        market_data._CACHE_BUCKETS.clear()
+        calls = {"count": 0}
+
+        class FakeClient:
+            api_key = "k"
+            jwt_token = "t"
+
+            def get_candle_data(self, exchange, symboltoken, interval, fromdate, todate):
+                calls["count"] += 1
+                return {
+                    "candles": [["2026-12-02T09:30:00+05:30", 220.0, 234.45, 213.0, 219.6 + calls["count"], 1000]],
+                    "latency_ms": 5,
+                }
+
+        fc = FakeClient()
+        market_data.fetch_angelone_candles(
+            fc, "NFO", "48211", interval="5m", range_str="1d", ttl_seconds=60,
+            now_dt=datetime(2026, 12, 2, 9, 34, 40, tzinfo=market_data.IST),
+        )
+        market_data.fetch_angelone_candles(
+            fc, "NFO", "48211", interval="5m", range_str="1d", ttl_seconds=60,
+            now_dt=datetime(2026, 12, 2, 9, 34, 55, tzinfo=market_data.IST),
+        )
+        self.assertEqual(calls["count"], 1)  # same 5m bar bucket -> cache hit
+        market_data.fetch_angelone_candles(
+            fc, "NFO", "48211", interval="5m", range_str="1d", ttl_seconds=60,
+            now_dt=datetime(2026, 12, 2, 9, 35, 0, tzinfo=market_data.IST),
+        )
+        self.assertEqual(calls["count"], 2)  # new 5m bar boundary -> cache bypassed immediately!
+
+    def test_renko_3_10_and_2_10_block_size_strategies(self) -> None:
+        from unittest import mock
+
+        # Build step-by-step 10pt Renko green bricks: bar 0=0 bricks, bar 1=1G, bar 2=2G, bar 3=3G, bar 4=4G, bar 5=Red reversal
+        bars = [
+            {"ts": 1, "time": "09:15", "hhmm": "09:15", "date": "2026-12-02", "open": 100.0, "high": 104.0, "low": 99.0, "close": 102.0, "volume": 500},
+            {"ts": 2, "time": "09:20", "hhmm": "09:20", "date": "2026-12-02", "open": 102.0, "high": 112.0, "low": 101.0, "close": 111.0, "volume": 600},
+            {"ts": 3, "time": "09:25", "hhmm": "09:25", "date": "2026-12-02", "open": 111.0, "high": 122.0, "low": 110.0, "close": 121.0, "volume": 700},
+            {"ts": 4, "time": "09:30", "hhmm": "09:30", "date": "2026-12-02", "open": 121.0, "high": 133.0, "low": 120.0, "close": 131.0, "volume": 800},
+            {"ts": 5, "time": "09:35", "hhmm": "09:35", "date": "2026-12-02", "open": 131.0, "high": 144.0, "low": 130.0, "close": 141.0, "volume": 800},
+            {"ts": 6, "time": "09:40", "hhmm": "09:40", "date": "2026-12-02", "open": 141.0, "high": 141.0, "low": 118.0, "close": 119.0, "volume": 900},
+        ]
+        inds = market_data.compute_option_indicators(bars, None)
+
+        # Renko_2_10-Block Size: continuous 2 green blocks -> 3rd green block entry (bar 3)
+        self.assertIsNone(market_data.evaluate_option_strategy("renko_2_10_block_size", bars, 1, inds))
+        self.assertIsNone(market_data.evaluate_option_strategy("renko_2_10_block_size", bars, 2, inds))
+        sig_2_10 = market_data.evaluate_option_strategy("renko_2_10_block_size", bars, 3, inds)
+        self.assertIsNotNone(sig_2_10)
+        self.assertEqual(sig_2_10["side"], "BUY")
+        self.assertIn("3rd green block entry", sig_2_10["reason"])
+
+        # Renko_3_10-Block Size: continuous 3 green blocks -> 4th green block entry (bar 4)
+        self.assertIsNone(market_data.evaluate_option_strategy("renko_3_10_block_size", bars, 2, inds))
+        self.assertIsNone(market_data.evaluate_option_strategy("renko_3_10_block_size", bars, 3, inds))
+        sig_3_10 = market_data.evaluate_option_strategy("renko_3_10_block_size", bars, 4, inds)
+        self.assertIsNotNone(sig_3_10)
+        self.assertEqual(sig_3_10["side"], "BUY")
+        self.assertIn("4th green block entry", sig_3_10["reason"])
+
+        # Backtest verifies dynamic Red-block-close Target/SL exit on both new strategies
+        sess_date = "2026-12-02"
+        spot_renko = [
+            {"ts": 1, "time": f"{sess_date} 09:15", "date": sess_date, "open": 24000.0, "high": 24005.0, "low": 23995.0, "close": 24000.0, "volume": 100},
+            {"ts": 2, "time": f"{sess_date} 09:20", "date": sess_date, "open": 24000.0, "high": 24025.0, "low": 24000.0, "close": 24022.0, "volume": 100},
+            {"ts": 3, "time": f"{sess_date} 09:25", "date": sess_date, "open": 24022.0, "high": 24045.0, "low": 24020.0, "close": 24042.0, "volume": 100},
+            {"ts": 4, "time": f"{sess_date} 09:30", "date": sess_date, "open": 24042.0, "high": 24068.0, "low": 24040.0, "close": 24065.0, "volume": 100},
+            {"ts": 5, "time": f"{sess_date} 09:35", "date": sess_date, "open": 24065.0, "high": 24135.0, "low": 24065.0, "close": 24130.0, "volume": 200},
+            {"ts": 6, "time": f"{sess_date} 09:40", "date": sess_date, "open": 24130.0, "high": 24132.0, "low": 24050.0, "close": 24060.0, "volume": 200},
+            {"ts": 7, "time": f"{sess_date} 13:20", "date": sess_date, "open": 24060.0, "high": 24100.0, "low": 24050.0, "close": 24080.0, "volume": 200},
+        ]
+        vix_bars = [{"ts": 1, "time": sess_date, "date": sess_date, "open": 14.0, "high": 14.0, "low": 14.0, "close": 14.0, "volume": 0}]
+        with mock.patch.object(
+            market_data,
+            "fetch_yahoo_chart",
+            side_effect=lambda sym, interval="5m", range_str="1mo", ttl_seconds=60: (
+                {"price": 14.0, "candles": vix_bars} if sym == "^INDIAVIX" else {"price": spot_renko[-1]["close"], "candles": spot_renko}
+            ),
+        ):
+            bt_2_10 = market_data.run_backtest(
+                strategy_slug="renko_2_10_block_size",
+                index_symbol="NIFTY",
+                period="1M",
+                target_pts=0.0,
+                sl_pts=0.0,
+                lots=2,
+                apply_on="CE",
+            )
+            bt_3_10 = market_data.run_backtest(
+                strategy_slug="renko_3_10_block_size",
+                index_symbol="NIFTY",
+                period="1M",
+                target_pts=0.0,
+                sl_pts=0.0,
+                lots=2,
+                apply_on="CE",
+            )
+        self.assertEqual(len(bt_2_10["trades"]), 1)
+        self.assertEqual(bt_2_10["trades"][0]["target"], 0.0)
+        self.assertEqual(bt_2_10["trades"][0]["sl"], 0.0)
+        self.assertEqual(len(bt_3_10["trades"]), 1)
+        self.assertEqual(bt_3_10["trades"][0]["target"], 0.0)
+        self.assertEqual(bt_3_10["trades"][0]["sl"], 0.0)
+        self.assertLessEqual(bt_2_10["trades"][0]["entry_time"], bt_3_10["trades"][0]["entry_time"])
+
+    def test_renko_atr_5m_and_pdc_renko_atr_5m_strategies(self) -> None:
+        from unittest import mock
+
+        # Build 15 previous-day 5m option bars closing RED (open 140.0 -> close 110.0) with ~5pt true range (ATR14 ~= 5.0)
+        prev_red_bars = []
+        for idx_i in range(15):
+            o_px = 140.0 - (idx_i * 2.0)
+            c_px = 140.0 - ((idx_i + 1) * 2.0)
+            prev_red_bars.append(
+                {
+                    "ts": 100 + idx_i,
+                    "time": f"09:{15 + idx_i:02d}",
+                    "hhmm": f"09:{15 + idx_i:02d}",
+                    "date": "2026-12-01",
+                    "open": o_px,
+                    "high": o_px + 2.0,
+                    "low": c_px - 1.0,
+                    "close": c_px,
+                    "volume": 500,
+                }
+            )
+        prev_green_bars = [dict(b, open=110.0 + i * 2.0, close=112.0 + i * 2.0, high=114.0 + i * 2.0, low=109.0 + i * 2.0) for i, b in enumerate(prev_red_bars)]
+
+        # Current day bars: 5pt ATR bricks around 110 anchor -> 115 (1st G), 120 (2nd G), 125 (3rd G), 130 (4th G), 118 (Red reversal)
+        cur_bars = [
+            {"ts": 201, "time": "09:15", "hhmm": "09:15", "date": "2026-12-02", "open": 110.0, "high": 113.0, "low": 109.0, "close": 111.0, "volume": 500},
+            {"ts": 202, "time": "09:20", "hhmm": "09:20", "date": "2026-12-02", "open": 111.0, "high": 117.0, "low": 110.0, "close": 116.0, "volume": 600},
+            {"ts": 203, "time": "09:25", "hhmm": "09:25", "date": "2026-12-02", "open": 116.0, "high": 122.0, "low": 115.0, "close": 121.0, "volume": 700},
+            {"ts": 204, "time": "09:30", "hhmm": "09:30", "date": "2026-12-02", "open": 121.0, "high": 127.0, "low": 120.0, "close": 126.0, "volume": 800},
+            {"ts": 205, "time": "09:35", "hhmm": "09:35", "date": "2026-12-02", "open": 126.0, "high": 132.0, "low": 125.0, "close": 131.0, "volume": 800},
+            {"ts": 206, "time": "09:40", "hhmm": "09:40", "date": "2026-12-02", "open": 131.0, "high": 131.0, "low": 114.0, "close": 115.0, "volume": 900},
+        ]
+
+        inds_red_prev = market_data.compute_option_indicators(cur_bars, prev_red_bars)
+        self.assertTrue(inds_red_prev["prev_day_red"])
+        self.assertAlmostEqual(inds_red_prev["renko_atr_brick_size"], 5.0, delta=0.5)
+
+        # Renko_ATR_5M: 3 continuous green ATR14 blocks -> 4th green block entry (bar 4)
+        self.assertIsNone(market_data.evaluate_option_strategy("renko_atr_5m", cur_bars, 2, inds_red_prev))
+        self.assertIsNone(market_data.evaluate_option_strategy("renko_atr_5m", cur_bars, 3, inds_red_prev))
+        sig_atr = market_data.evaluate_option_strategy("renko_atr_5m", cur_bars, 4, inds_red_prev)
+        self.assertIsNotNone(sig_atr)
+        self.assertEqual(sig_atr["side"], "BUY")
+        self.assertIn("4th green block entry", sig_atr["reason"])
+
+        # PDC_Renko_ATR_5M: Prev day RED + Current day 1st block GREEN -> Buy 2nd block (bar 2)
+        self.assertIsNone(market_data.evaluate_option_strategy("pdc_renko_atr_5m", cur_bars, 1, inds_red_prev))
+        sig_pdc = market_data.evaluate_option_strategy("pdc_renko_atr_5m", cur_bars, 2, inds_red_prev)
+        self.assertIsNotNone(sig_pdc)
+        self.assertEqual(sig_pdc["side"], "BUY")
+        self.assertIn("Buy 2nd green block", sig_pdc["reason"])
+
+        # Must NOT trigger PDC_Renko_ATR_5M if previous day closed GREEN
+        inds_green_prev = market_data.compute_option_indicators(cur_bars, prev_green_bars)
+        self.assertFalse(inds_green_prev["prev_day_red"])
+        self.assertIsNone(market_data.evaluate_option_strategy("pdc_renko_atr_5m", cur_bars, 2, inds_green_prev))
+
+        # Must NOT trigger PDC_Renko_ATR_5M if current day's very 1st Renko block was RED (even if it turns green later)
+        cur_first_red = [
+            {"ts": 301, "time": "09:15", "hhmm": "09:15", "date": "2026-12-02", "open": 110.0, "high": 111.0, "low": 103.0, "close": 104.0, "volume": 500},
+            {"ts": 302, "time": "09:20", "hhmm": "09:20", "date": "2026-12-02", "open": 104.0, "high": 116.0, "low": 104.0, "close": 115.0, "volume": 600},
+            {"ts": 303, "time": "09:25", "hhmm": "09:25", "date": "2026-12-02", "open": 115.0, "high": 122.0, "low": 115.0, "close": 121.0, "volume": 700},
+        ]
+        inds_first_red = market_data.compute_option_indicators(cur_first_red, prev_red_bars)
+        self.assertEqual(inds_first_red["renko_atr_bricks"][0]["dir"], -1)
+        self.assertIsNone(market_data.evaluate_option_strategy("pdc_renko_atr_5m", cur_first_red, 2, inds_first_red))
+
+        # Verify 2-day backtest & MTM ATR14 red-block exit
+        d1, d2 = "2026-12-01", "2026-12-02"
+        spot_2d = []
+        for idx_i in range(16):
+            sp = 24250.0 - (idx_i * 15.0)
+            spot_2d.append({"ts": 10 + idx_i, "time": f"{d1} 09:{15 + idx_i:02d}", "date": d1, "open": sp + 8.0, "high": sp + 12.0, "low": sp - 5.0, "close": sp, "volume": 100})
+        spot_2d.extend([
+            {"ts": 50, "time": f"{d2} 09:15", "date": d2, "open": 24025.0, "high": 24030.0, "low": 24020.0, "close": 24025.0, "volume": 100},
+            {"ts": 51, "time": f"{d2} 09:20", "date": d2, "open": 24025.0, "high": 24055.0, "low": 24025.0, "close": 24052.0, "volume": 100},
+            {"ts": 52, "time": f"{d2} 09:25", "date": d2, "open": 24052.0, "high": 24082.0, "low": 24050.0, "close": 24080.0, "volume": 100},
+            {"ts": 53, "time": f"{d2} 09:30", "date": d2, "open": 24080.0, "high": 24115.0, "low": 24078.0, "close": 24110.0, "volume": 100},
+            {"ts": 54, "time": f"{d2} 09:35", "date": d2, "open": 24110.0, "high": 24145.0, "low": 24108.0, "close": 24140.0, "volume": 100},
+            {"ts": 55, "time": f"{d2} 09:40", "date": d2, "open": 24140.0, "high": 24140.0, "low": 24040.0, "close": 24050.0, "volume": 200},
+        ])
+        vix_2d = [{"ts": 1, "time": d1, "date": d1, "open": 14.0, "high": 14.0, "low": 14.0, "close": 14.0, "volume": 0}]
+        with mock.patch.object(
+            market_data,
+            "fetch_yahoo_chart",
+            side_effect=lambda sym, interval="5m", range_str="1mo", ttl_seconds=60: (
+                {"price": 14.0, "candles": vix_2d} if sym == "^INDIAVIX" else {"price": spot_2d[-1]["close"], "candles": spot_2d}
+            ),
+        ):
+            bt_atr = market_data.run_backtest(
+                strategy_slug="renko_atr_5m",
+                index_symbol="NIFTY",
+                period="1M",
+                target_pts=0.0,
+                sl_pts=0.0,
+                lots=2,
+                apply_on="CE",
+            )
+            bt_pdc = market_data.run_backtest(
+                strategy_slug="pdc_renko_atr_5m",
+                index_symbol="NIFTY",
+                period="1M",
+                target_pts=0.0,
+                sl_pts=0.0,
+                lots=2,
+                apply_on="CE",
+            )
+        self.assertGreaterEqual(len(bt_atr["trades"]), 1)
+        self.assertEqual(bt_atr["trades"][0]["target"], 0.0)
+        self.assertEqual(bt_atr["trades"][0]["sl"], 0.0)
+        self.assertEqual(len(bt_pdc["trades"]), 1)
+        self.assertEqual(bt_pdc["trades"][0]["date"], d2)
+        self.assertEqual(bt_pdc["trades"][0]["target"], 0.0)
+        self.assertEqual(bt_pdc["trades"][0]["sl"], 0.0)
 
 
 if __name__ == "__main__":

@@ -397,6 +397,24 @@ class AngelOneClient:
             raise RuntimeError(data.get("message") or f"Angel One historical candle HTTP {status}")
         return {"candles": data.get("data") or [], "latency_ms": latency}
 
+    def get_market_quote(self, exchange_tokens: dict[str, list[str]], mode: str = "OHLC") -> dict:
+        status, data, latency = _http_json(
+            f"{self.BASE}/rest/secure/angelbroking/market/v1/quote/",
+            method="POST",
+            headers=self.headers,
+            body={"mode": mode.upper(), "exchangeTokens": exchange_tokens},
+        )
+        if status >= 400 or not data.get("status"):
+            raise RuntimeError(data.get("message") or f"Angel One quote HTTP {status}")
+        fetched = (data.get("data") or {}).get("fetched") or []
+        quotes: dict[str, dict] = {}
+        for item in fetched:
+            ex = str(item.get("exchange") or "").upper()
+            tok = str(item.get("symbolToken") or "").strip()
+            if ex and tok:
+                quotes[f"{ex}:{tok}"] = item
+        return {"quotes": quotes, "fetched": fetched, "latency_ms": latency}
+
 
 IST = timezone(timedelta(hours=5, minutes=30))
 ANGELONE_SCRIP_MASTER_URL = "https://margincalculator.angelbroking.com/OpenAPI_File/files/OpenAPIScripMaster.json"

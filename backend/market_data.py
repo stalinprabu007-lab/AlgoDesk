@@ -7,8 +7,10 @@ from datetime import datetime, timedelta, timezone
 
 try:
     from . import db as _db
+    from . import brokers as _brokers
 except ImportError:
     import db as _db
+    import brokers as _brokers
 
 IST = timezone(timedelta(hours=5, minutes=30))
 
@@ -18,7 +20,216 @@ INDEX_CONFIG = {
     "INDIAVIX": {"yahoo": "^INDIAVIX", "label": "INDIA VIX", "step": 1, "lot_size": 1, "exchange": "NSE"},
 }
 
+ANGELONE_INDEX_TOKENS = {
+    "NIFTY": ("NSE", "99926000"),
+    "SENSEX": ("BSE", "99919000"),
+    "INDIAVIX": ("NSE", "99926017"),
+}
+
 _CACHE: dict[str, tuple[float, object]] = {}
+_CACHE_BUCKETS: dict[str, tuple[str, int]] = {}
+_AO_FAIL_COOLDOWN: dict[str, float] = {}
+
+
+def _intraday_bar_bucket(dt_ist: datetime, interval: str) -> int:
+    bar_mins = 15 if interval == "15m" else (60 if interval == "1h" else 5)
+    session_start = dt_ist.replace(hour=9, minute=15, second=0, microsecond=0)
+    return int((dt_ist - session_start).total_seconds() // (bar_mins * 60))
+
+
+def _is_intraday_cache_valid(
+    cache_key: str,
+    cached_ts: float,
+    now_ts: float,
+    ttl_seconds: int,
+    interval: str,
+    range_str: str,
+    cur_now: datetime,
+) -> bool:
+    if (now_ts - cached_ts) >= ttl_seconds:
+        return False
+    if interval in ("5m", "15m", "1h") and range_str in ("1d", "5d"):
+        cur_bucket = (cur_now.strftime("%Y-%m-%d"), _intraday_bar_bucket(cur_now, interval))
+        cached_bucket = _CACHE_BUCKETS.get(cache_key)
+        if cached_bucket != cur_bucket:
+            return False
+    return True
+
+
+def _get_live_ws_option_ltp(index_symbol: str, strike: int, option_type: str, exchange: str, symbol_token: str) -> float | None:
+    import sys
+
+    lf = sys.modules.get("live_feed") or sys.modules.get("backend.live_feed")
+    if lf is None:
+        return None
+    stream = getattr(lf, "live_stream", None)
+    if stream is None or not getattr(stream, "_ws_connected", False):
+        return None
+    try:
+        ltp, src = stream.get_option_ltp(
+            index_symbol,
+            float(strike),
+            option_type,
+            symbol_token=symbol_token,
+            exchange=exchange,
+        )
+        if src == "angelone_ws" and ltp > 0:
+            return round(float(ltp), 2)
+    except Exception:
+        return None
+    return None
+
+
+def _get_connected_angelone_client() -> _brokers.AngelOneClient | None:
+    try:
+        conn = _db.get_conn()
+        try:
+            row = conn.execute(
+                "SELECT api_key, access_token FROM broker_connections WHERE broker_code = 'angelone' AND status = 'CONNECTED' AND access_token != '' ORDER BY is_primary DESC, id DESC LIMIT 1"
+            ).fetchone()
+        finally:
+            conn.close()
+        if not row or not row["api_key"] or not row["access_token"]:
+            return None
+        tok_key = f"{row['api_key']}:{row['access_token'][:16]}"
+        if (time.time() - _AO_FAIL_COOLDOWN.get(tok_key, 0.0)) < 15.0:
+            return None
+        return _brokers.AngelOneClient(str(row["api_key"]), str(row["access_token"]))
+    except Exception:
+        return None
+
+
+def _mark_angelone_cooldown(client: _brokers.AngelOneClient) -> None:
+    tok_key = f"{client.api_key}:{client.jwt_token[:16]}"
+    _AO_FAIL_COOLDOWN[tok_key] = time.time()
+
+
+def parse_angelone_candles(raw_candles: list, interval: str = "5m", range_str: str = "1d") -> list[dict]:
+    is_intraday_bar = interval in ("5m", "15m", "1h") and range_str in ("1d", "5d")
+    bar_mins = 15 if interval == "15m" else (60 if interval == "1h" else 5)
+    candles: list[dict] = []
+    for row in raw_candles or []:
+        if not isinstance(row, (list, tuple)) or len(row) < 5:
+            continue
+        ts_raw, o, h, l, c = row[0], row[1], row[2], row[3], row[4]
+        v = row[5] if len(row) > 5 else 0
+        if o is None or h is None or l is None or c is None:
+            continue
+        try:
+            dt_parsed = datetime.fromisoformat(str(ts_raw))
+            if dt_parsed.tzinfo is None:
+                dt_ist = dt_parsed.replace(tzinfo=IST)
+            else:
+                dt_ist = dt_parsed.astimezone(IST)
+        except Exception:
+            continue
+        if is_intraday_bar:
+            session_start = dt_ist.replace(hour=9, minute=15, second=0, microsecond=0)
+            offset_sec = (dt_ist - session_start).total_seconds()
+            if 0 <= offset_sec <= 375 * 60:
+                bucket = int(offset_sec // (bar_mins * 60))
+                dt_bar = session_start + timedelta(minutes=bucket * bar_mins)
+            else:
+                dt_bar = dt_ist.replace(second=0, microsecond=0)
+        else:
+            dt_bar = dt_ist.replace(second=0, microsecond=0)
+        bar_ts = int(dt_bar.timestamp())
+        o_val = round(float(o), 2)
+        h_val = round(float(h), 2)
+        l_val = round(float(l), 2)
+        c_val = round(float(c), 2)
+        v_val = int(v or 0)
+        hhmm = dt_bar.strftime("%H:%M")
+        if is_intraday_bar and candles and candles[-1]["ts"] == bar_ts:
+            candles[-1]["high"] = max(candles[-1]["high"], h_val)
+            candles[-1]["low"] = min(candles[-1]["low"], l_val)
+            candles[-1]["close"] = c_val
+            candles[-1]["volume"] += v_val
+        else:
+            candles.append(
+                {
+                    "ts": bar_ts,
+                    "time": hhmm if range_str == "1d" else dt_bar.strftime("%Y-%m-%d %H:%M"),
+                    "hhmm": hhmm,
+                    "date": dt_bar.strftime("%Y-%m-%d"),
+                    "open": o_val,
+                    "high": h_val,
+                    "low": l_val,
+                    "close": c_val,
+                    "volume": v_val,
+                }
+            )
+    candles.sort(key=lambda x: x["ts"])
+    return candles
+
+
+def fetch_angelone_candles(
+    client: _brokers.AngelOneClient,
+    exchange: str,
+    symbol_token: str,
+    interval: str = "5m",
+    range_str: str = "5d",
+    ttl_seconds: int = 12,
+    now_dt: datetime | None = None,
+) -> dict:
+    cache_key = f"ao:{exchange}:{symbol_token}:{interval}:{range_str}"
+    now_ts = time.time()
+    cur_now = now_dt or datetime.now(IST)
+    cached = _CACHE.get(cache_key)
+    if cached and _is_intraday_cache_valid(cache_key, cached[0], now_ts, ttl_seconds, interval, range_str, cur_now):
+        return cached[1]  # type: ignore
+
+    is_hist = range_str in ("1mo", "60d", "6mo", "1y")
+    if is_hist:
+        disk_ttl = 21600 if range_str in ("6mo", "1y") else 900
+        disk_cached = _db.get_cached_candles(cache_key, disk_ttl)
+        if disk_cached:
+            _CACHE[cache_key] = (now_ts, disk_cached)
+            return disk_cached
+    lookback_days = {
+        "1d": 1,
+        "5d": 5,
+        "1mo": 30,
+        "60d": 60,
+        "6mo": 180,
+        "1y": 365,
+    }.get(range_str, 5)
+    from_dt = (cur_now - timedelta(days=lookback_days)).replace(hour=9, minute=15, second=0, microsecond=0)
+    res = client.get_candle_data(
+        exchange,
+        symbol_token,
+        interval,
+        from_dt.strftime("%Y-%m-%d %H:%M"),
+        cur_now.strftime("%Y-%m-%d %H:%M"),
+    )
+    candles = parse_angelone_candles(res.get("candles") or [], interval=interval, range_str=range_str)
+    price = round(float(candles[-1]["close"]), 2) if candles else 0.0
+    prev_close = price
+    if candles:
+        dates = sorted({c["date"] for c in candles})
+        if len(dates) >= 2:
+            prev_bars = [c for c in candles if c["date"] == dates[-2]]
+            if prev_bars:
+                prev_close = float(prev_bars[-1]["close"])
+        else:
+            prev_close = float(candles[0]["open"])
+    change_abs = round(price - prev_close, 2)
+    change_pct = round(((price - prev_close) / prev_close) * 100.0, 2) if prev_close else 0.0
+    payload = {
+        "symbol": f"{exchange}:{symbol_token}",
+        "price": price,
+        "prev_close": round(prev_close, 2),
+        "change": change_abs,
+        "change_pct": change_pct,
+        "candles": candles,
+        "latency_ms": int(res.get("latency_ms", 0)),
+        "fetched_at": cur_now.isoformat(),
+    }
+    _CACHE[cache_key] = (now_ts, payload)
+    _CACHE_BUCKETS[cache_key] = (cur_now.strftime("%Y-%m-%d"), _intraday_bar_bucket(cur_now, interval))
+    if is_hist and candles:
+        _db.set_cached_candles(cache_key, payload)
+    return payload
 
 
 def _norm_cdf(x: float) -> float:
@@ -90,11 +301,18 @@ def time_to_expiry_years(index_symbol: str, ref_dt: datetime | None = None) -> f
     return seconds / (365.0 * 24.0 * 3600.0)
 
 
-def fetch_yahoo_chart(symbol: str, interval: str = "5m", range_str: str = "1d", ttl_seconds: int = 12) -> dict:
+def fetch_yahoo_chart(
+    symbol: str,
+    interval: str = "5m",
+    range_str: str = "1d",
+    ttl_seconds: int = 12,
+    now_dt: datetime | None = None,
+) -> dict:
     cache_key = f"{symbol}:{interval}:{range_str}"
     now_ts = time.time()
+    cur_now = now_dt or datetime.now(IST)
     cached = _CACHE.get(cache_key)
-    if cached and (now_ts - cached[0]) < ttl_seconds:
+    if cached and _is_intraday_cache_valid(cache_key, cached[0], now_ts, ttl_seconds, interval, range_str, cur_now):
         return cached[1]  # type: ignore
 
     is_hist = range_str in ("1mo", "60d", "6mo", "1y")
@@ -128,24 +346,48 @@ def fetch_yahoo_chart(symbol: str, interval: str = "5m", range_str: str = "1d", 
     closes = quote.get("close") or []
     volumes = quote.get("volume") or []
 
+    is_intraday_bar = interval in ("5m", "15m", "1h") and range_str in ("1d", "5d")
+    bar_mins = 15 if interval == "15m" else (60 if interval == "1h" else 5)
     candles = []
     for i, ts in enumerate(timestamps):
         o, h, l, c = opens[i], highs[i], lows[i], closes[i]
         if o is None or h is None or l is None or c is None:
             continue
         dt_ist = datetime.fromtimestamp(ts, tz=IST)
-        candles.append(
-            {
-                "ts": ts,
-                "time": dt_ist.strftime("%H:%M") if range_str == "1d" else dt_ist.strftime("%Y-%m-%d %H:%M"),
-                "date": dt_ist.strftime("%Y-%m-%d"),
-                "open": round(float(o), 2),
-                "high": round(float(h), 2),
-                "low": round(float(l), 2),
-                "close": round(float(c), 2),
-                "volume": int(volumes[i] or 0),
-            }
-        )
+        if is_intraday_bar:
+            session_start = dt_ist.replace(hour=9, minute=15, second=0, microsecond=0)
+            offset_sec = (dt_ist - session_start).total_seconds()
+            if 0 <= offset_sec <= 375 * 60:
+                bucket = int(offset_sec // (bar_mins * 60))
+                dt_bar = session_start + timedelta(minutes=bucket * bar_mins)
+            else:
+                dt_bar = dt_ist.replace(second=0, microsecond=0)
+        else:
+            dt_bar = dt_ist.replace(second=0, microsecond=0)
+        bar_ts = int(dt_bar.timestamp())
+        o_val = round(float(o), 2)
+        h_val = round(float(h), 2)
+        l_val = round(float(l), 2)
+        c_val = round(float(c), 2)
+        v_val = int(volumes[i] or 0)
+        if is_intraday_bar and candles and candles[-1]["ts"] == bar_ts:
+            candles[-1]["high"] = max(candles[-1]["high"], h_val)
+            candles[-1]["low"] = min(candles[-1]["low"], l_val)
+            candles[-1]["close"] = c_val
+            candles[-1]["volume"] += v_val
+        else:
+            candles.append(
+                {
+                    "ts": bar_ts,
+                    "time": dt_bar.strftime("%H:%M") if range_str == "1d" else dt_bar.strftime("%Y-%m-%d %H:%M"),
+                    "date": dt_bar.strftime("%Y-%m-%d"),
+                    "open": o_val,
+                    "high": h_val,
+                    "low": l_val,
+                    "close": c_val,
+                    "volume": v_val,
+                }
+            )
 
     price = float(meta.get("regularMarketPrice") or (candles[-1]["close"] if candles else 0.0))
     prev_close = float(meta.get("chartPreviousClose") or meta.get("previousClose") or price)
@@ -163,6 +405,7 @@ def fetch_yahoo_chart(symbol: str, interval: str = "5m", range_str: str = "1d", 
         "fetched_at": datetime.now(IST).isoformat(),
     }
     _CACHE[cache_key] = (now_ts, payload)
+    _CACHE_BUCKETS[cache_key] = (cur_now.strftime("%Y-%m-%d"), _intraday_bar_bucket(cur_now, interval))
     if is_hist and candles:
         _db.set_cached_candles(cache_key, payload)
     return payload
@@ -181,16 +424,75 @@ def is_indian_market_open(now_dt: datetime | None = None) -> tuple[bool, str]:
     return False, "Post-close · Last session data live"
 
 
+def _fetch_angelone_market_snapshot(client: _brokers.AngelOneClient, market_open: bool, market_label: str) -> dict | None:
+    cache_key = "ao:snapshot"
+    now_ts = time.time()
+    ttl = 2 if market_open else 10
+    cached = _CACHE.get(cache_key)
+    if cached and (now_ts - cached[0]) < ttl:
+        snap_copy = dict(cached[1])  # type: ignore
+        snap_copy["market_open"] = market_open
+        snap_copy["market_status"] = market_label
+        snap_copy["ist_time"] = datetime.now(IST).strftime("%A, %d %b %Y · %H:%M:%S IST")
+        return snap_copy
+
+    res = client.get_market_quote(
+        {"NSE": ["99926000", "99926017"], "BSE": ["99919000"]},
+        mode="OHLC",
+    )
+    quotes = res.get("quotes") or {}
+    nifty_q = quotes.get("NSE:99926000")
+    sensex_q = quotes.get("BSE:99919000")
+    vix_q = quotes.get("NSE:99926017")
+    if not (nifty_q and sensex_q):
+        return None
+
+    def _fmt_ticker(label: str, q: dict | None, fallback_price: float = 14.5) -> dict:
+        if not q:
+            return {"label": label, "price": fallback_price, "prev_close": fallback_price, "change": 0.0, "change_pct": 0.0}
+        ltp = round(float(q.get("ltp") or 0.0), 2)
+        prev_c = round(float(q.get("close") or q.get("open") or ltp), 2)
+        chg = round(ltp - prev_c, 2)
+        pct = round(((ltp - prev_c) / prev_c) * 100.0, 2) if prev_c else 0.0
+        return {"label": label, "price": ltp, "prev_close": prev_c, "change": chg, "change_pct": pct}
+
+    payload = {
+        "market_open": market_open,
+        "market_status": market_label,
+        "ist_time": datetime.now(IST).strftime("%A, %d %b %Y · %H:%M:%S IST"),
+        "latency_ms": int(res.get("latency_ms", 20)),
+        "data_source": "AngelOne SmartAPI",
+        "tickers": {
+            "NIFTY": _fmt_ticker("NIFTY 50", nifty_q, 25000.0),
+            "SENSEX": _fmt_ticker("SENSEX", sensex_q, 80000.0),
+            "INDIAVIX": _fmt_ticker("INDIA VIX", vix_q, 14.5),
+        },
+    }
+    _CACHE[cache_key] = (now_ts, payload)
+    return payload
+
+
 def get_live_market_snapshot() -> dict:
-    nifty = fetch_yahoo_chart("^NSEI", interval="5m", range_str="1d", ttl_seconds=12)
-    sensex = fetch_yahoo_chart("^BSESN", interval="5m", range_str="1d", ttl_seconds=12)
-    vix = fetch_yahoo_chart("^INDIAVIX", interval="5m", range_str="1d", ttl_seconds=15)
     market_open, market_label = is_indian_market_open()
+    ao_client = _get_connected_angelone_client()
+    if ao_client is not None:
+        try:
+            ao_snap = _fetch_angelone_market_snapshot(ao_client, market_open, market_label)
+            if ao_snap is not None:
+                return ao_snap
+        except Exception:
+            _mark_angelone_cooldown(ao_client)
+
+    spot_ttl = 2 if market_open else 12
+    nifty = fetch_yahoo_chart("^NSEI", interval="5m", range_str="1d", ttl_seconds=spot_ttl)
+    sensex = fetch_yahoo_chart("^BSESN", interval="5m", range_str="1d", ttl_seconds=spot_ttl)
+    vix = fetch_yahoo_chart("^INDIAVIX", interval="5m", range_str="1d", ttl_seconds=10 if market_open else 15)
     return {
         "market_open": market_open,
         "market_status": market_label,
         "ist_time": datetime.now(IST).strftime("%A, %d %b %Y · %H:%M:%S IST"),
         "latency_ms": max(nifty["latency_ms"], sensex["latency_ms"]),
+        "data_source": "Yahoo Fallback",
         "tickers": {
             "NIFTY": {
                 "label": "NIFTY 50",
@@ -215,6 +517,7 @@ def get_live_market_snapshot() -> dict:
             },
         },
     }
+
 
 
 def get_atm_strike(spot: float, index_symbol: str) -> int:
@@ -334,6 +637,37 @@ def _spot_to_option_candles(
     return out
 
 
+def compute_atr_series(candles: list[dict], period: int = 14) -> list[float]:
+    """
+    Computes Wilder's Average True Range (ATR) series over OHLC candles.
+    """
+    if not candles:
+        return []
+    trs: list[float] = []
+    for i, c in enumerate(candles):
+        hi = float(c["high"])
+        lo = float(c["low"])
+        if i == 0:
+            tr = max(0.0, hi - lo)
+        else:
+            prev_c = float(candles[i - 1]["close"])
+            tr = max(hi - lo, abs(hi - prev_c), abs(lo - prev_c))
+        trs.append(tr)
+
+    atrs: list[float] = []
+    p = max(1, int(period))
+    rma = 0.0
+    for i, tr in enumerate(trs):
+        if i < p - 1:
+            rma = sum(trs[: i + 1]) / float(i + 1)
+        elif i == p - 1:
+            rma = sum(trs[:p]) / float(p)
+        else:
+            rma = ((rma * (p - 1)) + tr) / float(p)
+        atrs.append(round(rma, 2))
+    return atrs
+
+
 def compute_option_indicators(
     session_opt_candles: list[dict],
     prev_session_opt_candles: list[dict] | None = None,
@@ -343,40 +677,79 @@ def compute_option_indicators(
     ema21 = compute_ema_series(closes, 21)
     vwap = compute_session_vwap(session_opt_candles)
 
+    prev_list = list(prev_session_opt_candles or [])
+    combined_for_atr = prev_list + list(session_opt_candles)
+    combined_atr = compute_atr_series(combined_for_atr, 14)
+    prev_len = len(prev_list)
+    atr14_series = combined_atr[prev_len:] if session_opt_candles else []
+
     for i, c in enumerate(session_opt_candles):
         c["ema9"] = ema9[i]
         c["ema21"] = ema21[i]
         c["vwap"] = vwap[i]
+        c["atr14"] = atr14_series[i]
 
     pdh: float | None = None
     pdl: float | None = None
-    if prev_session_opt_candles:
-        pdh = round(max(c["high"] for c in prev_session_opt_candles), 2)
-        pdl = round(min(c["low"] for c in prev_session_opt_candles), 2)
+    prev_day_open: float | None = None
+    prev_day_close: float | None = None
+    prev_day_red: bool = False
+    if prev_list:
+        pdh = round(max(c["high"] for c in prev_list), 2)
+        pdl = round(min(c["low"] for c in prev_list), 2)
+        prev_day_open = round(float(prev_list[0]["open"]), 2)
+        prev_day_close = round(float(prev_list[-1]["close"]), 2)
+        prev_day_red = prev_day_close < prev_day_open
 
-    orb_915_high: float | None = round(session_opt_candles[0]["high"], 2) if session_opt_candles else None
+    if prev_len >= 14:
+        atr_brick_raw = combined_atr[prev_len - 1]
+    elif atr14_series:
+        atr_brick_raw = atr14_series[-1]
+    elif prev_len > 0:
+        atr_brick_raw = combined_atr[prev_len - 1]
+    else:
+        atr_brick_raw = 10.0
+    renko_atr_brick_size = round(max(1.0, float(atr_brick_raw or 10.0)), 2)
+    latest_atr14 = round(float(atr14_series[-1]), 2) if atr14_series else renko_atr_brick_size
+
+    orb_915_high: float | None = None
+    for c in session_opt_candles:
+        if c.get("hhmm") == "09:15":
+            orb_915_high = round(c["high"], 2)
+            break
+    if orb_915_high is None and session_opt_candles:
+        orb_915_high = round(session_opt_candles[0]["high"], 2)
 
     orb_930_high: float | None = None
     orb_930_idx: int = -1
     for idx_i, c in enumerate(session_opt_candles):
-        if c["hhmm"] == "09:30":
+        if c.get("hhmm") == "09:30":
             orb_930_high = round(c["high"], 2)
             orb_930_idx = idx_i
             break
     if orb_930_high is None and len(session_opt_candles) >= 4:
-        orb_930_high = round(session_opt_candles[3]["high"], 2)
-        orb_930_idx = 3
+        first_hhmm = str(session_opt_candles[0].get("hhmm") or "")
+        if first_hhmm in ("", "09:15"):
+            orb_930_high = round(session_opt_candles[3]["high"], 2)
+            orb_930_idx = 3
 
     return {
         "ema9": ema9,
         "ema21": ema21,
         "vwap": vwap,
+        "atr14_series": atr14_series,
+        "atr14": latest_atr14,
+        "renko_atr_brick_size": renko_atr_brick_size,
         "pdh": pdh,
         "pdl": pdl,
+        "prev_day_open": prev_day_open,
+        "prev_day_close": prev_day_close,
+        "prev_day_red": prev_day_red,
         "orb_915_high": orb_915_high,
         "orb_930_high": orb_930_high,
         "orb_930_idx": orb_930_idx,
         "renko_bricks": compute_renko_bricks(session_opt_candles, 10.0),
+        "renko_atr_bricks": compute_renko_bricks(session_opt_candles, renko_atr_brick_size),
     }
 
 
@@ -455,22 +828,69 @@ def get_live_option_chain(index_symbol: str = "NIFTY", strikes_around: int = 5) 
     if idx not in ("NIFTY", "SENSEX"):
         idx = "NIFTY"
     cfg = INDEX_CONFIG[idx]
-    spot_data = fetch_yahoo_chart(cfg["yahoo"], interval="5m", range_str="1d", ttl_seconds=12)
-    vix_data = fetch_yahoo_chart("^INDIAVIX", interval="5m", range_str="1d", ttl_seconds=15)
+    ao_client = _get_connected_angelone_client()
+    spot_data = None
+    vix_price = 14.5
+    data_source = "Yahoo Fallback"
+
+    if ao_client is not None:
+        try:
+            spot_exch, spot_tok = ANGELONE_INDEX_TOKENS[idx]
+            spot_data = fetch_angelone_candles(ao_client, spot_exch, spot_tok, interval="5m", range_str="1d", ttl_seconds=5)
+            snap_live = get_live_market_snapshot()
+            spot_live = float(snap_live["tickers"][idx]["price"])
+            if spot_live > 0:
+                spot_data["price"] = spot_live
+            vix_price = float(snap_live["tickers"]["INDIAVIX"]["price"] or 14.5)
+            data_source = "AngelOne SmartAPI"
+        except Exception:
+            spot_data = None
+
+    if spot_data is None or not spot_data.get("candles"):
+        spot_data = fetch_yahoo_chart(cfg["yahoo"], interval="5m", range_str="1d", ttl_seconds=12)
+        vix_data = fetch_yahoo_chart("^INDIAVIX", interval="5m", range_str="1d", ttl_seconds=15)
+        vix_price = float(vix_data["price"] or 14.5)
 
     spot = spot_data["price"]
-    iv = max(0.09, vix_data["price"] / 100.0)
+    iv = max(0.09, vix_price / 100.0)
     atm = get_atm_strike(spot, idx)
     spot_915 = spot_data["candles"][0]["close"] if spot_data["candles"] else spot
     itm1 = select_itm1_strikes(spot_915, idx)
     t_years = time_to_expiry_years(idx)
     _, expiry_label = next_weekly_expiry(idx)
 
+    # Batch-fetch real option LTPs from Angel One when connected
+    real_quotes: dict[str, dict] = {}
+    strike_tokens: list[tuple[int, str, str, str]] = []
+    for offset in range(-strikes_around, strikes_around + 1):
+        strike = atm + offset * cfg["step"]
+        for opt_t in ("CE", "PE"):
+            resolved = _brokers.instrument_master.resolve_option_contract(idx, strike, opt_t)
+            if resolved.get("symbol_token"):
+                strike_tokens.append((strike, opt_t, resolved["exchange"], resolved["symbol_token"]))
+
+    if ao_client is not None and strike_tokens:
+        try:
+            exch_map: dict[str, list[str]] = {}
+            for _, _, exch_n, tok_n in strike_tokens:
+                exch_map.setdefault(exch_n, []).append(tok_n)
+            q_res = ao_client.get_market_quote(exch_map, mode="LTP")
+            real_quotes = q_res.get("quotes") or {}
+        except Exception:
+            real_quotes = {}
+
+    tok_lookup = {(st_k, opt_k): (ex_k, tok_k) for st_k, opt_k, ex_k, tok_k in strike_tokens}
     rows = []
     for offset in range(-strikes_around, strikes_around + 1):
         strike = atm + offset * cfg["step"]
         ce = black_scholes(spot, strike, t_years, 0.065, iv, "CE")
         pe = black_scholes(spot, strike, t_years, 0.065, iv, "PE")
+        for opt_k, opt_obj in (("CE", ce), ("PE", pe)):
+            ex_tok = tok_lookup.get((strike, opt_k))
+            if ex_tok:
+                q_hit = real_quotes.get(f"{ex_tok[0]}:{ex_tok[1]}")
+                if q_hit and float(q_hit.get("ltp") or 0.0) > 0:
+                    opt_obj["price"] = round(float(q_hit["ltp"]), 2)
         rows.append(
             {
                 "strike": strike,
@@ -492,8 +912,9 @@ def get_live_option_chain(index_symbol: str = "NIFTY", strikes_around: int = 5) 
         "itm1_pe": itm1["PE"],
         "lot_size": cfg["lot_size"],
         "step": cfg["step"],
-        "vix": vix_data["price"],
+        "vix": vix_price,
         "expiry": expiry_label,
+        "data_source": data_source,
         "fetched_at": spot_data.get("fetched_at", ""),
         "rows": rows,
     }
@@ -518,11 +939,39 @@ def get_option_ohlc_candles(
     if safe_interval == "1h" and safe_range == "1d":
         fetch_range = "5d"
 
-    spot_data = fetch_yahoo_chart(cfg["yahoo"], interval=safe_interval, range_str=fetch_range, ttl_seconds=12)
-    vix_data = fetch_yahoo_chart("^INDIAVIX", interval="5m", range_str="1d", ttl_seconds=15)
+    market_open_now, _ = is_indian_market_open()
+    candle_ttl = 1 if market_open_now else 12
+    ao_client = _get_connected_angelone_client()
+
+    spot_data = None
+    vix_price = 14.5
+    used_angelone_spot = False
+
+    if ao_client is not None:
+        try:
+            spot_exch, spot_tok = ANGELONE_INDEX_TOKENS[idx]
+            spot_data = fetch_angelone_candles(ao_client, spot_exch, spot_tok, interval=safe_interval, range_str=fetch_range, ttl_seconds=candle_ttl)
+            if spot_data.get("candles"):
+                used_angelone_spot = True
+                try:
+                    ao_snap = _fetch_angelone_market_snapshot(ao_client, market_open_now, "")
+                    if ao_snap:
+                        live_s = float(ao_snap["tickers"][idx]["price"] or 0.0)
+                        if live_s > 0:
+                            spot_data["price"] = live_s
+                        vix_price = float(ao_snap["tickers"]["INDIAVIX"]["price"] or 14.5)
+                except Exception:
+                    pass
+        except Exception:
+            spot_data = None
+
+    if spot_data is None or not spot_data.get("candles"):
+        spot_data = fetch_yahoo_chart(cfg["yahoo"], interval=safe_interval, range_str=fetch_range, ttl_seconds=candle_ttl)
+        vix_data = fetch_yahoo_chart("^INDIAVIX", interval="5m", range_str="1d", ttl_seconds=10 if market_open_now else 15)
+        vix_price = float(vix_data["price"] or 14.5)
 
     spot = spot_data["price"]
-    iv = max(0.09, vix_data["price"] / 100.0)
+    iv = max(0.09, vix_price / 100.0)
     all_spot_candles = spot_data["candles"]
 
     sessions: dict[str, list[dict]] = {}
@@ -539,34 +988,113 @@ def get_option_ohlc_candles(
     opt_up = option_type.upper() if option_type.upper() in ("CE", "PE") else "CE"
     resolved_strike = strike if strike else itm1[opt_up]
     t_base = time_to_expiry_years(idx)
-
     bar_mins = 15 if safe_interval == "15m" else (60 if safe_interval == "1h" else 5)
-    cur_opt = _spot_to_option_candles(cur_spot_candles, resolved_strike, opt_up, iv, t_base, bar_minutes=bar_mins)
-    prev_opt = (
-        _spot_to_option_candles(prev_spot_candles, resolved_strike, opt_up, iv, t_base + (1.0 / 365.0), bar_minutes=bar_mins)
-        if prev_spot_candles
-        else []
-    )
+
+    data_source = "angelone_spot_bs" if used_angelone_spot else "yahoo_bs"
+    real_opt_sessions: dict[str, list[dict]] = {}
+    real_opt_dates: list[str] = []
+
+    opt_tok = ""
+    opt_exch = cfg["exchange"]
+    if ao_client is not None:
+        resolved_contract = _brokers.instrument_master.resolve_option_contract(idx, resolved_strike, opt_up)
+        opt_tok = str(resolved_contract.get("symbol_token") or "").strip()
+        opt_exch = str(resolved_contract.get("exchange") or cfg["exchange"])
+        if opt_tok:
+            try:
+                opt_raw = fetch_angelone_candles(ao_client, opt_exch, opt_tok, interval=safe_interval, range_str=fetch_range, ttl_seconds=candle_ttl)
+                for c in opt_raw.get("candles") or []:
+                    real_opt_sessions.setdefault(c["date"], []).append(c)
+                real_opt_dates = sorted(real_opt_sessions.keys())
+            except Exception:
+                real_opt_sessions = {}
+                real_opt_dates = []
+
+    use_real_opt = bool(real_opt_dates and (not session_dates or real_opt_dates[-1] >= session_dates[-1]))
+    if use_real_opt:
+        data_source = "angelone_option_candles"
+        cur_opt = [dict(c) for c in real_opt_sessions[real_opt_dates[-1]]]
+        prev_opt = [dict(c) for c in real_opt_sessions[real_opt_dates[-2]]] if len(real_opt_dates) >= 2 else []
+        out_session_date = real_opt_dates[-1]
+        out_sessions_count = len(real_opt_dates)
+    else:
+        cur_opt = _spot_to_option_candles(cur_spot_candles, resolved_strike, opt_up, iv, t_base, bar_minutes=bar_mins)
+        prev_opt = (
+            _spot_to_option_candles(prev_spot_candles, resolved_strike, opt_up, iv, t_base + (1.0 / 365.0), bar_minutes=bar_mins)
+            if prev_spot_candles
+            else []
+        )
+        out_session_date = session_dates[-1] if session_dates else ""
+        out_sessions_count = len(session_dates)
+
+    # Merge ultra-fresh Angel One SmartWebSocketV2 option LTP into the forming candle only
+    now_ist = datetime.now(IST)
+    if market_open_now and out_session_date == now_ist.strftime("%Y-%m-%d") and cur_opt and opt_tok:
+        ws_opt_ltp = _get_live_ws_option_ltp(idx, resolved_strike, opt_up, opt_exch, opt_tok)
+        if ws_opt_ltp is not None and ws_opt_ltp > 0:
+            last_bar = cur_opt[-1]
+            if not _is_candle_closed(last_bar, bar_mins, now_ist):
+                last_bar["close"] = ws_opt_ltp
+                last_bar["high"] = round(max(float(last_bar["high"]), ws_opt_ltp), 2)
+                last_bar["low"] = round(min(float(last_bar["low"]), ws_opt_ltp), 2)
+            else:
+                sess_start = now_ist.replace(hour=9, minute=15, second=0, microsecond=0)
+                cur_bucket = max(0, _intraday_bar_bucket(now_ist, safe_interval))
+                cur_open_dt = sess_start + timedelta(minutes=cur_bucket * bar_mins)
+                if cur_open_dt.timestamp() > float(last_bar.get("ts") or 0):
+                    cur_hhmm = cur_open_dt.strftime("%H:%M")
+                    cur_opt.append(
+                        {
+                            "ts": int(cur_open_dt.timestamp()),
+                            "time": cur_hhmm if safe_range == "1d" else cur_open_dt.strftime("%Y-%m-%d %H:%M"),
+                            "hhmm": cur_hhmm,
+                            "date": out_session_date,
+                            "open": ws_opt_ltp,
+                            "high": ws_opt_ltp,
+                            "low": ws_opt_ltp,
+                            "close": ws_opt_ltp,
+                            "volume": 0,
+                        }
+                    )
+
     cur_indicators = compute_option_indicators(cur_opt, prev_opt)
 
-    if safe_range in ("5d", "1mo") and session_dates:
-        multi_opt: list[dict] = []
-        total_days = len(session_dates)
-        for s_i, s_date in enumerate(session_dates):
-            days_ago = total_days - 1 - s_i
-            s_t = t_base + (days_ago / 365.0)
-            s_opt = _spot_to_option_candles(sessions[s_date], resolved_strike, opt_up, iv, s_t, bar_minutes=bar_mins)
-            s_vwap = compute_session_vwap(s_opt)
-            for k_i, item in enumerate(s_opt):
-                item["vwap"] = s_vwap[k_i]
-            multi_opt.extend(s_opt)
-        all_closes = [c["close"] for c in multi_opt]
-        all_ema9 = compute_ema_series(all_closes, 9)
-        all_ema21 = compute_ema_series(all_closes, 21)
-        for k_i, item in enumerate(multi_opt):
-            item["ema9"] = all_ema9[k_i]
-            item["ema21"] = all_ema21[k_i]
-        out_candles = multi_opt
+    if safe_range in ("5d", "1mo"):
+        if use_real_opt:
+            multi_opt: list[dict] = []
+            for s_date in real_opt_dates:
+                s_opt = [dict(c) for c in real_opt_sessions[s_date]]
+                s_vwap = compute_session_vwap(s_opt)
+                for k_i, item in enumerate(s_opt):
+                    item["vwap"] = s_vwap[k_i]
+                multi_opt.extend(s_opt)
+            all_closes = [c["close"] for c in multi_opt]
+            all_ema9 = compute_ema_series(all_closes, 9)
+            all_ema21 = compute_ema_series(all_closes, 21)
+            for k_i, item in enumerate(multi_opt):
+                item["ema9"] = all_ema9[k_i]
+                item["ema21"] = all_ema21[k_i]
+            out_candles = multi_opt
+        elif session_dates:
+            multi_opt = []
+            total_days = len(session_dates)
+            for s_i, s_date in enumerate(session_dates):
+                days_ago = total_days - 1 - s_i
+                s_t = t_base + (days_ago / 365.0)
+                s_opt = _spot_to_option_candles(sessions[s_date], resolved_strike, opt_up, iv, s_t, bar_minutes=bar_mins)
+                s_vwap = compute_session_vwap(s_opt)
+                for k_i, item in enumerate(s_opt):
+                    item["vwap"] = s_vwap[k_i]
+                multi_opt.extend(s_opt)
+            all_closes = [c["close"] for c in multi_opt]
+            all_ema9 = compute_ema_series(all_closes, 9)
+            all_ema21 = compute_ema_series(all_closes, 21)
+            for k_i, item in enumerate(multi_opt):
+                item["ema9"] = all_ema9[k_i]
+                item["ema21"] = all_ema21[k_i]
+            out_candles = multi_opt
+        else:
+            out_candles = cur_opt
     else:
         out_candles = cur_opt
 
@@ -578,19 +1106,26 @@ def get_option_ohlc_candles(
         "interval": safe_interval,
         "range": safe_range,
         "anchor_hhmm": safe_anchor,
-        "sessions_count": len(session_dates),
+        "session_date": out_session_date,
+        "sessions_count": out_sessions_count,
+        "data_source": data_source,
         "spot": spot,
         "spot_915_close": round(spot_915, 2),
         "spot_anchor_close": round(spot_anchor, 2),
         "itm1_ce": itm1["CE"],
         "itm1_pe": itm1["PE"],
-        "vix": vix_data["price"],
+        "vix": vix_price,
         "fetched_at": spot_data.get("fetched_at", ""),
         "indicators": {
             "pdh": cur_indicators["pdh"],
             "pdl": cur_indicators["pdl"],
             "orb_915_high": cur_indicators["orb_915_high"],
             "orb_930_high": cur_indicators["orb_930_high"],
+            "atr14": cur_indicators["atr14"],
+            "renko_atr_brick_size": cur_indicators["renko_atr_brick_size"],
+            "prev_day_open": cur_indicators["prev_day_open"],
+            "prev_day_close": cur_indicators["prev_day_close"],
+            "prev_day_red": cur_indicators["prev_day_red"],
         },
         "candles": out_candles,
     }
@@ -651,6 +1186,33 @@ _SAFE_BUILTINS = {
     "None": None,
 }
 
+RENKO_ATR_SLUGS = (
+    "renko_atr_5m",
+    "pdc_renko_atr_5m",
+)
+
+RENKO_BUILTIN_SLUGS = (
+    "renko_2_blocks",
+    "renko_2_blocks_15m",
+    "renko_3_blocks",
+    "renko_3_blocks_15m",
+    "renko_3_10_block_size",
+    "renko_2_10_block_size",
+    "renko_atr_5m",
+    "pdc_renko_atr_5m",
+)
+
+
+def renko_required_green_blocks(slug: str) -> int:
+    if slug in ("renko_3_10_block_size", "renko_atr_5m"):
+        return 4
+    if slug == "renko_2_10_block_size":
+        return 3
+    if slug in ("renko_2_blocks", "renko_2_blocks_15m", "pdc_renko_atr_5m"):
+        return 2
+    return 3
+
+
 _BUILTIN_HEADERS = {
     "orb_breakout": "# orb_breakout.py — 5m ORB Breakout",
     "orm_breakout_15m": "# orm_breakout_15m.py — 15m ORM Breakout",
@@ -659,6 +1221,10 @@ _BUILTIN_HEADERS = {
     "renko_2_blocks": "# renko_2_blocks.py — 5m Nifty ITM1 Renko 2 Green Blocks",
     "renko_3_blocks_15m": "# renko_3_blocks_15m.py — 15m Nifty ITM1 Renko 3 Green Blocks",
     "renko_2_blocks_15m": "# renko_2_blocks_15m.py — 15m Nifty ITM1 Renko 2 Green Blocks",
+    "renko_3_10_block_size": "# renko_3_10_block_size.py — Renko_3_10-Block Size",
+    "renko_2_10_block_size": "# renko_2_10_block_size.py — Renko_2_10-Block Size",
+    "renko_atr_5m": "# renko_atr_5m.py — Renko_ATR_5M",
+    "pdc_renko_atr_5m": "# pdc_renko_atr_5m.py — PDC_Renko_ATR_5M",
 }
 
 
@@ -684,12 +1250,18 @@ def run_custom_code_signal(
         "ema9": indicators.get("ema9", [])[: idx_bar + 1],
         "ema21": indicators.get("ema21", [])[: idx_bar + 1],
         "vwap": indicators.get("vwap", [])[: idx_bar + 1],
+        "atr14": indicators.get("atr14"),
+        "renko_atr_brick_size": indicators.get("renko_atr_brick_size"),
         "pdh": indicators.get("pdh"),
         "pdl": indicators.get("pdl"),
+        "prev_day_open": indicators.get("prev_day_open"),
+        "prev_day_close": indicators.get("prev_day_close"),
+        "prev_day_red": indicators.get("prev_day_red"),
         "orb_915_high": indicators.get("orb_915_high"),
         "orb_930_high": indicators.get("orb_930_high"),
         "orb_930_idx": indicators.get("orb_930_idx", 3),
         "renko_bricks": [b for b in (indicators.get("renko_bricks") or []) if b["bar_idx"] <= idx_bar],
+        "renko_atr_bricks": [b for b in (indicators.get("renko_atr_bricks") or []) if b["bar_idx"] <= idx_bar],
     }
     p = params or {}
     try:
@@ -724,7 +1296,10 @@ def evaluate_option_strategy(
     Evaluates a strategy directly on the Option's 5-minute OHLC chart up to idx_bar.
     Returns {"side": "BUY", "reason": str, "strength": float} or None.
     """
-    if idx_bar < 1 or idx_bar >= len(option_candles):
+    is_renko_builtin = slug in RENKO_BUILTIN_SLUGS
+    if idx_bar < 0 or idx_bar >= len(option_candles):
+        return None
+    if not is_renko_builtin and idx_bar < 1:
         return None
 
     # If user edited a built-in strategy's Python source or imported a custom strategy, execute it live
@@ -738,7 +1313,7 @@ def evaluate_option_strategy(
             return custom_res
 
     cur = option_candles[idx_bar]
-    prev = option_candles[idx_bar - 1]
+    prev = option_candles[idx_bar - 1] if idx_bar >= 1 else cur
 
     if slug == "ema_crossover_vwap":
         if idx_bar < 2:
@@ -820,13 +1395,32 @@ def evaluate_option_strategy(
             }
         return None
 
-    if slug in ("renko_2_blocks", "renko_2_blocks_15m", "renko_3_blocks", "renko_3_blocks_15m"):
-        required_green = 2 if slug in ("renko_2_blocks", "renko_2_blocks_15m") else 3
-        bricks = indicators.get("renko_bricks")
+    if is_renko_builtin:
+        is_atr_renko = slug in RENKO_ATR_SLUGS
+        brick_sz = float(indicators.get("renko_atr_brick_size") or indicators.get("atr14") or 10.0) if is_atr_renko else 10.0
+        bricks = indicators.get("renko_atr_bricks" if is_atr_renko else "renko_bricks")
         if bricks is None:
-            bricks = compute_renko_bricks(option_candles[: idx_bar + 1], 10.0)
+            bricks = compute_renko_bricks(option_candles[: idx_bar + 1], brick_sz)
         up_to_cur = [b for b in bricks if b["bar_idx"] <= idx_bar]
         up_to_prev = [b for b in bricks if b["bar_idx"] < idx_bar]
+        allow_active_streak = bool((params or {}).get("allow_active_streak"))
+
+        if slug == "pdc_renko_atr_5m":
+            if not indicators.get("prev_day_red"):
+                return None
+            if len(up_to_cur) < 2 or up_to_cur[0]["dir"] != 1 or up_to_cur[1]["dir"] != 1:
+                return None
+            crossed = (idx_bar == 0 and len(up_to_cur) >= 2) or (len(up_to_prev) < 2 <= len(up_to_cur))
+            active_start_ok = allow_active_streak and all(b["dir"] == 1 for b in up_to_cur)
+            if crossed or active_start_ok:
+                return {
+                    "side": "BUY",
+                    "reason": f"PDC Red + 1st ATR14 ({brick_sz:.2f}pt) block Green -> Buy 2nd green block ({len(up_to_cur)} active) @ {cur['close']:.2f}",
+                    "strength": float(len(up_to_cur) * brick_sz),
+                }
+            return None
+
+        required_green = renko_required_green_blocks(slug)
         if len(up_to_cur) < required_green:
             return None
         prev_consec = 0
@@ -841,12 +1435,22 @@ def evaluate_option_strategy(
                 cur_consec += 1
             else:
                 break
-        if prev_consec < required_green <= cur_consec:
-            entry_lbl = "2nd" if required_green == 2 else "4th"
+        crossed_threshold = (idx_bar == 0 and cur_consec >= required_green) or (prev_consec < required_green <= cur_consec)
+        active_streak_ok = allow_active_streak and cur_consec >= required_green
+        if crossed_threshold or active_streak_ok:
+            if slug == "renko_atr_5m":
+                reason_str = f"3 continuous ATR14 ({brick_sz:.2f}pt) Green Renko blocks -> 4th green block entry ({cur_consec} active) @ {cur['close']:.2f}"
+            elif slug == "renko_3_10_block_size":
+                reason_str = f"3 continuous 10pt Green Renko blocks -> 4th green block entry ({cur_consec} active) @ {cur['close']:.2f}"
+            elif slug == "renko_2_10_block_size":
+                reason_str = f"2 continuous 10pt Green Renko blocks -> 3rd green block entry ({cur_consec} active) @ {cur['close']:.2f}"
+            else:
+                entry_lbl = "2nd" if required_green == 2 else "4th"
+                reason_str = f"{required_green} continuous 10pt Green Renko blocks ({cur_consec} active) -> Buy {entry_lbl} block @ {cur['close']:.2f}"
             return {
                 "side": "BUY",
-                "reason": f"{required_green} continuous 10pt Green Renko blocks -> Buy {entry_lbl} block @ {cur['close']:.2f}",
-                "strength": float(cur_consec * 10.0),
+                "reason": reason_str,
+                "strength": float(cur_consec * brick_sz),
             }
         return None
 
@@ -862,6 +1466,19 @@ def evaluate_option_strategy(
     return None
 
 
+def _is_candle_closed(candle: dict, bar_mins: int, now_dt: datetime) -> bool:
+    open_ts = candle.get("ts")
+    if not open_ts:
+        date_s = str(candle.get("date") or now_dt.strftime("%Y-%m-%d"))
+        hhmm_s = str(candle.get("hhmm") or "09:15")
+        try:
+            open_dt = datetime.strptime(f"{date_s} {hhmm_s}", "%Y-%m-%d %H:%M").replace(tzinfo=IST)
+            open_ts = open_dt.timestamp()
+        except Exception:
+            return False
+    return now_dt.timestamp() >= (float(open_ts) + (bar_mins * 60))
+
+
 def scan_live_option_signals(
     slug: str,
     index_symbol: str,
@@ -873,40 +1490,117 @@ def scan_live_option_signals(
     params: dict | None = None,
     timeframe: str = "5m",
     strike_mode: str = "ITM1_915",
+    now_dt: datetime | None = None,
 ) -> dict:
     """
     Evaluates Both ITM1 CE and ITM1 PE (selected from 09:15 or 09:30 anchor close) on their 5m or 15m option charts.
+    During live market hours, enforces today's session date and strictly completed candles before triggering.
     """
+    cur_now = now_dt or datetime.now(IST)
+    today_ist = cur_now.strftime("%Y-%m-%d")
+    market_open_now, _ = is_indian_market_open(cur_now)
+
     idx = index_symbol.upper() if index_symbol.upper() in ("NIFTY", "SENSEX") else "NIFTY"
     safe_tf = timeframe if timeframe in ("5m", "15m", "1h") else "5m"
+    bar_mins = 15 if safe_tf == "15m" else (60 if safe_tf == "1h" else 5)
     anchor = "09:30" if (strike_mode == "ITM1_930" or slug == "nifty_breakout_bot") else "09:15"
     sides = ["CE", "PE"] if apply_on.upper() == "BOTH" else [apply_on.upper()]
     charts = {opt: get_option_ohlc_candles(idx, None, opt, interval=safe_tf, range_str="1d", anchor_hhmm=anchor) for opt in sides}
     ref_chart = charts[sides[0]]
     candles_ref = ref_chart["candles"]
-    last_hhmm = candles_ref[-1]["hhmm"] if candles_ref else datetime.now(IST).strftime("%H:%M")
+    last_hhmm = cur_now.strftime("%H:%M") if market_open_now else (candles_ref[-1]["hhmm"] if candles_ref else cur_now.strftime("%H:%M"))
 
+    if (not force_execute) and market_open_now and ref_chart.get("session_date") != today_ist:
+        return {
+            "triggered": False,
+            "chosen": None,
+            "spot": ref_chart["spot"],
+            "spot_915_close": ref_chart["spot_915_close"],
+            "spot_anchor_close": ref_chart.get("spot_anchor_close", ref_chart["spot_915_close"]),
+            "anchor_hhmm": anchor,
+            "itm1_ce": ref_chart["itm1_ce"],
+            "itm1_pe": ref_chart["itm1_pe"],
+            "last_hhmm": last_hhmm,
+            "in_ntz": is_in_no_trade_zone(last_hhmm, ntz_start, ntz_end),
+        }
+
+    is_next_candle_orb = slug in ("orb_breakout", "orm_breakout_15m", "nifty_breakout_bot")
+    is_renko = slug in RENKO_BUILTIN_SLUGS
     candidates = []
     for opt, ch in charts.items():
         c_list = ch["candles"]
-        if len(c_list) < 2:
-            continue
-        inds = compute_option_indicators(c_list, None)
-        inds["pdh"] = ch["indicators"]["pdh"]
-        inds["pdl"] = ch["indicators"]["pdl"]
-        inds["orb_915_high"] = ch["indicators"].get("orb_915_high")
-        inds["orb_930_high"] = ch["indicators"]["orb_930_high"]
-        if len(c_list) >= 4:
-            for j in range(len(c_list)):
-                if c_list[j]["hhmm"] == "09:30":
-                    inds["orb_930_idx"] = j
-                    break
+        if (not force_execute) and market_open_now:
+            if ch.get("session_date") != today_ist:
+                continue
+            if is_renko:
+                if not c_list:
+                    continue
+                base_bars = c_list
+                eval_bars = c_list
             else:
+                closed_bars = [c for c in c_list if _is_candle_closed(c, bar_mins, cur_now)]
+                if len(closed_bars) < 2:
+                    continue
+                base_bars = closed_bars
+                if is_next_candle_orb:
+                    forming = [c for c in c_list if not _is_candle_closed(c, bar_mins, cur_now)]
+                    if forming:
+                        eval_bars = closed_bars + [forming[0]]
+                    else:
+                        last_closed = closed_bars[-1]
+                        last_open_ts = float(last_closed.get("ts") or cur_now.timestamp())
+                        next_open_dt = datetime.fromtimestamp(last_open_ts + (bar_mins * 60), tz=IST)
+                        eval_bars = closed_bars + [
+                            {
+                                "ts": int(next_open_dt.timestamp()),
+                                "hhmm": next_open_dt.strftime("%H:%M"),
+                                "date": next_open_dt.strftime("%Y-%m-%d"),
+                                "open": last_closed["close"],
+                                "high": last_closed["close"],
+                                "low": last_closed["close"],
+                                "close": last_closed["close"],
+                                "volume": 0,
+                            }
+                        ]
+                else:
+                    eval_bars = closed_bars
+        else:
+            min_bars = 1 if is_renko else 2
+            if len(c_list) < min_bars:
+                continue
+            base_bars = c_list
+            eval_bars = c_list
+
+        inds = compute_option_indicators(base_bars, None)
+        ch_ind = ch.get("indicators") or {}
+        inds["pdh"] = ch_ind.get("pdh")
+        inds["pdl"] = ch_ind.get("pdl")
+        if ch_ind.get("atr14") is not None:
+            inds["atr14"] = ch_ind["atr14"]
+        if ch_ind.get("renko_atr_brick_size") is not None:
+            atr_brick = float(ch_ind["renko_atr_brick_size"])
+            inds["renko_atr_brick_size"] = atr_brick
+            inds["renko_atr_bricks"] = compute_renko_bricks(eval_bars, atr_brick)
+        if "prev_day_red" in ch_ind:
+            inds["prev_day_open"] = ch_ind.get("prev_day_open")
+            inds["prev_day_close"] = ch_ind.get("prev_day_close")
+            inds["prev_day_red"] = bool(ch_ind.get("prev_day_red"))
+        if slug == "nifty_breakout_bot":
+            inds["orb_930_idx"] = -1
+            inds["orb_930_high"] = None
+            for j, bar_j in enumerate(base_bars):
+                if bar_j.get("hhmm") == "09:30":
+                    inds["orb_930_idx"] = j
+                    inds["orb_930_high"] = round(bar_j["high"], 2)
+                    break
+            if inds["orb_930_idx"] < 0 and (force_execute or not market_open_now) and len(base_bars) >= 4:
                 inds["orb_930_idx"] = 3
+                inds["orb_930_high"] = round(base_bars[3]["high"], 2)
+
         sig = evaluate_option_strategy(
             slug,
-            c_list,
-            len(c_list) - 1,
+            eval_bars,
+            len(eval_bars) - 1,
             inds,
             code_text=code_text,
             params={**(params or {}), "vix": ref_chart["vix"]},
@@ -922,7 +1616,7 @@ def scan_live_option_signals(
                     "contract_symbol": ch["contract_symbol"],
                     "reason": sig["reason"],
                     "strength": sig["strength"],
-                    "ltp": c_list[-1]["close"],
+                    "ltp": eval_bars[-1]["close"],
                 }
             )
 
@@ -1056,10 +1750,27 @@ def run_backtest(
         "1Y": ("1y", "1d"),
     }
     range_str, interval = period_map.get(period.upper(), ("1mo", intraday_tf))
-    spot_hist = fetch_yahoo_chart(cfg["yahoo"], interval=interval, range_str=range_str, ttl_seconds=60)
-    vix_hist = fetch_yahoo_chart("^INDIAVIX", interval="1d", range_str=range_str, ttl_seconds=60)
-    vix_by_date = {c["date"]: c["close"] for c in vix_hist["candles"]}
-    default_vix = vix_hist["price"] or 14.5
+    spot_hist = None
+    vix_hist = None
+    ao_client = _get_connected_angelone_client()
+    if ao_client is not None:
+        try:
+            spot_exch, spot_tok = ANGELONE_INDEX_TOKENS[idx]
+            ao_spot = fetch_angelone_candles(ao_client, spot_exch, spot_tok, interval=interval, range_str=range_str, ttl_seconds=60)
+            if len(ao_spot.get("candles") or []) >= 5:
+                spot_hist = ao_spot
+                try:
+                    vix_hist = fetch_angelone_candles(ao_client, "NSE", "99926017", interval="1d", range_str=range_str, ttl_seconds=60)
+                except Exception:
+                    vix_hist = {"price": 14.5, "candles": []}
+        except Exception:
+            spot_hist = None
+
+    if spot_hist is None:
+        spot_hist = fetch_yahoo_chart(cfg["yahoo"], interval=interval, range_str=range_str, ttl_seconds=60)
+        vix_hist = fetch_yahoo_chart("^INDIAVIX", interval="1d", range_str=range_str, ttl_seconds=60)
+    vix_by_date = {c["date"]: c["close"] for c in (vix_hist or {}).get("candles", [])}
+    default_vix = (vix_hist or {}).get("price") or 14.5
 
     candles = spot_hist["candles"]
     sessions: dict[str, list[dict]] = {}
@@ -1217,7 +1928,9 @@ def run_backtest(
                     },
                 }
 
-            for bar_idx in range(1, len(sess_candles)):
+            is_renko_bt = strategy_slug in RENKO_BUILTIN_SLUGS
+            start_bar = 0 if is_renko_bt else 1
+            for bar_idx in range(start_bar, len(sess_candles)):
                 hhmm = sess_candles[bar_idx]["time"].split(" ")[-1]
 
                 # Manage open trade first (with gap & max-daily-loss forced exit protection)
@@ -1229,8 +1942,9 @@ def run_backtest(
                     remaining_budget = abs(max_daily_loss) + daily_pnl
                     cap_price = round(max(0.05, open_trade["entry"] - (remaining_budget / max(1, qty))), 2)
 
-                    if strategy_slug in ("renko_2_blocks", "renko_2_blocks_15m", "renko_3_blocks", "renko_3_blocks_15m"):
-                        bar_bricks = [b for b in (opt_inds[o_type].get("renko_bricks") or []) if b["bar_idx"] == bar_idx]
+                    if strategy_slug in RENKO_BUILTIN_SLUGS:
+                        brick_key = "renko_atr_bricks" if strategy_slug in RENKO_ATR_SLUGS else "renko_bricks"
+                        bar_bricks = [b for b in (opt_inds[o_type].get(brick_key) or []) if b["bar_idx"] == bar_idx]
                         red_closed = [b for b in bar_bricks if b["dir"] == -1]
                         if bar["open"] <= cap_price:
                             exit_opt = max(0.05, round(bar["open"] - slippage_pts, 2))
@@ -1299,7 +2013,7 @@ def run_backtest(
                     entry_bar = opt_series[chosen_type][bar_idx]
                     base_px = entry_bar["open"] if chosen_sig.get("entry_at") == "open" else entry_bar["close"]
                     entry_opt = round(base_px + slippage_pts, 2)
-                    is_renko_dynamic = strategy_slug in ("renko_2_blocks", "renko_2_blocks_15m", "renko_3_blocks", "renko_3_blocks_15m") or (target_pts <= 0 and sl_pts <= 0)
+                    is_renko_dynamic = strategy_slug in RENKO_BUILTIN_SLUGS or (target_pts <= 0 and sl_pts <= 0)
                     tgt_price = 0.0 if is_renko_dynamic else round(entry_opt + target_pts, 2)
                     sl_price = 0.0 if is_renko_dynamic else round(max(0.05, entry_opt - sl_pts), 2)
                     open_trade = {

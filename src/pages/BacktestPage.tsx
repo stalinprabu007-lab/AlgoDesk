@@ -28,8 +28,16 @@ export const BacktestPage: React.FC<BacktestPageProps> = ({ strategies, initialS
 
   const activeStrategy = strategies.find((s) => s.slug === selectedSlug) || strategies[0];
   const isRenko2 = selectedSlug === 'renko_2_blocks' || selectedSlug === 'renko_2_blocks_15m';
+  const isRenko3_10 = selectedSlug === 'renko_3_10_block_size';
+  const isRenko2_10 = selectedSlug === 'renko_2_10_block_size';
+  const isRenkoAtr5m = selectedSlug === 'renko_atr_5m';
+  const isPdcRenkoAtr5m = selectedSlug === 'pdc_renko_atr_5m';
+  const isAtrRenko = isRenkoAtr5m || isPdcRenkoAtr5m;
   const isRenko =
     isRenko2 ||
+    isRenko3_10 ||
+    isRenko2_10 ||
+    isAtrRenko ||
     selectedSlug === 'renko_3_blocks' ||
     selectedSlug === 'renko_3_blocks_15m' ||
     (activeStrategy ? (activeStrategy.target_pts ?? 0) <= 0 && (activeStrategy.sl_pts ?? 0) <= 0 : false);
@@ -244,8 +252,12 @@ export const BacktestPage: React.FC<BacktestPageProps> = ({ strategies, initialS
                 className="flex w-full items-center justify-between text-[11px] font-medium text-slate-300 hover:text-emerald-300 transition-colors"
               >
                 <span>
-                  {isRenko ? 'Renko Red Close · 10pt' : `TGT +${targetPts} / SL -${slPts} pts`} ·{' '}
-                  {activeStrategy.timeframe || '5m'}
+                  {isRenko
+                    ? isAtrRenko
+                      ? 'Renko Red Close · ATR14'
+                      : 'Renko Red Close · 10pt'
+                    : `TGT +${targetPts} / SL -${slPts} pts`}{' '}
+                  · {activeStrategy.timeframe || '5m'}
                 </span>
                 <span className="inline-flex items-center gap-1 text-slate-400">
                   {showRules ? 'Hide Rules' : 'Rules'}
@@ -257,11 +269,20 @@ export const BacktestPage: React.FC<BacktestPageProps> = ({ strategies, initialS
                 <div className="mt-2.5 space-y-2 border-t border-slate-400/12 pt-2.5 text-[11px]">
                   {isRenko && (
                     <div className="rounded border border-emerald-400/20 bg-emerald-400/10 p-2 text-slate-300 leading-relaxed">
-                      <span className="font-semibold text-emerald-300">Dynamic Exit:</span> 10-pt option blocks ·{' '}
-                      {isRenko2
+                      <span className="font-semibold text-emerald-300">Dynamic Exit:</span>{' '}
+                      {isAtrRenko ? 'ATR(14)' : '10-pt'} option blocks ·{' '}
+                      {isRenkoAtr5m
+                        ? 'After 3 continuous green blocks, enter on 4th green block'
+                        : isPdcRenkoAtr5m
+                        ? 'If previous day candle closes red & current day 1st block is green, buy 2nd green block'
+                        : isRenko3_10
+                        ? 'After 3 continuous green blocks, enter on 4th green block'
+                        : isRenko2_10
+                        ? 'After 2 continuous green blocks, enter on 3rd green block'
+                        : isRenko2
                         ? 'Once green block comes, enter 2nd green block'
                         : 'Buy 4th block after 3 continuous green blocks'}{' '}
-                      · Exit on 1st Red block close.
+                      · Exit Target &amp; SL on 1st Red block close.
                     </div>
                   )}
                   <div className="font-mono text-slate-400 space-y-1">

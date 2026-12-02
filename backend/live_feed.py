@@ -130,6 +130,7 @@ class LiveMarketStream:
         self._watched_options: dict[str, dict] = {}  # key: f"{exchange_type}:{token}" -> {exchangeType, token}
         self._ws_creds: dict | None = None
         self._ws_connected: bool = False
+        self._ws_spot_ts: float = 0.0
         self._ws_last_error: str = ""
         self._ws_sock: ssl.SSLSocket | None = None
         self._ws_thread: threading.Thread | None = None
@@ -215,6 +216,14 @@ class LiveMarketStream:
             except Exception:
                 pass
 
+    def _apply_market_clock(self, snap: dict) -> dict:
+        m_open, m_status = market_data.is_indian_market_open()
+        snap["market_open"] = m_open
+        snap["market_status"] = m_status
+        snap["ist_time"] = datetime.now(IST).strftime("%A, %d %b %Y · %H:%M:%S IST")
+        snap["ws_connected"] = self._ws_connected
+        return snap
+
     def _apply_ws_tick(self, tick: dict) -> None:
         exch_type = tick["exchange_type"]
         tok = tick["token"]
@@ -231,11 +240,13 @@ class LiveMarketStream:
                     tickers["NIFTY"]["price"] = ltp
                     tickers["NIFTY"]["change"] = round(ltp - prev_c, 2)
                     tickers["NIFTY"]["change_pct"] = round(((ltp - prev_c) / prev_c) * 100.0, 2) if prev_c else 0.0
+                    self._ws_spot_ts = now_ts
                 elif exch_type == 3 and tok == SPOT_TOKENS["SENSEX"]["token"] and "SENSEX" in tickers:
                     prev_c = float(tickers["SENSEX"].get("prev_close") or ltp)
                     tickers["SENSEX"]["price"] = ltp
                     tickers["SENSEX"]["change"] = round(ltp - prev_c, 2)
                     tickers["SENSEX"]["change_pct"] = round(((ltp - prev_c) / prev_c) * 100.0, 2) if prev_c else 0.0
+                    self._ws_spot_ts = now_ts
                 elif exch_type == 1 and tok == SPOT_TOKENS["INDIAVIX"]["token"] and "INDIAVIX" in tickers:
                     tickers["INDIAVIX"]["price"] = ltp
                 else:
@@ -244,7 +255,7 @@ class LiveMarketStream:
                         "ts": now_ts,
                         "source": "angelone_ws",
                     }
-                self._snapshot["ist_time"] = datetime.now(IST).strftime("%A, %d %b %Y · %H:%M:%S IST")
+                self._apply_market_clock(self._snapshot)
                 self._snapshot["feed_mode"] = "SmartWebSocketV2"
                 self._snapshot["latency_ms"] = 18
                 self._snapshot_ts = now_ts
@@ -293,12 +304,19 @@ class LiveMarketStream:
                     self._ws_sock = sock
                     self._ws_connected = True
                     self._ws_last_error = ""
-                    watched = list(self._watched_options.values())
+                    grouped_watched: dict[int, list[str]] = {}
+                    for item in self._watched_options.values():
+                        ex_t = int(item["exchangeType"])
+                        grouped_watched.setdefault(ex_t, []).extend(item["tokens"])
 
                 token_list = [
                     {"exchangeType": 1, "tokens": [SPOT_TOKENS["NIFTY"]["token"], SPOT_TOKENS["INDIAVIX"]["token"]]},
                     {"exchangeType": 3, "tokens": [SPOT_TOKENS["SENSEX"]["token"]]},
-                ] + watched
+                ] + [
+                    {"exchangeType": ex_t, "tokens": sorted(set(toks))}
+                    for ex_t, toks in grouped_watched.items()
+                    if toks
+                ]
                 sub_payload = json.dumps({
                     "correlationID": "gammadesk_live",
                     "action": 1,
@@ -350,18 +368,32 @@ class LiveMarketStream:
             with self._lock:
                 if not self._running:
                     return
+                now_ts = time.time()
+                ws_fresh = self._ws_connected and (now_ts - self._ws_spot_ts) < 30.0 and self._snapshot is not None
+                if ws_fresh and self._snapshot is not None:
+                    self._apply_market_clock(self._snapshot)
+                    self._snapshot["feed_mode"] = "SmartWebSocketV2"
+                    self._tick_seq += 1
+                    self._last_tick_ist = datetime.now(IST).strftime("%H:%M:%S")
+                    self._cond.notify_all()
+            if ws_fresh:
+                time.sleep(3.0)
+                continue
             try:
                 snap = market_data.get_live_market_snapshot()
                 now_ts = time.time()
                 with self._lock:
-                    if not (self._ws_connected and (now_ts - self._snapshot_ts) < 2.0):
-                        snap["feed_mode"] = "SmartWebSocketV2" if self._ws_connected else "Async Live Feed"
+                    if self._ws_connected and (now_ts - self._ws_spot_ts) < 30.0 and self._snapshot is not None:
+                        self._apply_market_clock(self._snapshot)
+                    elif not (self._ws_connected and (now_ts - self._snapshot_ts) < 2.0):
+                        snap["feed_mode"] = "SmartWebSocketV2" if self._ws_connected else str(snap.get("data_source") or "Async Live Feed")
+                        self._apply_market_clock(snap)
                         self._snapshot = snap
                         self._snapshot_ts = now_ts
                         self._tick_seq += 1
                         self._last_tick_ist = datetime.now(IST).strftime("%H:%M:%S")
                         self._cond.notify_all()
-                sleep_s = 2.5 if snap.get("market_open") else 8.0
+                sleep_s = 1.0 if snap.get("market_open") else 8.0
             except Exception:
                 sleep_s = 5.0
             time.sleep(sleep_s)
@@ -371,18 +403,16 @@ class LiveMarketStream:
             if not self._running:
                 return market_data.get_live_market_snapshot()
             if self._snapshot is not None:
-                snap = dict(self._snapshot)
-                snap["ist_time"] = datetime.now(IST).strftime("%A, %d %b %Y · %H:%M:%S IST")
-                snap["ws_connected"] = self._ws_connected
-                return snap
+                return self._apply_market_clock(dict(self._snapshot))
         snap = market_data.get_live_market_snapshot()
         with self._lock:
+            self._apply_market_clock(snap)
             self._snapshot = snap
             self._snapshot_ts = time.time()
             self._tick_seq += 1
             self._last_tick_ist = datetime.now(IST).strftime("%H:%M:%S")
             self._cond.notify_all()
-        return snap
+            return dict(snap)
 
     def get_option_ltp(
         self,
@@ -394,15 +424,30 @@ class LiveMarketStream:
     ) -> tuple[float, str]:
         """
         Returns (ltp, source) using live WebSocket option quote if available and fresh (<15s),
-        otherwise instant Black-Scholes derived from zero-lag in-memory spot & India VIX.
+        then Angel One REST Market Quote if connected, otherwise instant Black-Scholes derived
+        from live spot & India VIX.
         """
         if symbol_token:
             exch_type = 4 if exchange.upper() in ("BFO", "BSE_FNO") else 2
             key = f"{exch_type}:{symbol_token}"
             with self._lock:
                 q = self._option_quotes.get(key)
-                if q and (time.time() - q["ts"]) <= 15.0:
-                    return float(q["ltp"]), "angelone_ws"
+                max_age = 15.0 if (q and q.get("source") == "angelone_ws") else 2.0
+                if q and (time.time() - q["ts"]) <= max_age:
+                    return float(q["ltp"]), str(q.get("source") or "angelone_ws")
+            ao_client = market_data._get_connected_angelone_client()
+            if ao_client is not None:
+                try:
+                    exch_code = "BFO" if exch_type == 4 else "NFO"
+                    q_res = ao_client.get_market_quote({exch_code: [str(symbol_token)]}, mode="LTP")
+                    hit = (q_res.get("quotes") or {}).get(f"{exch_code}:{symbol_token}")
+                    if hit and float(hit.get("ltp") or 0.0) > 0:
+                        ltp_val = round(float(hit["ltp"]), 2)
+                        with self._lock:
+                            self._option_quotes[key] = {"ltp": ltp_val, "ts": time.time(), "source": "angelone_rest"}
+                        return ltp_val, "angelone_rest"
+                except Exception:
+                    pass
         snap = self.get_snapshot()
         idx = index_symbol.upper()
         spot = float(snap["tickers"][idx]["price"])
@@ -415,10 +460,7 @@ class LiveMarketStream:
         with self._cond:
             if self._tick_seq == last_seq:
                 self._cond.wait(timeout=timeout)
-            snap = dict(self._snapshot) if self._snapshot else {}
-            if snap:
-                snap["ist_time"] = datetime.now(IST).strftime("%A, %d %b %Y · %H:%M:%S IST")
-                snap["ws_connected"] = self._ws_connected
+            snap = self._apply_market_clock(dict(self._snapshot)) if self._snapshot else {}
             return self._tick_seq, snap
 
     def status(self) -> dict:

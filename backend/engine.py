@@ -121,6 +121,7 @@ def _refresh_angelone_session_if_possible(conn, user_id: int, b_row) -> str | No
                 ),
             )
             live_feed.live_stream.configure_angelone_ws(b_row["api_key"], b_row["client_id"], jwt_tok, feed_tok)
+            _warm_option_subscriptions()
             db.add_log(
                 conn,
                 user_id,
@@ -358,15 +359,21 @@ def _mark_to_market_paper_positions(conn, user_id: int) -> None:
         if row["strategy_slug"] != "manual" and (realized_today + unrealized_now) <= -abs(max_daily_loss):
             hit_reason = "MAX_LOSS_CAP"
             exit_p = live_ltp
-        elif row["strategy_slug"] in ("renko_2_blocks", "renko_2_blocks_15m", "renko_3_blocks", "renko_3_blocks_15m"):
+        elif row["strategy_slug"] in market_data.RENKO_BUILTIN_SLUGS:
             try:
                 mtm_tf = str((strat_row["timeframe"] if strat_row and strat_row["timeframe"] else None) or ("15m" if row["strategy_slug"].endswith("_15m") else "5m"))
                 opt_ch = market_data.get_option_ohlc_candles(idx, int(row["strike"]), row["option_type"], interval=mtm_tf, range_str="1d")
-                bricks = market_data.compute_renko_bricks(opt_ch["candles"], 10.0)
-                red_after_entry = [b for b in bricks if b["dir"] == -1 and b["hhmm"] > row["entry_time"]]
-                if red_after_entry:
-                    hit_reason = "TARGET" if live_ltp > float(row["entry_price"]) else "SL"
-                    exit_p = live_ltp
+                if (not market_open) or (opt_ch.get("session_date") == today_str):
+                    if row["strategy_slug"] in market_data.RENKO_ATR_SLUGS:
+                        ch_ind = opt_ch.get("indicators") or {}
+                        brick_sz = float(ch_ind.get("renko_atr_brick_size") or ch_ind.get("atr14") or 10.0)
+                    else:
+                        brick_sz = 10.0
+                    bricks = market_data.compute_renko_bricks(opt_ch["candles"], brick_sz)
+                    red_after_entry = [b for b in bricks if b["dir"] == -1 and b["hhmm"] > row["entry_time"]]
+                    if red_after_entry:
+                        hit_reason = "TARGET" if live_ltp > float(row["entry_price"]) else "SL"
+                        exit_p = live_ltp
             except Exception:
                 pass
             if not hit_reason and market_open and now_time_str >= force_exit_time:
@@ -572,7 +579,7 @@ def _place_order_core(conn, user_id: int, body: dict, *, enforce_market_hours: b
     fill_price = round(min(exec_price, live_opt) if (mode == "PAPER" and order_type == "LIMIT" and side == "BUY" and exec_price >= live_opt) else exec_price, 2)
     target_pts = body.get("target_pts")
     sl_pts = body.get("sl_pts")
-    is_renko_dynamic = strategy_slug in ("renko_2_blocks", "renko_2_blocks_15m", "renko_3_blocks", "renko_3_blocks_15m") or (
+    is_renko_dynamic = strategy_slug in market_data.RENKO_BUILTIN_SLUGS or (
         target_pts is not None and float(target_pts) <= 0 and sl_pts is not None and float(sl_pts) <= 0
     )
     if is_renko_dynamic:
@@ -1623,6 +1630,7 @@ class RequestHandler(BaseHTTPRequestHandler):
                         margins = client.verify_and_margins()
                         if feed_token and client_id:
                             live_feed.live_stream.configure_angelone_ws(api_key, client_id, access_token, feed_token)
+                            _warm_option_subscriptions()
 
                     ts = db.now_ist_iso()
                     conn.execute(
@@ -1657,6 +1665,9 @@ class RequestHandler(BaseHTTPRequestHandler):
                         f"Broker authenticated · {code.upper()} · Margin ₹{margins['margin_available']:,.2f} · RTT {margins['latency_ms']}ms",
                     )
                     conn.commit()
+                    if code == "angelone":
+                        market_data._AO_FAIL_COOLDOWN.clear()
+                        market_data._CACHE.pop("ao:snapshot", None)
                     self._send_json(200, {"ok": True, "broker_code": code, **margins})
                 except Exception as exc:
                     ts = db.now_ist_iso()
@@ -1874,6 +1885,8 @@ class RequestHandler(BaseHTTPRequestHandler):
 
             if path == "/api/instruments/refresh":
                 res = brokers.instrument_master.refresh()
+                if res.get("ok"):
+                    _warm_option_subscriptions()
                 self._send_json(200 if res.get("ok") else 502, {**res, "status": brokers.instrument_master.status()})
                 return
 
@@ -2090,7 +2103,7 @@ def _run_auto_engine_cycle(conn, user_id: int, now_hm: str, today: str, market_o
         if daily_realized <= -abs(max_loss):
             continue
 
-        is_renko = slug in ("renko_2_blocks", "renko_2_blocks_15m", "renko_3_blocks", "renko_3_blocks_15m")
+        is_renko = slug in market_data.RENKO_BUILTIN_SLUGS
         try:
             scan_res = market_data.scan_live_option_signals(
                 slug=slug,
@@ -2104,6 +2117,7 @@ def _run_auto_engine_cycle(conn, user_id: int, now_hm: str, today: str, market_o
                     "target_pts": 0.0 if is_renko else (st["target_pts"] or 20.0),
                     "sl_pts": 0.0 if is_renko else (st["sl_pts"] or 10.0),
                     "lots": st["lots"] or 2,
+                    "allow_active_streak": is_renko and len(today_pos) == 0,
                 },
                 timeframe=st["timeframe"] or "5m",
                 strike_mode=st["strike_mode"] or "ITM1_915",
@@ -2115,7 +2129,6 @@ def _run_auto_engine_cycle(conn, user_id: int, now_hm: str, today: str, market_o
             continue
 
         chosen = scan_res["chosen"]
-        aggressive_limit_price = round(float(chosen["ltp"]) + 0.50, 2)
         db.add_log(conn, user_id, "SIGNAL", slug, f"[AUTO-ENGINE] {chosen['contract_symbol']} · {chosen['reason']}")
         try:
             _place_order_core(
@@ -2130,20 +2143,53 @@ def _run_auto_engine_cycle(conn, user_id: int, now_hm: str, today: str, market_o
                     "option_type": chosen["option_type"],
                     "side": "BUY",
                     "order_type": "LIMIT",
-                    "price": aggressive_limit_price,
+                    "price": 0.0,
                     "limit_buffer": 0.50,
                     "lots": st["lots"],
                     "target_pts": 0.0 if is_renko else (st["target_pts"] or 20.0),
                     "sl_pts": 0.0 if is_renko else (st["sl_pts"] or 10.0),
                 },
             )
+            conn.commit()
             placed += 1
         except Exception as exc:
             db.add_log(conn, user_id, "ERROR", slug, f"[AUTO-ENGINE] Entry skipped: {exc}")
     return placed
 
 
+def _warm_option_subscriptions() -> int:
+    """
+    Pre-subscribes ATM and +/-1 ITM/OTM NIFTY & SENSEX CE/PE contracts to SmartWebSocketV2
+    so real-time option LTPs are already streaming before the first trade entry triggers.
+    """
+    st = brokers.instrument_master.status()
+    if st.get("contracts_count", 0) == 0:
+        return 0
+    try:
+        snap = live_feed.live_stream.get_snapshot()
+    except Exception:
+        return 0
+    tickers = snap.get("tickers", {})
+    count = 0
+    for idx in ("NIFTY", "SENSEX"):
+        cfg = market_data.INDEX_CONFIG[idx]
+        spot = float(tickers.get(idx, {}).get("price") or 0.0)
+        if spot <= 0:
+            continue
+        atm = market_data.get_atm_strike(spot, idx)
+        step = int(cfg["step"])
+        for strike in (atm - step, atm, atm + step):
+            for opt_type in ("CE", "PE"):
+                resolved = brokers.instrument_master.resolve_option_contract(idx, strike, opt_type)
+                tok = str(resolved.get("symbol_token") or "").strip()
+                if tok:
+                    live_feed.live_stream.subscribe_option(resolved.get("exchange", cfg["exchange"]), tok)
+                    count += 1
+    return count
+
+
 def _bootstrap_connected_streams_and_masters() -> None:
+    has_angel_ws = False
     try:
         conn = db.get_conn()
         try:
@@ -2156,6 +2202,7 @@ def _bootstrap_connected_streams_and_masters() -> None:
                 "SELECT api_key, client_id, access_token, feed_token FROM broker_connections WHERE broker_code = 'angelone' AND status = 'CONNECTED' AND access_token != '' LIMIT 1"
             ).fetchone()
             if row and row["feed_token"] and row["client_id"]:
+                has_angel_ws = True
                 live_feed.live_stream.configure_angelone_ws(
                     row["api_key"], row["client_id"], row["access_token"], row["feed_token"]
                 )
@@ -2166,27 +2213,35 @@ def _bootstrap_connected_streams_and_masters() -> None:
     st = brokers.instrument_master.status()
     if st["contracts_count"] == 0 or st["age_seconds"] > 43200:
         brokers.instrument_master.refresh(timeout_sec=12)
+    if has_angel_ws:
+        _warm_option_subscriptions()
 
 
 def _strategy_worker_loop() -> None:
     last_scan_ts = 0.0
     last_reconcile_ts = 0.0
     last_daily_broker_ts = 0.0
+    last_warm_ts = 0.0
     while True:
         try:
             now_ts = time.time()
             now_hm = db.now_ist().strftime("%H:%M")
             today = db.now_ist().strftime("%Y-%m-%d")
             market_open, _ = market_data.is_indian_market_open()
-            run_scan = (now_ts - last_scan_ts) >= 5.0
+            scan_interval = 0.5 if market_open else 5.0
+            run_scan = (now_ts - last_scan_ts) >= scan_interval
             run_reconcile = (now_ts - last_reconcile_ts) >= 20.0
             run_daily_broker = (now_ts - last_daily_broker_ts) >= 60.0
+            run_warm = market_open and (now_ts - last_warm_ts) >= 30.0
             if run_scan:
                 last_scan_ts = now_ts
             if run_reconcile:
                 last_reconcile_ts = now_ts
             if run_daily_broker:
                 last_daily_broker_ts = now_ts
+            if run_warm:
+                last_warm_ts = now_ts
+                _warm_option_subscriptions()
 
             conn = db.get_conn()
             try:
@@ -2205,7 +2260,7 @@ def _strategy_worker_loop() -> None:
                 conn.close()
         except Exception as worker_exc:
             print(f"[GammaDeskWorker] Loop error: {worker_exc}", flush=True)
-        time.sleep(1.5)
+        time.sleep(0.25 if market_open else 1.5)
 
 
 def _execute_strategy_scan(conn, user_id: int, slug: str, body: dict) -> tuple[int, dict]:
@@ -2264,6 +2319,7 @@ def _execute_strategy_scan(conn, user_id: int, slug: str, body: dict) -> tuple[i
     idx = st["index_symbol"]
     tf = st["timeframe"] or "5m"
     strike_mode = st["strike_mode"] or "ITM1_915"
+    is_renko_scan = slug in market_data.RENKO_BUILTIN_SLUGS
     scan_res = market_data.scan_live_option_signals(
         slug=slug,
         index_symbol=idx,
@@ -2273,9 +2329,10 @@ def _execute_strategy_scan(conn, user_id: int, slug: str, body: dict) -> tuple[i
         force_execute=force_paper,
         code_text=st["code_text"],
         params={
-            "target_pts": 0.0 if slug in ("renko_2_blocks", "renko_2_blocks_15m", "renko_3_blocks", "renko_3_blocks_15m") else (st["target_pts"] or 20.0),
-            "sl_pts": 0.0 if slug in ("renko_2_blocks", "renko_2_blocks_15m", "renko_3_blocks", "renko_3_blocks_15m") else (st["sl_pts"] or 10.0),
+            "target_pts": 0.0 if is_renko_scan else (st["target_pts"] or 20.0),
+            "sl_pts": 0.0 if is_renko_scan else (st["sl_pts"] or 10.0),
             "lots": st["lots"] or 2,
+            "allow_active_streak": is_renko_scan and len(today_pos) == 0,
         },
         timeframe=tf,
         strike_mode=strike_mode,
@@ -2335,8 +2392,8 @@ def _execute_strategy_scan(conn, user_id: int, slug: str, body: dict) -> tuple[i
             "price": aggressive_limit_price,
             "limit_buffer": 0.50,
             "lots": st["lots"],
-            "target_pts": 0.0 if slug in ("renko_2_blocks", "renko_2_blocks_15m", "renko_3_blocks", "renko_3_blocks_15m") else (st["target_pts"] or 20.0),
-            "sl_pts": 0.0 if slug in ("renko_2_blocks", "renko_2_blocks_15m", "renko_3_blocks", "renko_3_blocks_15m") else (st["sl_pts"] or 10.0),
+            "target_pts": 0.0 if is_renko_scan else (st["target_pts"] or 20.0),
+            "sl_pts": 0.0 if is_renko_scan else (st["sl_pts"] or 10.0),
         },
         enforce_market_hours=True,
     )
