@@ -63,7 +63,11 @@ export const CandlestickChart: React.FC<CandlestickChartProps> = ({
     ema21: strategySlug === 'ema_crossover_vwap' || !strategySlug,
     vwap: strategySlug === 'ema_crossover_vwap' || !strategySlug,
     pdhPdl: strategySlug === 'prev_day_hl',
-    orb: strategySlug === 'orb_breakout' || strategySlug === 'orm_breakout_15m' || strategySlug === 'nifty_breakout_bot',
+    orb:
+      strategySlug === 'orb_breakout' ||
+      strategySlug === 'orm_breakout_15m' ||
+      strategySlug === 'nifty_breakout_bot' ||
+      strategySlug === 'orb_30m',
     volume: true,
     brackets: true,
   });
@@ -75,7 +79,11 @@ export const CandlestickChart: React.FC<CandlestickChartProps> = ({
       ema21: strategySlug === 'ema_crossover_vwap' || !strategySlug,
       vwap: strategySlug === 'ema_crossover_vwap' || !strategySlug,
       pdhPdl: strategySlug === 'prev_day_hl',
-      orb: strategySlug === 'orb_breakout' || strategySlug === 'orm_breakout_15m' || strategySlug === 'nifty_breakout_bot',
+      orb:
+        strategySlug === 'orb_breakout' ||
+        strategySlug === 'orm_breakout_15m' ||
+        strategySlug === 'nifty_breakout_bot' ||
+        strategySlug === 'orb_30m',
     }));
   }, [strategySlug]);
 
@@ -494,13 +502,17 @@ export const CandlestickChart: React.FC<CandlestickChartProps> = ({
   const isOrbStrategy =
     strategySlug === 'orb_breakout' ||
     strategySlug === 'orm_breakout_15m' ||
-    strategySlug === 'nifty_breakout_bot';
+    strategySlug === 'nifty_breakout_bot' ||
+    strategySlug === 'orb_30m';
   const is915Orb = strategySlug === 'orb_breakout' || strategySlug === 'orm_breakout_15m';
-  const orbLevel = is915Orb
+  const is30mOrb = strategySlug === 'orb_30m';
+  const orbLevel = is30mOrb
+    ? indicators?.orb_30m_high
+    : is915Orb
     ? (typeof indicators?.orb_915_high === 'number' ? indicators.orb_915_high : indicators?.orb_930_high)
     : (typeof indicators?.orb_930_high === 'number' ? indicators.orb_930_high : indicators?.orb_915_high);
-  const orbLabel = is915Orb ? '09:15 High' : '09:30 High';
-  const orbBadgePrefix = is915Orb ? '915' : '930';
+  const orbLabel = is30mOrb ? '30m High' : is915Orb ? '09:15 High' : '09:30 High';
+  const orbBadgePrefix = is30mOrb ? '30M' : is915Orb ? '915' : '930';
   const hasOrb = isOrbStrategy && typeof orbLevel === 'number';
 
   // Resolve horizontal span of Entry / Target / Stop-Loss bracket on visible candles

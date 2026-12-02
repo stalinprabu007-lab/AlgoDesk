@@ -733,6 +733,13 @@ def compute_option_indicators(
             orb_930_high = round(session_opt_candles[3]["high"], 2)
             orb_930_idx = 3
 
+    orb_30m_bars = [
+        c
+        for c in session_opt_candles
+        if "09:15" <= str(c.get("hhmm") or str(c.get("time", "")).split(" ")[-1]) < "09:45"
+    ]
+    orb_30m_high: float | None = round(max(float(c["high"]) for c in orb_30m_bars), 2) if orb_30m_bars else None
+
     return {
         "ema9": ema9,
         "ema21": ema21,
@@ -748,6 +755,7 @@ def compute_option_indicators(
         "orb_915_high": orb_915_high,
         "orb_930_high": orb_930_high,
         "orb_930_idx": orb_930_idx,
+        "orb_30m_high": orb_30m_high,
         "renko_bricks": compute_renko_bricks(session_opt_candles, 10.0),
         "renko_atr_bricks": compute_renko_bricks(session_opt_candles, renko_atr_brick_size),
     }
@@ -1121,6 +1129,7 @@ def get_option_ohlc_candles(
             "pdl": cur_indicators["pdl"],
             "orb_915_high": cur_indicators["orb_915_high"],
             "orb_930_high": cur_indicators["orb_930_high"],
+            "orb_30m_high": cur_indicators["orb_30m_high"],
             "atr14": cur_indicators["atr14"],
             "renko_atr_brick_size": cur_indicators["renko_atr_brick_size"],
             "prev_day_open": cur_indicators["prev_day_open"],
@@ -1217,6 +1226,7 @@ _BUILTIN_HEADERS = {
     "orb_breakout": "# orb_breakout.py — 5m ORB Breakout",
     "orm_breakout_15m": "# orm_breakout_15m.py — 15m ORM Breakout",
     "nifty_breakout_bot": "# nifty_breakout_bot.py — 5m Nifty 9:30 Breakout",
+    "orb_30m": "# orb_30m.py — ORB_30M",
     "renko_3_blocks": "# renko_3_blocks.py — 5m Nifty ITM1 Renko 3 Green Blocks",
     "renko_2_blocks": "# renko_2_blocks.py — 5m Nifty ITM1 Renko 2 Green Blocks",
     "renko_3_blocks_15m": "# renko_3_blocks_15m.py — 15m Nifty ITM1 Renko 3 Green Blocks",
@@ -1260,6 +1270,7 @@ def run_custom_code_signal(
         "orb_915_high": indicators.get("orb_915_high"),
         "orb_930_high": indicators.get("orb_930_high"),
         "orb_930_idx": indicators.get("orb_930_idx", 3),
+        "orb_30m_high": indicators.get("orb_30m_high"),
         "renko_bricks": [b for b in (indicators.get("renko_bricks") or []) if b["bar_idx"] <= idx_bar],
         "renko_atr_bricks": [b for b in (indicators.get("renko_atr_bricks") or []) if b["bar_idx"] <= idx_bar],
     }
@@ -1280,6 +1291,7 @@ def run_custom_code_signal(
             "strength": float(res.get("strength", 1.0)),
             "option_type": res.get("option_type"),
             "entry_at": res.get("entry_at"),
+            "sl_price": res.get("sl_price"),
         }
     return None
 
@@ -1392,6 +1404,27 @@ def evaluate_option_strategy(
                 "entry_at": "open",
                 "reason": f"5m close ({prev['close']:.2f}) > 09:30 High ({orb_high:.2f}) -> enter following candle",
                 "strength": prev["close"] - orb_high,
+            }
+        return None
+
+    if slug == "orb_30m":
+        orb_30m_high = indicators.get("orb_30m_high")
+        if not orb_30m_high or idx_bar < 2:
+            return None
+        before_prev = option_candles[idx_bar - 2]
+        prev_hhmm = str(prev.get("hhmm") or str(prev.get("time", "")).split(" ")[-1])
+        before_hhmm = str(before_prev.get("hhmm") or str(before_prev.get("time", "")).split(" ")[-1])
+        # Wait until the 1st 30m candle (09:15–09:45) has completely closed before checking 5m breakout close
+        if prev_hhmm < "09:45":
+            return None
+        if prev["close"] > orb_30m_high and (before_hhmm < "09:45" or before_prev["close"] <= orb_30m_high):
+            sl_low = round(max(0.05, float(prev["low"])), 2)
+            return {
+                "side": "BUY",
+                "entry_at": "open",
+                "sl_price": sl_low,
+                "reason": f"5m close ({prev['close']:.2f}) > 30m High ({orb_30m_high:.2f}) -> enter next candle · SL Low {sl_low:.2f} · +30 TGT",
+                "strength": prev["close"] - orb_30m_high,
             }
         return None
 
@@ -1524,7 +1557,9 @@ def scan_live_option_signals(
             "in_ntz": is_in_no_trade_zone(last_hhmm, ntz_start, ntz_end),
         }
 
-    is_next_candle_orb = slug in ("orb_breakout", "orm_breakout_15m", "nifty_breakout_bot")
+    is_next_candle_orb = slug in ("orb_breakout", "orm_breakout_15m", "nifty_breakout_bot", "orb_30m") or bool(
+        code_text and "entry_at" in code_text and "open" in code_text
+    )
     is_renko = slug in RENKO_BUILTIN_SLUGS
     candidates = []
     for opt, ch in charts.items():
@@ -1617,6 +1652,7 @@ def scan_live_option_signals(
                     "reason": sig["reason"],
                     "strength": sig["strength"],
                     "ltp": eval_bars[-1]["close"],
+                    "sl_price": sig.get("sl_price"),
                 }
             )
 
@@ -1800,8 +1836,10 @@ def run_backtest(
             opt_type = "CE" if c_cur["close"] >= c_cur["open"] else "PE"
             strike = itm1[opt_type]
             entry_opt = round(black_scholes(c_cur["close"], strike, 4.0 / 365.0, 0.065, iv, opt_type)["price"] + slippage_pts, 2)
-            tgt_price = round(entry_opt + target_pts, 2)
-            sl_price = round(max(0.05, entry_opt - sl_pts), 2)
+            tgt_pts_1d = target_pts if target_pts > 0 else 20.0
+            sl_pts_1d = sl_pts if sl_pts > 0 else 15.0
+            tgt_price = round(entry_opt + tgt_pts_1d, 2)
+            sl_price = round(max(0.05, entry_opt - sl_pts_1d), 2)
 
             high_spot = c_next["high"] if opt_type == "CE" else c_next["low"]
             low_spot = c_next["low"] if opt_type == "CE" else c_next["high"]
@@ -1925,6 +1963,7 @@ def run_backtest(
                         "pdl": opt_inds[o_t]["pdl"],
                         "orb_915_high": opt_inds[o_t]["orb_915_high"],
                         "orb_930_high": opt_inds[o_t]["orb_930_high"],
+                        "orb_30m_high": opt_inds[o_t]["orb_30m_high"],
                     },
                 }
 
@@ -2015,7 +2054,14 @@ def run_backtest(
                     entry_opt = round(base_px + slippage_pts, 2)
                     is_renko_dynamic = strategy_slug in RENKO_BUILTIN_SLUGS or (target_pts <= 0 and sl_pts <= 0)
                     tgt_price = 0.0 if is_renko_dynamic else round(entry_opt + target_pts, 2)
-                    sl_price = 0.0 if is_renko_dynamic else round(max(0.05, entry_opt - sl_pts), 2)
+                    if is_renko_dynamic:
+                        sl_price = 0.0
+                    elif chosen_sig.get("sl_price") is not None and float(chosen_sig.get("sl_price") or 0.0) > 0:
+                        sl_price = round(max(0.05, float(chosen_sig["sl_price"])), 2)
+                    elif sl_pts > 0:
+                        sl_price = round(max(0.05, entry_opt - sl_pts), 2)
+                    else:
+                        sl_price = round(max(0.05, entry_opt * 0.85), 2)
                     open_trade = {
                         "option_type": chosen_type,
                         "contract": format_contract_symbol(idx, itm1[chosen_type], chosen_type),

@@ -149,6 +149,55 @@ def evaluate_signal(option_candles, indicators, params):
 ''',
     },
     {
+        "slug": "orb_30m",
+        "name": "ORB_30M",
+        "index_symbol": "NIFTY",
+        "filename": "orb_30m.py",
+        "description": "5m Nifty ITM1 CE/PE (09:15 close). Marks 1st 30m candle high (09:15–09:45); 5m candle close above enters next candle. SL: breakout candle low · +30 pts Target · 2 lots · ₹2,600 cap.",
+        "mode": "PAPER",
+        "lots": 2,
+        "target_pct": 30.0,
+        "sl_pct": 0.0,
+        "target_pts": 30.0,
+        "sl_pts": 0.0,
+        "apply_on": "BOTH",
+        "strike_mode": "ITM1_915",
+        "force_exit_time": "15:10",
+        "max_trades_per_day": 2,
+        "no_trade_start": "11:00",
+        "no_trade_end": "13:00",
+        "max_daily_loss": 2600.0,
+        "timeframe": "5m",
+        "code_text": '''# orb_30m.py — ORB_30M (1st 30m High 09:15–09:45 -> 5m Breakout Close -> Next Candle Entry) · 2 Lots
+def evaluate_signal(option_candles, indicators, params):
+    """
+    Underlying: Nifty 50 | Timeframe: 5m | Strike: ITM1 from 09:15 close (CE & PE)
+    Reference: 1st 30-min candle high (09:15–09:45 IST) on option chart
+    Trigger: Completed 5m candle (>= 09:45) breaks & closes strictly above 30m high -> enter next candle open
+    Stop Loss: Breakout 5m candle low (dynamic) | Target: +30 points from entry
+    Risk: 2 lots (130 units) · Max 2 trades/day (1st TGT stops) · 11:00–13:00 NTZ · ₹2,600 Max Daily Loss · 15:10 Exit
+    """
+    orb_30m_high = indicators.get("orb_30m_high")
+    if not orb_30m_high or len(option_candles) < 3:
+        return None
+    prev = option_candles[-2]
+    before_prev = option_candles[-3]
+    prev_hhmm = str(prev.get("hhmm") or str(prev.get("time", "")).split(" ")[-1])
+    before_hhmm = str(before_prev.get("hhmm") or str(before_prev.get("time", "")).split(" ")[-1])
+    if prev_hhmm < "09:45":
+        return None
+    if prev["close"] > orb_30m_high and (before_hhmm < "09:45" or before_prev["close"] <= orb_30m_high):
+        sl_low = round(max(0.05, float(prev["low"])), 2)
+        return {
+            "side": "BUY",
+            "entry_at": "open",
+            "sl_price": sl_low,
+            "reason": f"5m close ({prev['close']:.2f}) > 30m High ({orb_30m_high:.2f}) -> enter next candle · SL Low {sl_low:.2f} · +30 TGT",
+        }
+    return None
+''',
+    },
+    {
         "slug": "renko_3_blocks",
         "name": "Renko 3 Blocks",
         "index_symbol": "NIFTY",
@@ -871,6 +920,14 @@ def _init_db_once() -> None:
                     FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE
                 );
 
+                CREATE TABLE IF NOT EXISTS deleted_strategies (
+                    user_id INTEGER NOT NULL,
+                    slug TEXT NOT NULL,
+                    deleted_at TEXT NOT NULL,
+                    PRIMARY KEY (user_id, slug),
+                    FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE
+                );
+
                 CREATE TABLE IF NOT EXISTS historical_candles_cache (
                     cache_key TEXT PRIMARY KEY,
                     updated_ts REAL NOT NULL,
@@ -930,7 +987,14 @@ def _migrate_strategies_schema_and_defaults(conn: sqlite3.Connection) -> None:
     ts = now_ist_iso()
     user_ids = [r["id"] for r in conn.execute("SELECT id FROM users").fetchall()]
     for uid in user_ids:
+        deleted_rows = conn.execute(
+            "SELECT slug FROM deleted_strategies WHERE user_id = ?",
+            (uid,),
+        ).fetchall()
+        deleted_slugs = {r["slug"] for r in deleted_rows}
         for st in DEFAULT_STRATEGIES:
+            if st["slug"] in deleted_slugs:
+                continue
             existing = conn.execute(
                 "SELECT id, description FROM strategies WHERE user_id = ? AND slug = ?",
                 (uid, st["slug"]),

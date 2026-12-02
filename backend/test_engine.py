@@ -1,7 +1,11 @@
+import json
 import os
 import sys
 import tempfile
+import threading
 import unittest
+import urllib.error
+import urllib.request
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
@@ -122,6 +126,7 @@ class TestGammaDeskPythonEngine(unittest.TestCase):
                         "orb_breakout",
                         "orm_breakout_15m",
                         "nifty_breakout_bot",
+                        "orb_30m",
                         "renko_3_blocks",
                         "renko_2_blocks",
                         "renko_3_blocks_15m",
@@ -159,6 +164,18 @@ class TestGammaDeskPythonEngine(unittest.TestCase):
                 self.assertEqual(by_slug["nifty_breakout_bot"]["sl_pts"], 10.0)
                 self.assertEqual(by_slug["nifty_breakout_bot"]["max_daily_loss"], 2600.0)
                 self.assertEqual(by_slug["nifty_breakout_bot"]["force_exit_time"], "15:10")
+
+                # ORB_30M: 1st 30m high (09:15-09:45), 5m breakout close -> next candle, SL=breakout low, TGT=+30
+                self.assertEqual(by_slug["orb_30m"]["name"], "ORB_30M")
+                self.assertEqual(by_slug["orb_30m"]["timeframe"], "5m")
+                self.assertEqual(by_slug["orb_30m"]["apply_on"], "BOTH")
+                self.assertEqual(by_slug["orb_30m"]["strike_mode"], "ITM1_915")
+                self.assertEqual(by_slug["orb_30m"]["lots"], 2)
+                self.assertEqual(by_slug["orb_30m"]["target_pts"], 30.0)
+                self.assertEqual(by_slug["orb_30m"]["sl_pts"], 0.0)
+                self.assertEqual(by_slug["orb_30m"]["max_daily_loss"], 2600.0)
+                self.assertEqual(by_slug["orb_30m"]["max_trades_per_day"], 2)
+                self.assertEqual(by_slug["orb_30m"]["force_exit_time"], "15:10")
 
                 # Renko strategies: 09:15 ITM1 CE & PE, target_pts=0 / sl_pts=0
                 for r_slug, r_name, r_tf in (
@@ -2094,6 +2111,234 @@ def evaluate_signal(option_candles, indicators, params):
                 self.assertEqual(rej_pos["exit_reason"], "BROKER_REJECTED")
             finally:
                 conn.close()
+                db.DB_PATH = orig_db
+
+    def test_orb_30m_strategy_and_backtest_breakout_low_sl(self) -> None:
+        from datetime import datetime
+        from unittest import mock
+        import engine
+
+        today_str = "2026-12-02"
+        bars = [
+            {"ts": int(datetime(2026, 12, 2, 9, 15, tzinfo=market_data.IST).timestamp()), "time": "09:15", "hhmm": "09:15", "date": today_str, "open": 180.0, "high": 192.0, "low": 176.0, "close": 186.0, "volume": 1000},
+            {"ts": int(datetime(2026, 12, 2, 9, 20, tzinfo=market_data.IST).timestamp()), "time": "09:20", "hhmm": "09:20", "date": today_str, "open": 186.0, "high": 195.0, "low": 184.0, "close": 194.0, "volume": 1000},
+            {"ts": int(datetime(2026, 12, 2, 9, 25, tzinfo=market_data.IST).timestamp()), "time": "09:25", "hhmm": "09:25", "date": today_str, "open": 194.0, "high": 204.5, "low": 190.0, "close": 198.0, "volume": 1100},
+            {"ts": int(datetime(2026, 12, 2, 9, 30, tzinfo=market_data.IST).timestamp()), "time": "09:30", "hhmm": "09:30", "date": today_str, "open": 198.0, "high": 201.0, "low": 189.0, "close": 193.0, "volume": 900},
+            {"ts": int(datetime(2026, 12, 2, 9, 35, tzinfo=market_data.IST).timestamp()), "time": "09:35", "hhmm": "09:35", "date": today_str, "open": 193.0, "high": 199.0, "low": 191.0, "close": 197.0, "volume": 850},
+            {"ts": int(datetime(2026, 12, 2, 9, 40, tzinfo=market_data.IST).timestamp()), "time": "09:40", "hhmm": "09:40", "date": today_str, "open": 197.0, "high": 203.0, "low": 195.0, "close": 201.0, "volume": 950},
+            # 1st 30m high = 204.5 (from 09:25 bar). 09:45 bar breaks & closes strictly above 204.5 with low=198.25
+            {"ts": int(datetime(2026, 12, 2, 9, 45, tzinfo=market_data.IST).timestamp()), "time": "09:45", "hhmm": "09:45", "date": today_str, "open": 201.0, "high": 211.0, "low": 198.25, "close": 209.5, "volume": 1500},
+            # Entry next candle (09:50) -> hits +30 TGT at 240.50 (high=244.0)
+            {"ts": int(datetime(2026, 12, 2, 9, 50, tzinfo=market_data.IST).timestamp()), "time": "09:50", "hhmm": "09:50", "date": today_str, "open": 210.0, "high": 244.0, "low": 206.0, "close": 241.0, "volume": 1800},
+            {"ts": int(datetime(2026, 12, 2, 9, 55, tzinfo=market_data.IST).timestamp()), "time": "09:55", "hhmm": "09:55", "date": today_str, "open": 241.0, "high": 245.0, "low": 238.0, "close": 242.0, "volume": 1200},
+        ]
+        inds = market_data.compute_option_indicators(bars, None)
+        self.assertEqual(inds["orb_30m_high"], 204.5)
+
+        # Must NOT trigger inside 09:15–09:45 window even at 09:45 bar while it is forming (prev is 09:40)
+        for idx_check in range(2, 7):
+            self.assertIsNone(market_data.evaluate_option_strategy("orb_30m", bars, idx_check, inds))
+
+        # At 09:50 (idx 7), prev=09:45 closed 209.5 > 204.5 -> triggers BUY next candle with SL = breakout low (198.25)
+        sig = market_data.evaluate_option_strategy("orb_30m", bars, 7, inds)
+        self.assertIsNotNone(sig)
+        self.assertEqual(sig["side"], "BUY")
+        self.assertEqual(sig["entry_at"], "open")
+        self.assertEqual(sig["sl_price"], 198.25)
+        self.assertIn("30m High (204.50)", sig["reason"])
+
+        # Backtest verifies entry=next bar open (+slippage), TGT=entry+30, SL=breakout candle low
+        spot_bars = [
+            {"ts": b["ts"], "time": f"{today_str} {b['hhmm']}", "hhmm": b["hhmm"], "date": today_str, "open": 25000.0 + i * 20.0, "high": 25040.0 + i * 20.0, "low": 24990.0 + i * 20.0, "close": 25020.0 + i * 20.0, "volume": 1000}
+            for i, b in enumerate(bars)
+        ]
+        vix_bars = [{"ts": 1, "time": today_str, "date": today_str, "open": 14.0, "high": 14.0, "low": 14.0, "close": 14.0, "volume": 0}]
+        with mock.patch.object(
+            market_data,
+            "fetch_yahoo_chart",
+            side_effect=lambda sym, interval="5m", range_str="1mo", ttl_seconds=60: (
+                {"price": 14.0, "candles": vix_bars} if sym == "^INDIAVIX" else {"price": spot_bars[-1]["close"], "candles": spot_bars}
+            ),
+        ), mock.patch.object(
+            market_data,
+            "_spot_to_option_candles",
+            return_value=bars,
+        ):
+            bt = market_data.run_backtest(
+                strategy_slug="orb_30m",
+                index_symbol="NIFTY",
+                period="1M",
+                target_pts=30.0,
+                sl_pts=0.0,
+                lots=2,
+                slippage_pts=0.5,
+                apply_on="CE",
+            )
+        self.assertEqual(len(bt["trades"]), 1)
+        tr = bt["trades"][0]
+        self.assertEqual(tr["entry_time"], "09:50")
+        self.assertEqual(tr["entry"], 210.5)
+        self.assertEqual(tr["target"], 240.5)
+        self.assertEqual(tr["sl"], 198.25)
+        self.assertEqual(tr["reason"], "TARGET")
+
+        # Live auto-engine cycle passes sl_price=198.25 & target=+30 to _place_order_core and keeps SL pinned at 198.25
+        orig_db = db.DB_PATH
+        with tempfile.TemporaryDirectory() as tmp:
+            db.DB_PATH = os.path.join(tmp, "orb30.db")
+            db.init_db()
+            created = db.create_user("orb30@gammadesk.in", "ORB 30M User", "Secret123!")
+            uid = created["user"]["id"]
+            conn = db.get_conn()
+            try:
+                conn.execute("UPDATE strategies SET mode = 'PAUSED' WHERE user_id = ?", (uid,))
+                conn.execute("UPDATE strategies SET mode = 'PAPER' WHERE user_id = ? AND slug = 'orb_30m'", (uid,))
+                conn.commit()
+                now_eval = datetime(2026, 12, 2, 9, 50, 5, tzinfo=market_data.IST)
+                ce_chart = {
+                    "index_symbol": "NIFTY",
+                    "contract_symbol": "NIFTY 25000 CE",
+                    "strike": 25000,
+                    "option_type": "CE",
+                    "interval": "5m",
+                    "range": "1d",
+                    "anchor_hhmm": "09:15",
+                    "session_date": today_str,
+                    "spot": 25160.0,
+                    "spot_915_close": 25020.0,
+                    "spot_anchor_close": 25020.0,
+                    "itm1_ce": 25000,
+                    "itm1_pe": 25050,
+                    "vix": 14.0,
+                    "indicators": inds,
+                    "candles": bars,
+                }
+                pe_chart = {
+                    **ce_chart,
+                    "contract_symbol": "NIFTY 25050 PE",
+                    "strike": 25050,
+                    "option_type": "PE",
+                    "candles": [dict(b, high=180.0, low=150.0, close=160.0, open=165.0) for b in bars],
+                    "indicators": {"orb_30m_high": 180.0},
+                }
+                fake_snap = {"tickers": {"NIFTY": {"price": 25160.0}, "SENSEX": {"price": 80000.0}, "INDIAVIX": {"price": 14.0}}}
+                with mock.patch.object(
+                    market_data,
+                    "get_option_ohlc_candles",
+                    side_effect=lambda idx, strike, opt, interval="5m", range_str="1d", anchor_hhmm="09:15": ce_chart if opt == "CE" else pe_chart,
+                ), mock.patch.object(
+                    market_data, "is_indian_market_open", return_value=(True, "Market open")
+                ), mock.patch.object(
+                    live_feed.live_stream, "get_snapshot", return_value=fake_snap
+                ), mock.patch.object(
+                    live_feed.live_stream, "get_option_ltp", return_value=(210.0, "angelone_ws")
+                ), mock.patch.object(
+                    market_data, "datetime", wraps=datetime
+                ) as dt_mock:
+                    dt_mock.now.return_value = now_eval
+                    placed = engine._run_auto_engine_cycle(conn, uid, "09:50", today_str, True)
+                self.assertEqual(placed, 1)
+                pos = conn.execute(
+                    "SELECT entry_price, target_price, sl_price FROM positions WHERE user_id = ? AND strategy_slug = 'orb_30m'",
+                    (uid,),
+                ).fetchone()
+                self.assertEqual(pos["entry_price"], 210.0)
+                self.assertEqual(pos["target_price"], 240.0)
+                self.assertEqual(pos["sl_price"], 198.25)
+            finally:
+                conn.close()
+                db.DB_PATH = orig_db
+
+    def test_delete_individual_strategy_and_prevent_reseed(self) -> None:
+        orig_db = db.DB_PATH
+        with tempfile.TemporaryDirectory() as td:
+            db.DB_PATH = os.path.join(td, "delete_strat_test.db")
+            db.init_db()
+            created = db.create_user("delstrat@gammadesk.in", "Delete User", "Secret123!")
+            token = created["token"]
+            uid = created["user"]["id"]
+
+            server = engine.ThreadingHTTPServer(("127.0.0.1", 0), engine.RequestHandler)
+            port = server.server_address[1]
+            t = threading.Thread(target=server.serve_forever, daemon=True)
+            t.start()
+            try:
+                base = f"http://127.0.0.1:{port}"
+                headers = {"Authorization": f"Bearer {token}", "Content-Type": "application/json"}
+
+                # 1. Import a custom strategy, then delete it via HTTP DELETE
+
+                req_imp = urllib.request.Request(
+                    f"{base}/api/strategies/import",
+                    data=json.dumps(
+                        {
+                            "filename": "temp_del_strat.py",
+                            "name": "Temp Del Strat",
+                            "code_text": "def evaluate_signal(c, i, p):\n    return None\n",
+                        }
+                    ).encode("utf-8"),
+                    headers=headers,
+                    method="POST",
+                )
+                with urllib.request.urlopen(req_imp) as resp:
+                    self.assertEqual(resp.status, 201)
+
+                req_del_custom = urllib.request.Request(
+                    f"{base}/api/strategies/temp_del_strat",
+                    headers=headers,
+                    method="DELETE",
+                )
+                with urllib.request.urlopen(req_del_custom) as resp:
+                    self.assertEqual(resp.status, 200)
+                    body = json.loads(resp.read().decode("utf-8"))
+                    self.assertTrue(body["ok"])
+
+                # 2. Delete a built-in strategy and verify init_db() does NOT resurrect it
+                req_del_builtin = urllib.request.Request(
+                    f"{base}/api/strategies/orb_breakout",
+                    headers=headers,
+                    method="DELETE",
+                )
+                with urllib.request.urlopen(req_del_builtin) as resp:
+                    self.assertEqual(resp.status, 200)
+
+                db.init_db()
+                conn = db.get_conn()
+                try:
+                    slugs = {
+                        r["slug"]
+                        for r in conn.execute("SELECT slug FROM strategies WHERE user_id = ?", (uid,)).fetchall()
+                    }
+                    self.assertNotIn("temp_del_strat", slugs)
+                    self.assertNotIn("orb_breakout", slugs)
+
+                    # 3. Block deleting a strategy with an OPEN position
+                    conn.execute(
+                        """
+                        INSERT INTO positions
+                        (user_id, strategy_slug, broker_code, mode, contract_symbol, index_symbol, strike, option_type,
+                         qty, entry_price, target_price, sl_price, ltp, entry_time, status, session_date, created_at)
+                        VALUES (?, 'orb_30m', 'paper', 'PAPER', 'NIFTY 25000 CE', 'NIFTY', 25000, 'CE',
+                                130, 200.0, 230.0, 190.0, 205.0, '09:50:00', 'OPEN', '2026-12-02', '2026-12-02T09:50:00')
+                        """,
+                        (uid,),
+                    )
+                    conn.commit()
+                finally:
+                    conn.close()
+
+                req_del_open = urllib.request.Request(
+                    f"{base}/api/strategies/orb_30m",
+                    headers=headers,
+                    method="DELETE",
+                )
+                with self.assertRaises(urllib.error.HTTPError) as ctx:
+                    urllib.request.urlopen(req_del_open)
+                self.assertEqual(ctx.exception.code, 400)
+                ctx.exception.close()
+            finally:
+                server.shutdown()
+                server.server_close()
                 db.DB_PATH = orig_db
 
 

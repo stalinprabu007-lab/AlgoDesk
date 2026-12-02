@@ -9,6 +9,7 @@ import {
   BarChart3,
   Clock,
   X,
+  Trash2,
 } from 'lucide-react';
 import { apiRequest } from '../api/client';
 import { StrategyRecord } from '../types/trading';
@@ -47,6 +48,8 @@ export const StrategiesPage: React.FC<StrategiesPageProps> = ({
   const [setupFilter, setSetupFilter] = useState<'ANY' | 'ORB' | 'RENKO' | 'CUSTOM'>('ANY');
 
   const [editing, setEditing] = useState<StrategyRecord | null>(null);
+  const [deletingTarget, setDeletingTarget] = useState<StrategyRecord | null>(null);
+  const [deletingBusy, setDeletingBusy] = useState(false);
   const [importOpen, setImportOpen] = useState(false);
   const [feedback, setFeedback] = useState<{ type: 'ok' | 'err'; text: string } | null>(null);
 
@@ -205,6 +208,29 @@ export const StrategiesPage: React.FC<StrategiesPageProps> = ({
       onRefreshParent();
     } catch (err) {
       setFeedback({ type: 'err', text: err instanceof Error ? err.message : 'Could not save settings' });
+    }
+  };
+
+  const handleDeleteStrategy = async () => {
+    if (!deletingTarget || deletingBusy) return;
+    setDeletingBusy(true);
+    setFeedback(null);
+    try {
+      await apiRequest(`/api/strategies/${deletingTarget.slug}`, {
+        method: 'DELETE',
+      });
+      const deletedName = deletingTarget.name;
+      setDeletingTarget(null);
+      if (editing?.slug === deletingTarget.slug) {
+        setEditing(null);
+      }
+      setFeedback({ type: 'ok', text: `Deleted strategy ${deletedName}.` });
+      await loadStrategies();
+      onRefreshParent();
+    } catch (err) {
+      setFeedback({ type: 'err', text: err instanceof Error ? err.message : 'Could not delete strategy' });
+    } finally {
+      setDeletingBusy(false);
     }
   };
 
@@ -598,6 +624,10 @@ export const StrategiesPage: React.FC<StrategiesPageProps> = ({
                       {(st.timeframe || '5m').toUpperCase()} · {formatApplyShort(st.apply_on)} · {qty}q ·{' '}
                       {isRenko ? (
                         <span className="text-emerald-300">{isAtrRenko ? 'Red Close ATR14' : 'Red Close 10pt'}</span>
+                      ) : st.slug === 'orb_30m' && (st.sl_pts ?? 0) <= 0 ? (
+                        <span>
+                          +{st.target_pts ?? 30}/B/O Low
+                        </span>
                       ) : (
                         <span>
                           +{st.target_pts ?? 20}/-{st.sl_pts ?? 10}
@@ -772,6 +802,16 @@ export const StrategiesPage: React.FC<StrategiesPageProps> = ({
                     >
                       <SlidersHorizontal className="h-3 w-3" />
                     </button>
+
+                    <button
+                      type="button"
+                      onClick={() => setDeletingTarget(st)}
+                      title="Delete Strategy"
+                      aria-label={`Delete ${st.name}`}
+                      className="inline-flex h-7 w-6.5 items-center justify-center rounded-md border border-slate-400/15 bg-slate-900/50 text-slate-400 hover:border-rose-400/45 hover:bg-rose-500/10 hover:text-rose-300"
+                    >
+                      <Trash2 className="h-3 w-3" />
+                    </button>
                   </div>
                 </div>
               </div>
@@ -884,7 +924,7 @@ export const StrategiesPage: React.FC<StrategiesPageProps> = ({
                 </div>
                 <div>
                   <label htmlFor="edit-sl-pts" className="mb-1 block text-xs text-slate-400">
-                    Stop Loss (Pts{editing.slug.includes('renko') ? ', 0 = Red Close' : ''})
+                    Stop Loss (Pts{editing.slug.includes('renko') ? ', 0 = Red Close' : editing.slug === 'orb_30m' ? ', 0 = Breakout Low' : ''})
                   </label>
                   <input
                     id="edit-sl-pts"
@@ -977,20 +1017,34 @@ export const StrategiesPage: React.FC<StrategiesPageProps> = ({
                 />
               </div>
 
-              <div className="flex justify-end gap-3 border-t border-slate-400/15 pt-4">
+              <div className="flex items-center justify-between gap-3 border-t border-slate-400/15 pt-4">
                 <button
                   type="button"
-                  onClick={() => setEditing(null)}
-                  className="rounded-lg border border-slate-400/20 bg-slate-900/50 px-4 py-2 text-xs font-medium text-slate-300 hover:text-white"
+                  onClick={() => {
+                    const target = editing;
+                    setEditing(null);
+                    setDeletingTarget(target);
+                  }}
+                  className="inline-flex items-center gap-1.5 rounded-lg border border-rose-400/30 bg-rose-500/10 px-3.5 py-2 text-xs font-medium text-rose-300 hover:border-rose-400/50 hover:bg-rose-500/20"
                 >
-                  Cancel
+                  <Trash2 className="h-3.5 w-3.5" />
+                  <span>Delete Strategy</span>
                 </button>
-                <button
-                  type="submit"
-                  className="mint-gloss-btn rounded-lg px-5 py-2 text-xs font-semibold"
-                >
-                  Save Settings
-                </button>
+                <div className="flex items-center gap-3">
+                  <button
+                    type="button"
+                    onClick={() => setEditing(null)}
+                    className="rounded-lg border border-slate-400/20 bg-slate-900/50 px-4 py-2 text-xs font-medium text-slate-300 hover:text-white"
+                  >
+                    Cancel
+                  </button>
+                  <button
+                    type="submit"
+                    className="mint-gloss-btn rounded-lg px-5 py-2 text-xs font-semibold"
+                  >
+                    Save Settings
+                  </button>
+                </div>
               </div>
             </form>
           </div>
@@ -1102,9 +1156,9 @@ export const StrategiesPage: React.FC<StrategiesPageProps> = ({
                   <label className="mb-1 block text-xs text-slate-400">Target (Pts)</label>
                   <input
                     type="number"
-                    min={1}
+                    min={0}
                     value={impTargetPts}
-                    onChange={(e) => setImpTargetPts(Number(e.target.value) || 20)}
+                    onChange={(e) => setImpTargetPts(e.target.value === '' ? 0 : Math.max(0, Number(e.target.value)))}
                     className="glass-input w-full rounded-lg px-2.5 py-1.5 font-mono text-xs text-emerald-300"
                   />
                 </div>
@@ -1112,9 +1166,9 @@ export const StrategiesPage: React.FC<StrategiesPageProps> = ({
                   <label className="mb-1 block text-xs text-slate-400">Stop Loss (Pts)</label>
                   <input
                     type="number"
-                    min={1}
+                    min={0}
                     value={impSlPts}
-                    onChange={(e) => setImpSlPts(Number(e.target.value) || 10)}
+                    onChange={(e) => setImpSlPts(e.target.value === '' ? 0 : Math.max(0, Number(e.target.value)))}
                     className="glass-input w-full rounded-lg px-2.5 py-1.5 font-mono text-xs text-rose-400"
                   />
                 </div>
@@ -1199,6 +1253,66 @@ export const StrategiesPage: React.FC<StrategiesPageProps> = ({
                 </button>
               </div>
             </form>
+          </div>
+        </div>
+      )}
+
+      {/* Delete Strategy Confirmation Modal */}
+      {deletingTarget && (
+        <div
+          role="dialog"
+          aria-modal="true"
+          aria-labelledby="delete-strategy-title"
+          className="fixed inset-0 z-50 flex items-center justify-center bg-[#020612]/80 backdrop-blur-sm p-4"
+        >
+          <div className="glass-panel w-full max-w-md rounded-xl p-6 text-[#EBF2FF]">
+            <div className="flex items-start justify-between gap-3">
+              <div className="flex items-center gap-3">
+                <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-lg border border-rose-400/30 bg-rose-500/15 text-rose-300">
+                  <Trash2 className="h-4 w-4" />
+                </div>
+                <div>
+                  <h3 id="delete-strategy-title" className="text-base font-semibold text-white">
+                    Delete {deletingTarget.name}?
+                  </h3>
+                  <p className="mt-0.5 font-mono text-[11px] text-slate-400">
+                    {deletingTarget.filename} · {deletingTarget.mode}
+                  </p>
+                </div>
+              </div>
+              <button
+                type="button"
+                onClick={() => !deletingBusy && setDeletingTarget(null)}
+                aria-label="Close delete confirmation"
+                className="rounded-md p-1 text-slate-400 hover:text-white"
+              >
+                <X className="h-4 w-4" />
+              </button>
+            </div>
+
+            <p className="mt-4 text-xs leading-relaxed text-slate-300">
+              This removes <span className="font-semibold text-white">{deletingTarget.name}</span> from your Strategies desk and stops it from running. Closed trade history and P&amp;L logs remain preserved.
+            </p>
+
+            <div className="mt-5 flex justify-end gap-2.5 border-t border-slate-400/15 pt-4">
+              <button
+                type="button"
+                disabled={deletingBusy}
+                onClick={() => setDeletingTarget(null)}
+                className="rounded-lg border border-slate-400/20 bg-slate-900/50 px-4 py-2 text-xs font-medium text-slate-300 hover:text-white disabled:opacity-50"
+              >
+                Cancel
+              </button>
+              <button
+                type="button"
+                disabled={deletingBusy}
+                onClick={handleDeleteStrategy}
+                className="inline-flex items-center gap-1.5 rounded-lg border border-rose-400/40 bg-rose-500/20 px-4 py-2 text-xs font-semibold text-rose-200 hover:bg-rose-500/30 disabled:opacity-50"
+              >
+                <Trash2 className="h-3.5 w-3.5" />
+                <span>{deletingBusy ? 'Deleting...' : 'Delete Strategy'}</span>
+              </button>
+            </div>
           </div>
         </div>
       )}

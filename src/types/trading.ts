@@ -69,6 +69,7 @@ export interface OptionChartIndicators {
   pdl?: number | null;
   orb_915_high?: number | null;
   orb_930_high?: number | null;
+  orb_30m_high?: number | null;
   renko_blocks?: Array<{
     open: number;
     close: number;

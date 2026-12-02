@@ -583,12 +583,14 @@ export function exportStrategyReportPdf(report: StrategyPerformanceReport): void
 export function exportBacktestReportPdf(
   result: BacktestResult,
   strategyName: string,
-  params: { period: string; lots: number; targetPts: number; slPts: number; isRenko?: boolean }
+  params: { period: string; lots: number; targetPts: number; slPts: number; isRenko?: boolean; isOrb30m?: boolean }
 ): void {
   const doc = new jsPDF({ orientation: 'portrait', unit: 'mm', format: 'a4' });
 
   const bracketLabel = params.isRenko
     ? 'Renko Red Block Close'
+    : params.isOrb30m && params.slPts <= 0
+    ? `TGT +${params.targetPts} pts / SL Breakout Low`
     : `TGT +${params.targetPts} pts / SL -${params.slPts} pts`;
 
   let y = drawPdfHeader(

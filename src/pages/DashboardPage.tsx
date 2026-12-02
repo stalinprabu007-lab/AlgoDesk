@@ -401,7 +401,12 @@ export const DashboardPage: React.FC<DashboardPageProps> = ({
                         </span>
                         <span>·</span>
                         <span>
-                          SL <span className="text-rose-400">-{selectedStrategy.sl_pts ?? 10} pts</span>
+                          SL{' '}
+                          <span className="text-rose-400">
+                            {selectedStrategy.slug === 'orb_30m' && (selectedStrategy.sl_pts ?? 0) <= 0
+                              ? 'Breakout Low'
+                              : `-${selectedStrategy.sl_pts ?? 10} pts`}
+                          </span>
                         </span>
                       </>
                     )}

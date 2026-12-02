@@ -1852,6 +1852,10 @@ class RequestHandler(BaseHTTPRequestHandler):
                             ts,
                         ),
                     )
+                    conn.execute(
+                        "DELETE FROM deleted_strategies WHERE user_id = ? AND slug = ?",
+                        (user_id, slug),
+                    )
                     db.add_log(conn, user_id, "INFO", slug, f"Imported Python strategy {filename} in PAPER mode")
                     conn.commit()
                     self._send_json(201, {"ok": True, "slug": slug})
@@ -2050,6 +2054,57 @@ class RequestHandler(BaseHTTPRequestHandler):
             else:
                 self._send_json(500, {"error": str(e)})
 
+    def do_DELETE(self) -> None:
+        parsed = urlparse(self.path)
+        path = parsed.path
+        try:
+            user = self._require_user()
+            if not user:
+                return
+            user_id = user["id"]
+
+            m_st = re.match(r"^/api/strategies/([a-z0-9_-]+)$", path)
+            if m_st:
+                slug = m_st.group(1)
+                conn = db.get_conn()
+                try:
+                    st = conn.execute(
+                        "SELECT slug, name FROM strategies WHERE user_id = ? AND slug = ?",
+                        (user_id, slug),
+                    ).fetchone()
+                    if not st:
+                        self._send_json(404, {"error": "Strategy not found"})
+                        return
+                    open_cnt_row = conn.execute(
+                        "SELECT COUNT(*) AS cnt FROM positions WHERE user_id = ? AND strategy_slug = ? AND status = 'OPEN'",
+                        (user_id, slug),
+                    ).fetchone()
+                    if open_cnt_row and int(open_cnt_row["cnt"]) > 0:
+                        raise ValueError(f"Close open positions for {st['name']} before deleting.")
+                    conn.execute("DELETE FROM strategies WHERE user_id = ? AND slug = ?", (user_id, slug))
+                    conn.execute(
+                        "INSERT OR IGNORE INTO deleted_strategies (user_id, slug, deleted_at) VALUES (?, ?, ?)",
+                        (user_id, slug, db.now_ist_iso()),
+                    )
+                    db.add_log(conn, user_id, "INFO", slug, f"Deleted strategy {st['name']} ({slug})")
+                    conn.commit()
+                    self._send_json(200, {"ok": True, "slug": slug, "name": st["name"]})
+                finally:
+                    conn.close()
+                return
+
+            self._send_json(404, {"error": f"Unknown endpoint {path}"})
+        except ValueError as e:
+            self._send_json(400, {"error": str(e)})
+        except sqlite3.DatabaseError as db_exc:
+            db.recover_if_corrupt(db_exc)
+            self._send_json(503, {"error": "Database recovered from storage error; please retry."})
+        except Exception as e:
+            if db.recover_if_corrupt(e):
+                self._send_json(503, {"error": "Database recovered from storage error; please retry."})
+            else:
+                self._send_json(500, {"error": str(e)})
+
 
 def _reconcile_live_orders(conn, user_id: int) -> None:
     """
@@ -2108,7 +2163,11 @@ def _reconcile_live_orders(conn, user_id: int) -> None:
                             t_p = float(open_match["target_price"] or 0.0)
                             s_p = float(open_match["sl_price"] or 0.0)
                             new_t = round(avg_px + max(0.0, t_p - old_px), 2) if t_p > 0 else 0.0
-                            new_s = round(max(0.05, avg_px - max(0.0, old_px - s_p)), 2) if s_p > 0 else 0.0
+                            new_s = (
+                                s_p
+                                if lo["strategy_slug"] == "orb_30m"
+                                else (round(max(0.05, avg_px - max(0.0, old_px - s_p)), 2) if s_p > 0 else 0.0)
+                            )
                             conn.execute(
                                 "UPDATE positions SET entry_price = ?, target_price = ?, sl_price = ? WHERE id = ?",
                                 (avg_px, new_t, new_s, open_match["id"]),
@@ -2187,6 +2246,8 @@ def _run_auto_engine_cycle(conn, user_id: int, now_hm: str, today: str, market_o
             continue
 
         is_renko = slug in market_data.RENKO_BUILTIN_SLUGS
+        st_target_pts = 0.0 if is_renko else (float(st["target_pts"]) if st["target_pts"] is not None and float(st["target_pts"]) > 0 else (30.0 if slug == "orb_30m" else 20.0))
+        st_sl_pts = 0.0 if (is_renko or slug == "orb_30m") else (float(st["sl_pts"]) if st["sl_pts"] is not None else 10.0)
         try:
             scan_res = market_data.scan_live_option_signals(
                 slug=slug,
@@ -2197,8 +2258,8 @@ def _run_auto_engine_cycle(conn, user_id: int, now_hm: str, today: str, market_o
                 force_execute=False,
                 code_text=st["code_text"],
                 params={
-                    "target_pts": 0.0 if is_renko else (st["target_pts"] or 20.0),
-                    "sl_pts": 0.0 if is_renko else (st["sl_pts"] or 10.0),
+                    "target_pts": st_target_pts,
+                    "sl_pts": st_sl_pts,
                     "lots": st["lots"] or 2,
                     "allow_active_streak": is_renko and len(today_pos) == 0,
                 },
@@ -2214,24 +2275,27 @@ def _run_auto_engine_cycle(conn, user_id: int, now_hm: str, today: str, market_o
         chosen = scan_res["chosen"]
         db.add_log(conn, user_id, "SIGNAL", slug, f"[AUTO-ENGINE] {chosen['contract_symbol']} · {chosen['reason']}")
         try:
+            order_payload = {
+                "mode": st["mode"],
+                "broker_code": "paper" if st["mode"] == "PAPER" else live_broker,
+                "strategy_slug": slug,
+                "index_symbol": st["index_symbol"],
+                "strike": chosen["strike"],
+                "option_type": chosen["option_type"],
+                "side": "BUY",
+                "order_type": "LIMIT",
+                "price": 0.0,
+                "limit_buffer": 0.50,
+                "lots": st["lots"],
+                "target_pts": st_target_pts,
+                "sl_pts": st_sl_pts,
+            }
+            if chosen.get("sl_price") is not None and float(chosen.get("sl_price") or 0.0) > 0:
+                order_payload["sl_price"] = round(max(0.05, float(chosen["sl_price"])), 2)
             _place_order_core(
                 conn,
                 user_id,
-                {
-                    "mode": st["mode"],
-                    "broker_code": "paper" if st["mode"] == "PAPER" else live_broker,
-                    "strategy_slug": slug,
-                    "index_symbol": st["index_symbol"],
-                    "strike": chosen["strike"],
-                    "option_type": chosen["option_type"],
-                    "side": "BUY",
-                    "order_type": "LIMIT",
-                    "price": 0.0,
-                    "limit_buffer": 0.50,
-                    "lots": st["lots"],
-                    "target_pts": 0.0 if is_renko else (st["target_pts"] or 20.0),
-                    "sl_pts": 0.0 if is_renko else (st["sl_pts"] or 10.0),
-                },
+                order_payload,
             )
             conn.commit()
             placed += 1
@@ -2412,6 +2476,8 @@ def _execute_strategy_scan(conn, user_id: int, slug: str, body: dict) -> tuple[i
     tf = st["timeframe"] or "5m"
     strike_mode = st["strike_mode"] or "ITM1_915"
     is_renko_scan = slug in market_data.RENKO_BUILTIN_SLUGS
+    st_target_pts = 0.0 if is_renko_scan else (float(st["target_pts"]) if st["target_pts"] is not None and float(st["target_pts"]) > 0 else (30.0 if slug == "orb_30m" else 20.0))
+    st_sl_pts = 0.0 if (is_renko_scan or slug == "orb_30m") else (float(st["sl_pts"]) if st["sl_pts"] is not None else 10.0)
     scan_res = market_data.scan_live_option_signals(
         slug=slug,
         index_symbol=idx,
@@ -2421,8 +2487,8 @@ def _execute_strategy_scan(conn, user_id: int, slug: str, body: dict) -> tuple[i
         force_execute=force_paper,
         code_text=st["code_text"],
         params={
-            "target_pts": 0.0 if is_renko_scan else (st["target_pts"] or 20.0),
-            "sl_pts": 0.0 if is_renko_scan else (st["sl_pts"] or 10.0),
+            "target_pts": st_target_pts,
+            "sl_pts": st_sl_pts,
             "lots": st["lots"] or 2,
             "allow_active_streak": is_renko_scan and len(today_pos) == 0,
         },
@@ -2469,24 +2535,27 @@ def _execute_strategy_scan(conn, user_id: int, slug: str, body: dict) -> tuple[i
         slug,
         f"{chosen['contract_symbol']} · {chosen['reason']}",
     )
+    scan_order_payload = {
+        "mode": st["mode"],
+        "broker_code": "paper" if st["mode"] == "PAPER" else live_broker,
+        "strategy_slug": slug,
+        "index_symbol": idx,
+        "strike": chosen["strike"],
+        "option_type": chosen["option_type"],
+        "side": "BUY",
+        "order_type": "LIMIT",
+        "price": aggressive_limit_price,
+        "limit_buffer": 0.50,
+        "lots": st["lots"],
+        "target_pts": st_target_pts,
+        "sl_pts": st_sl_pts,
+    }
+    if chosen.get("sl_price") is not None and float(chosen.get("sl_price") or 0.0) > 0:
+        scan_order_payload["sl_price"] = round(max(0.05, float(chosen["sl_price"])), 2)
     order_res = _place_order_core(
         conn,
         user_id,
-        {
-            "mode": st["mode"],
-            "broker_code": "paper" if st["mode"] == "PAPER" else live_broker,
-            "strategy_slug": slug,
-            "index_symbol": idx,
-            "strike": chosen["strike"],
-            "option_type": chosen["option_type"],
-            "side": "BUY",
-            "order_type": "LIMIT",
-            "price": aggressive_limit_price,
-            "limit_buffer": 0.50,
-            "lots": st["lots"],
-            "target_pts": 0.0 if is_renko_scan else (st["target_pts"] or 20.0),
-            "sl_pts": 0.0 if is_renko_scan else (st["sl_pts"] or 10.0),
-        },
+        scan_order_payload,
         enforce_market_hours=True,
     )
     conn.commit()

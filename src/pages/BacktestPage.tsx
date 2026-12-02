@@ -33,6 +33,7 @@ export const BacktestPage: React.FC<BacktestPageProps> = ({ strategies, initialS
   const isRenkoAtr5m = selectedSlug === 'renko_atr_5m';
   const isPdcRenkoAtr5m = selectedSlug === 'pdc_renko_atr_5m';
   const isAtrRenko = isRenkoAtr5m || isPdcRenkoAtr5m;
+  const isOrb30m = selectedSlug === 'orb_30m';
   const isRenko =
     isRenko2 ||
     isRenko3_10 ||
@@ -134,6 +135,7 @@ export const BacktestPage: React.FC<BacktestPageProps> = ({ strategies, initialS
                 targetPts,
                 slPts,
                 isRenko,
+                isOrb30m,
               })
             }
             disabled={!result}
@@ -225,21 +227,28 @@ export const BacktestPage: React.FC<BacktestPageProps> = ({ strategies, initialS
                 />
               </div>
 
-              <div>
-                <div className="mb-1 flex items-center justify-between font-mono text-[11px]">
-                  <span className="font-sans uppercase tracking-wider text-slate-400">Stop-Loss</span>
-                  <span className="font-semibold text-rose-400">-{slPts} pts</span>
+              {!isOrb30m || slPts > 0 ? (
+                <div>
+                  <div className="mb-1 flex items-center justify-between font-mono text-[11px]">
+                    <span className="font-sans uppercase tracking-wider text-slate-400">Stop-Loss</span>
+                    <span className="font-semibold text-rose-400">-{slPts} pts</span>
+                  </div>
+                  <input
+                    type="range"
+                    min={4}
+                    max={40}
+                    step={1}
+                    value={slPts}
+                    onChange={(e) => setSlPts(Number(e.target.value))}
+                    className="w-full accent-emerald-400"
+                  />
                 </div>
-                <input
-                  type="range"
-                  min={4}
-                  max={40}
-                  step={1}
-                  value={slPts}
-                  onChange={(e) => setSlPts(Number(e.target.value))}
-                  className="w-full accent-emerald-400"
-                />
-              </div>
+              ) : (
+                <div className="flex items-center justify-between rounded-lg border border-slate-400/15 bg-[#050C1B]/65 px-2.5 py-2 font-mono text-[11px]">
+                  <span className="font-sans uppercase tracking-wider text-slate-400">Stop-Loss</span>
+                  <span className="font-semibold text-rose-400">Breakout Candle Low</span>
+                </div>
+              )}
             </>
           )}
 
@@ -256,6 +265,8 @@ export const BacktestPage: React.FC<BacktestPageProps> = ({ strategies, initialS
                     ? isAtrRenko
                       ? 'Renko Red Close · ATR14'
                       : 'Renko Red Close · 10pt'
+                    : isOrb30m && slPts <= 0
+                    ? `TGT +${targetPts} / SL Breakout Low`
                     : `TGT +${targetPts} / SL -${slPts} pts`}{' '}
                   · {activeStrategy.timeframe || '5m'}
                 </span>
@@ -283,6 +294,12 @@ export const BacktestPage: React.FC<BacktestPageProps> = ({ strategies, initialS
                         ? 'Once green block comes, enter 2nd green block'
                         : 'Buy 4th block after 3 continuous green blocks'}{' '}
                       · Exit Target &amp; SL on 1st Red block close.
+                    </div>
+                  )}
+                  {isOrb30m && (
+                    <div className="rounded border border-emerald-400/20 bg-emerald-400/10 p-2 text-slate-300 leading-relaxed">
+                      <span className="font-semibold text-emerald-300">ORB_30M Rules:</span>{' '}
+                      Marks 1st 30-min candle high (09:15–09:45). When a 5m option candle (&gt;= 09:45) breaks and closes above the 30m high line, enters at next candle open with SL at breakout candle low and +{targetPts} pts Target.
                     </div>
                   )}
                   <div className="font-mono text-slate-400 space-y-1">
