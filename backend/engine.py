@@ -18,6 +18,8 @@ import live_feed
 
 
 _DAILY_REFRESH_ATTEMPTS: dict[tuple[int, str], float] = {}
+_LIVE_FAST_RECONCILE_UNTIL: dict[int, float] = {}
+_AUTO_CHASED_ORDERS: dict[str, float] = {}
 
 
 def _mask_secret(val: str) -> str:
@@ -246,6 +248,11 @@ def _round_tick_05(val: float) -> float:
     return max(0.05, round(round(float(val) / 0.05) * 0.05, 2))
 
 
+def _live_aggressive_buffer(price: float) -> float:
+    p = max(0.0, float(price or 0.0))
+    return round(min(12.0, max(2.0, p * 0.015)), 2)
+
+
 def _close_live_broker_position(conn, user_id: int, pos, exit_p: float, reason: str) -> str:
     """
     Sends a real SELL aggressive limit exit order to the connected broker for a LIVE position.
@@ -267,7 +274,7 @@ def _close_live_broker_position(conn, user_id: int, pos, exit_p: float, reason: 
     tradingsymbol = resolved["tradingsymbol"]
     symbol_token = resolved["symbol_token"]
     qty = int(pos["qty"])
-    limit_exit = _round_tick_05(float(exit_p) - 0.50)
+    limit_exit = _round_tick_05(max(0.05, float(exit_p) - _live_aggressive_buffer(float(exit_p))))
 
     try:
         if broker_code == "zerodha":
@@ -312,16 +319,23 @@ def _close_live_broker_position(conn, user_id: int, pos, exit_p: float, reason: 
         return ""
 
 
-def _mark_to_market_paper_positions(conn, user_id: int) -> None:
+def _mark_to_market_paper_positions(conn, user_id: int, *, only_mode: str | None = None) -> None:
     """
     Updates LTP of all OPEN positions (PAPER & LIVE) using zero-lag live WebSocket quotes
     or instant Black-Scholes from live spot + India VIX. Auto-triggers TARGET, SL,
     Renko Red Close, 15:10 Force Exit, or ₹2,600 Daily Loss Cap.
+    LIVE positions are always processed first.
     """
-    open_rows = conn.execute(
-        "SELECT * FROM positions WHERE user_id = ? AND status = 'OPEN'",
-        (user_id,),
-    ).fetchall()
+    if only_mode:
+        open_rows = conn.execute(
+            "SELECT * FROM positions WHERE user_id = ? AND status = 'OPEN' AND mode = ? ORDER BY id ASC",
+            (user_id, str(only_mode).upper()),
+        ).fetchall()
+    else:
+        open_rows = conn.execute(
+            "SELECT * FROM positions WHERE user_id = ? AND status = 'OPEN' ORDER BY CASE WHEN mode = 'LIVE' THEN 0 ELSE 1 END, id ASC",
+            (user_id,),
+        ).fetchall()
     if not open_rows:
         return
 
@@ -367,14 +381,26 @@ def _mark_to_market_paper_positions(conn, user_id: int) -> None:
         elif row["strategy_slug"] in market_data.RENKO_BUILTIN_SLUGS:
             try:
                 mtm_tf = str((strat_row["timeframe"] if strat_row and strat_row["timeframe"] else None) or ("15m" if row["strategy_slug"].endswith("_15m") else "5m"))
+                mtm_bar_mins = 15 if mtm_tf == "15m" else (60 if mtm_tf == "1h" else 5)
                 opt_ch = market_data.get_option_ohlc_candles(idx, int(row["strike"]), row["option_type"], interval=mtm_tf, range_str="1d")
-                if (not market_open) or (opt_ch.get("session_date") == today_str):
+                is_bs_while_live = bool(
+                    market_open
+                    and opt_ch.get("data_source") in ("angelone_spot_bs", "yahoo_bs")
+                    and getattr(live_feed.live_stream, "_ws_connected", False)
+                )
+                if (not opt_ch.get("broker_opt_unavailable")) and (not is_bs_while_live) and ((not market_open) or (opt_ch.get("session_date") == today_str)):
+                    now_ist_dt = db.now_ist()
+                    eval_candles = [
+                        c
+                        for c in (opt_ch.get("candles") or [])
+                        if (not market_open) or market_data._is_candle_closed(c, mtm_bar_mins, now_ist_dt)
+                    ]
                     if row["strategy_slug"] in market_data.RENKO_ATR_SLUGS:
                         ch_ind = opt_ch.get("indicators") or {}
                         brick_sz = float(ch_ind.get("renko_atr_brick_size") or ch_ind.get("atr14") or 10.0)
                     else:
                         brick_sz = 10.0
-                    bricks = market_data.compute_renko_bricks(opt_ch["candles"], brick_sz)
+                    bricks = market_data.compute_renko_bricks(eval_candles, brick_sz)
                     red_after_entry = [b for b in bricks if b["dir"] == -1 and b["hhmm"] > row["entry_time"]]
                     if red_after_entry:
                         hit_reason = "TARGET" if live_ltp > float(row["entry_price"]) else "SL"
@@ -559,7 +585,7 @@ def _place_order_core(conn, user_id: int, body: dict, *, enforce_market_hours: b
     if resolved_contract.get("symbol_token"):
         live_feed.live_stream.subscribe_option(resolved_contract["exchange"], resolved_contract["symbol_token"])
 
-    live_opt, _ = live_feed.live_stream.get_option_ltp(
+    live_opt, ltp_source = live_feed.live_stream.get_option_ltp(
         index_symbol,
         strike,
         option_type,
@@ -580,8 +606,14 @@ def _place_order_core(conn, user_id: int, body: dict, *, enforce_market_hours: b
     if exec_price <= 0:
         exec_price = live_opt
 
-    # Paper mode matches internally against live market price when aggressive limit crosses spread
-    fill_price = round(min(exec_price, live_opt) if (mode == "PAPER" and order_type == "LIMIT" and side == "BUY" and exec_price >= live_opt) else exec_price, 2)
+    # Marketable BUY LIMIT orders fill near current live_opt (exchange gives price improvement to ask);
+    # keep target/sl centered on live_opt rather than buffer ceiling, then reconcile exact broker averageprice.
+    fill_price = round(
+        min(exec_price, live_opt)
+        if (order_type == "LIMIT" and side == "BUY" and exec_price >= live_opt and live_opt > 0)
+        else exec_price,
+        2,
+    )
     target_pts = body.get("target_pts")
     sl_pts = body.get("sl_pts")
     is_renko_dynamic = strategy_slug in market_data.RENKO_BUILTIN_SLUGS or (
@@ -620,7 +652,7 @@ def _place_order_core(conn, user_id: int, body: dict, *, enforce_market_hours: b
 
         exchange = market_data.INDEX_CONFIG[index_symbol]["exchange"]
         tradingsymbol = str(body.get("broker_symbol") or resolved_contract["tradingsymbol"] or contract_symbol.replace(" ", ""))
-        if order_type == "LIMIT" and float(body.get("price") or 0.0) <= 0:
+        if order_type == "LIMIT" and float(body.get("price") or 0.0) <= 0 and ltp_source != "angelone_ws":
             try:
                 if broker_code == "zerodha":
                     q_res = brokers.ZerodhaKiteClient(b_row["api_key"], b_row["access_token"]).get_ltp([f"{exchange}:{tradingsymbol}"])
@@ -628,6 +660,7 @@ def _place_order_core(conn, user_id: int, body: dict, *, enforce_market_hours: b
                     if q_ltp > 0:
                         live_opt = q_ltp
                         exec_price = round(live_opt + (limit_buffer if side == "BUY" else -limit_buffer), 2)
+                        fill_price = round(min(exec_price, live_opt) if side == "BUY" else exec_price, 2)
                 elif broker_code == "dhan":
                     sec_id_q = str(body.get("security_id") or resolved_contract.get("symbol_token") or "")
                     if sec_id_q.isdigit():
@@ -637,6 +670,7 @@ def _place_order_core(conn, user_id: int, body: dict, *, enforce_market_hours: b
                         if q_ltp > 0:
                             live_opt = q_ltp
                             exec_price = round(live_opt + (limit_buffer if side == "BUY" else -limit_buffer), 2)
+                            fill_price = round(min(exec_price, live_opt) if side == "BUY" else exec_price, 2)
             except Exception:
                 pass
         if order_type in ("LIMIT", "SL"):
@@ -668,28 +702,29 @@ def _place_order_core(conn, user_id: int, body: dict, *, enforce_market_hours: b
                 res = client.place_order(exchange, tradingsymbol, symbol_token, side, qty, order_type, broker_order_price)
 
         broker_order_id = res["order_id"]
+        _LIVE_FAST_RECONCILE_UNTIL[user_id] = time.time() + 15.0
         conn.execute(
             """
             INSERT INTO orders (user_id, strategy_slug, broker_code, mode, contract_symbol, index_symbol, strike, option_type, side, order_type, qty, price, trigger_price, target_price, sl_price, status, broker_order_id, created_at)
             VALUES (?, ?, ?, 'LIVE', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'COMPLETE', ?, ?)
             """,
-            (user_id, strategy_slug, broker_code, contract_symbol, index_symbol, strike, option_type, side, order_type, qty, exec_price, trigger_price, target_price, sl_price, broker_order_id, ts_iso),
+            (user_id, strategy_slug, broker_code, contract_symbol, index_symbol, strike, option_type, side, order_type, qty, fill_price, trigger_price, target_price, sl_price, broker_order_id, ts_iso),
         )
         conn.execute(
             """
             INSERT INTO positions (user_id, strategy_slug, broker_code, mode, contract_symbol, index_symbol, strike, option_type, qty, entry_price, target_price, sl_price, ltp, entry_time, status, session_date, created_at)
             VALUES (?, ?, ?, 'LIVE', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'OPEN', ?, ?)
             """,
-            (user_id, strategy_slug, broker_code, contract_symbol, index_symbol, strike, option_type, qty, exec_price, target_price, sl_price, live_opt, time_hm, today_date, ts_iso),
+            (user_id, strategy_slug, broker_code, contract_symbol, index_symbol, strike, option_type, qty, fill_price, target_price, sl_price, live_opt, time_hm, today_date, ts_iso),
         )
         db.add_log(
             conn,
             user_id,
             "ORDER",
             strategy_slug,
-            f"[{broker_code.upper()}] {side} {qty} {contract_symbol} @ {exec_price:.2f} · {order_type} · #{broker_order_id}",
+            f"[{broker_code.upper()}] {side} {qty} {contract_symbol} @ {fill_price:.2f} · {order_type} (Limit {broker_order_price:.2f}) · #{broker_order_id}",
         )
-        return {"status": "COMPLETE", "broker_order_id": broker_order_id, "price": exec_price, "trigger_price": trigger_price, "qty": qty}
+        return {"status": "COMPLETE", "broker_order_id": broker_order_id, "price": fill_price, "limit_price": broker_order_price, "trigger_price": trigger_price, "qty": qty}
 
     # PAPER execution against live market price
     user_row = conn.execute("SELECT paper_capital FROM users WHERE id = ?", (user_id,)).fetchone()
@@ -1702,6 +1737,8 @@ class RequestHandler(BaseHTTPRequestHandler):
                     if code == "angelone":
                         market_data._AO_FAIL_COOLDOWN.clear()
                         market_data._CACHE.pop("ao:snapshot", None)
+                        market_data._LAST_GOOD_AO_CANDLES.clear()
+                        market_data._LAST_GOOD_OPT_SESSIONS.clear()
                     self._send_json(200, {"ok": True, "broker_code": code, **margins})
                 except Exception as exc:
                     ts = db.now_ist_iso()
@@ -2109,7 +2146,8 @@ class RequestHandler(BaseHTTPRequestHandler):
 def _reconcile_live_orders(conn, user_id: int) -> None:
     """
     Reconciles recent LIVE orders/positions against connected broker order book
-    so real average fill prices and rejections stay synchronized.
+    so real average fill prices and rejections stay synchronized, and auto-chases
+    any pending BUY LIMIT order that has not filled within ~1s.
     """
     b_rows = conn.execute(
         "SELECT * FROM broker_connections WHERE user_id = ? AND status = 'CONNECTED' AND access_token != ''",
@@ -2124,15 +2162,17 @@ def _reconcile_live_orders(conn, user_id: int) -> None:
     if not open_live:
         return
 
+    now_ts = time.time()
     for b_row in b_rows:
         code = b_row["broker_code"]
         try:
             if code == "zerodha":
-                orders = brokers.ZerodhaKiteClient(b_row["api_key"], b_row["access_token"]).get_orders()
+                client = brokers.ZerodhaKiteClient(b_row["api_key"], b_row["access_token"])
             elif code == "dhan":
-                orders = brokers.DhanHQClient(b_row["client_id"], b_row["access_token"]).get_orders()
+                client = brokers.DhanHQClient(b_row["client_id"], b_row["access_token"])
             else:
-                orders = brokers.AngelOneClient(b_row["api_key"], b_row["access_token"]).get_orders()
+                client = brokers.AngelOneClient(b_row["api_key"], b_row["access_token"])
+            orders = client.get_orders()
             order_by_id = {
                 str(o.get("orderid") or o.get("order_id") or o.get("orderId") or ""): o
                 for o in orders
@@ -2142,7 +2182,8 @@ def _reconcile_live_orders(conn, user_id: int) -> None:
                 (user_id, code),
             ).fetchall()
             for lo in local_orders:
-                bo = order_by_id.get(str(lo["broker_order_id"]))
+                oid = str(lo["broker_order_id"])
+                bo = order_by_id.get(oid)
                 if not bo:
                     continue
                 b_status = str(bo.get("status") or bo.get("orderStatus") or "").upper()
@@ -2187,7 +2228,45 @@ def _reconcile_live_orders(conn, user_id: int) -> None:
                             """,
                             (db.now_ist().strftime("%H:%M"), f"BROKER_{b_status}", user_id, lo["strategy_slug"], code, lo["contract_symbol"]),
                         )
-                    db.add_log(conn, user_id, "WARN", lo["strategy_slug"], f"[{code.upper()}] Order #{lo['broker_order_id']} {b_status}: {rej_text}")
+                    db.add_log(conn, user_id, "WARN", lo["strategy_slug"], f"[{code.upper()}] Order #{oid} {b_status}: {rej_text}")
+                elif (
+                    lo["side"] == "BUY"
+                    and lo["order_type"] == "LIMIT"
+                    and b_status in ("OPEN", "PENDING", "VALIDATION PENDING", "PUT ORDER REQ RECEIVED", "MODIFY VALIDATION PENDING")
+                    and (now_ts - _AUTO_CHASED_ORDERS.get(oid, 0.0)) >= 1.5
+                ):
+                    try:
+                        resolved_c = brokers.instrument_master.resolve_option_contract(lo["index_symbol"], int(lo["strike"]), lo["option_type"])
+                        cur_ltp, _ = live_feed.live_stream.get_option_ltp(
+                            lo["index_symbol"],
+                            float(lo["strike"]),
+                            lo["option_type"],
+                            symbol_token=resolved_c.get("symbol_token", ""),
+                            exchange=resolved_c.get("exchange", "NFO"),
+                        )
+                        if cur_ltp > 0:
+                            chase_px = _round_tick_05(cur_ltp + _live_aggressive_buffer(cur_ltp))
+                            qty_c = int(lo["qty"])
+                            if code == "zerodha":
+                                client.modify_order(oid, qty_c, "LIMIT", chase_px)
+                            elif code == "dhan":
+                                client.modify_order(oid, qty_c, "LIMIT", chase_px)
+                            else:
+                                exch_c = market_data.INDEX_CONFIG.get(str(lo["index_symbol"] or "NIFTY").upper(), market_data.INDEX_CONFIG["NIFTY"])["exchange"]
+                                tok_c = str(resolved_c.get("symbol_token") or "")
+                                if tok_c:
+                                    client.modify_order(oid, exch_c, resolved_c["tradingsymbol"], tok_c, qty_c, "LIMIT", chase_px)
+                            _AUTO_CHASED_ORDERS[oid] = now_ts
+                            _LIVE_FAST_RECONCILE_UNTIL[user_id] = now_ts + 12.0
+                            db.add_log(
+                                conn,
+                                user_id,
+                                "ORDER",
+                                lo["strategy_slug"],
+                                f"[{code.upper()}] Auto-chased pending BUY #{oid} -> Limit ₹{chase_px:.2f}",
+                            )
+                    except Exception:
+                        pass
         except Exception as exc:
             if _is_auth_error_msg(str(exc)):
                 if code == "angelone" and _refresh_angelone_session_if_possible(conn, user_id, b_row):
@@ -2200,6 +2279,34 @@ def _reconcile_live_orders(conn, user_id: int) -> None:
             continue
 
 
+def _hhmm_to_candle_bucket(hhmm_str: str, timeframe: str, session_date: str) -> int | None:
+    s = str(hhmm_str or "").strip()
+    if not s or ":" not in s:
+        return None
+    try:
+        dt = datetime.strptime(f"{session_date} {s[:5]}", "%Y-%m-%d %H:%M").replace(tzinfo=market_data.IST)
+        return market_data._intraday_bar_bucket(dt, timeframe)
+    except Exception:
+        return None
+
+
+def _in_same_candle_as_closed_trade(today_pos: list, timeframe: str, now_hm: str, today: str) -> bool:
+    if not today_pos:
+        return False
+    last_pos = today_pos[-1]
+    if str(last_pos["status"] or "").upper() != "CLOSED":
+        return False
+    exit_hm = str(last_pos["exit_time"] or "").strip()
+    if not exit_hm:
+        return False
+    cur_bucket = _hhmm_to_candle_bucket(now_hm, timeframe, today)
+    if cur_bucket is None:
+        return False
+    entry_bucket = _hhmm_to_candle_bucket(str(last_pos["entry_time"] or ""), timeframe, today)
+    exit_bucket = _hhmm_to_candle_bucket(exit_hm, timeframe, today)
+    return cur_bucket == entry_bucket or cur_bucket == exit_bucket
+
+
 def _run_auto_engine_cycle(conn, user_id: int, now_hm: str, today: str, market_open: bool) -> int:
     """
     Evaluates ALL active (PAPER/LIVE) strategies for a user with auto_engine_enabled=1.
@@ -2208,7 +2315,7 @@ def _run_auto_engine_cycle(conn, user_id: int, now_hm: str, today: str, market_o
     if not market_open:
         return 0
     strategies = conn.execute(
-        "SELECT * FROM strategies WHERE user_id = ? AND mode IN ('PAPER', 'LIVE') ORDER BY id ASC",
+        "SELECT * FROM strategies WHERE user_id = ? AND mode IN ('PAPER', 'LIVE') ORDER BY CASE WHEN mode = 'LIVE' THEN 0 ELSE 1 END, id ASC",
         (user_id,),
     ).fetchall()
     if not strategies:
@@ -2238,6 +2345,10 @@ def _run_auto_engine_cycle(conn, user_id: int, now_hm: str, today: str, market_o
         max_trades = min(2, max(1, int(st["max_trades_per_day"] or 2)))
         allowed_today, _ = market_data.can_open_strategy_trade_today([dict(p) for p in today_pos], max_trades)
         if not allowed_today:
+            continue
+
+        st_tf = st["timeframe"] or "5m"
+        if _in_same_candle_as_closed_trade(today_pos, st_tf, now_hm, today):
             continue
 
         daily_realized = sum(float(p["realized_pnl"]) for p in today_pos if p["status"] == "CLOSED")
@@ -2273,6 +2384,8 @@ def _run_auto_engine_cycle(conn, user_id: int, now_hm: str, today: str, market_o
             continue
 
         chosen = scan_res["chosen"]
+        is_live_mode = str(st["mode"]).upper() == "LIVE"
+        buf_pts = _live_aggressive_buffer(float(chosen["ltp"])) if is_live_mode else 0.50
         db.add_log(conn, user_id, "SIGNAL", slug, f"[AUTO-ENGINE] {chosen['contract_symbol']} · {chosen['reason']}")
         try:
             order_payload = {
@@ -2285,7 +2398,7 @@ def _run_auto_engine_cycle(conn, user_id: int, now_hm: str, today: str, market_o
                 "side": "BUY",
                 "order_type": "LIMIT",
                 "price": 0.0,
-                "limit_buffer": 0.50,
+                "limit_buffer": buf_pts,
                 "lots": st["lots"],
                 "target_pts": st_target_pts,
                 "sl_pts": st_sl_pts,
@@ -2364,6 +2477,28 @@ def _bootstrap_connected_streams_and_masters() -> None:
         _warm_option_subscriptions()
 
 
+def _prewarm_live_broker_sockets() -> None:
+    try:
+        conn = db.get_conn()
+        try:
+            rows = conn.execute(
+                "SELECT DISTINCT broker_code FROM broker_connections WHERE status = 'CONNECTED' AND access_token != ''"
+            ).fetchall()
+        finally:
+            conn.close()
+        host_map = {
+            "angelone": brokers.AngelOneClient.BASE,
+            "zerodha": brokers.ZerodhaKiteClient.BASE,
+            "dhan": brokers.DhanHQClient.BASE,
+        }
+        for r in rows:
+            base = host_map.get(str(r["broker_code"] or "").lower())
+            if base:
+                brokers.prewarm_host(base)
+    except Exception:
+        pass
+
+
 def _strategy_worker_loop() -> None:
     last_scan_ts = 0.0
     last_reconcile_ts = 0.0
@@ -2376,33 +2511,40 @@ def _strategy_worker_loop() -> None:
             now_hm = db.now_ist().strftime("%H:%M")
             today = db.now_ist().strftime("%Y-%m-%d")
             market_open, _ = market_data.is_indian_market_open()
-            scan_interval = 0.5 if market_open else 5.0
+            scan_interval = 0.25 if market_open else 5.0
             run_scan = (now_ts - last_scan_ts) >= scan_interval
-            run_reconcile = (now_ts - last_reconcile_ts) >= 20.0
             run_daily_broker = (now_ts - last_daily_broker_ts) >= 60.0
-            run_warm = market_open and (now_ts - last_warm_ts) >= 30.0
+            run_warm = market_open and (now_ts - last_warm_ts) >= 24.0
             if run_scan:
                 last_scan_ts = now_ts
-            if run_reconcile:
-                last_reconcile_ts = now_ts
             if run_daily_broker:
                 last_daily_broker_ts = now_ts
             if run_warm:
                 last_warm_ts = now_ts
                 _warm_option_subscriptions()
+                _prewarm_live_broker_sockets()
 
             conn = db.get_conn()
             try:
                 users = conn.execute("SELECT id, auto_engine_enabled FROM users").fetchall()
+                any_reconciled = False
                 for u in users:
                     uid = u["id"]
                     if run_daily_broker:
                         _ensure_daily_broker_sessions(conn, uid)
                     _mark_to_market_paper_positions(conn, uid)
-                    if run_reconcile:
+                    fast_until = _LIVE_FAST_RECONCILE_UNTIL.get(uid, 0.0)
+                    reconcile_gap = 1.2 if now_ts < fast_until else 20.0
+                    if (now_ts - last_reconcile_ts) >= reconcile_gap:
                         _reconcile_live_orders(conn, uid)
+                        any_reconciled = True
                     if run_scan and bool(u["auto_engine_enabled"]):
+                        t_scan_start = time.time()
                         _run_auto_engine_cycle(conn, uid, now_hm, today, market_open)
+                        if (time.time() - t_scan_start) > 0.35:
+                            _mark_to_market_paper_positions(conn, uid, only_mode="LIVE")
+                if any_reconciled:
+                    last_reconcile_ts = time.time()
                 conn.commit()
             finally:
                 conn.close()
@@ -2416,7 +2558,7 @@ def _strategy_worker_loop() -> None:
                 print(f"[GammaDeskWorker] Recovered SQLite database after error: {worker_exc}", flush=True)
             else:
                 print(f"[GammaDeskWorker] Loop error: {worker_exc}", flush=True)
-        time.sleep(0.25 if market_open else 1.5)
+        time.sleep(0.15 if market_open else 1.5)
 
 
 def _execute_strategy_scan(conn, user_id: int, slug: str, body: dict) -> tuple[int, dict]:
@@ -2469,6 +2611,13 @@ def _execute_strategy_scan(conn, user_id: int, slug: str, body: dict) -> tuple[i
     if not force_paper and daily_realized <= -abs(max_loss):
         msg = f"Max daily loss limit (₹{max_loss:,.0f}) reached ({daily_realized:,.2f})"
         db.add_log(conn, user_id, "WARN", slug, msg)
+        conn.commit()
+        return 200, {"triggered": False, "market_open": True, "message": msg}
+
+    now_hm_scan = db.now_ist().strftime("%H:%M")
+    if not force_paper and _in_same_candle_as_closed_trade(today_pos, st["timeframe"] or "5m", now_hm_scan, today):
+        msg = f"Waiting for next {st['timeframe'] or '5m'} candle after previous SL exit before evaluating 2nd setup"
+        db.add_log(conn, user_id, "INFO", slug, msg)
         conn.commit()
         return 200, {"triggered": False, "market_open": True, "message": msg}
 
@@ -2526,7 +2675,9 @@ def _execute_strategy_scan(conn, user_id: int, slug: str, body: dict) -> tuple[i
         (user_id,),
     ).fetchone()
     live_broker = primary_row["broker_code"] if primary_row else "angelone"
-    aggressive_limit_price = round(float(chosen["ltp"]) + 0.50, 2)
+    is_live_scan = str(st["mode"]).upper() == "LIVE"
+    scan_buf = _live_aggressive_buffer(float(chosen["ltp"])) if is_live_scan else 0.50
+    aggressive_limit_price = _round_tick_05(float(chosen["ltp"]) + scan_buf)
 
     db.add_log(
         conn,
@@ -2545,7 +2696,7 @@ def _execute_strategy_scan(conn, user_id: int, slug: str, body: dict) -> tuple[i
         "side": "BUY",
         "order_type": "LIMIT",
         "price": aggressive_limit_price,
-        "limit_buffer": 0.50,
+        "limit_buffer": scan_buf,
         "lots": st["lots"],
         "target_pts": st_target_pts,
         "sl_pts": st_sl_pts,

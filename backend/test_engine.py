@@ -858,7 +858,8 @@ def evaluate_signal(option_candles, indicators, params):
                 self.assertEqual(len(placed_calls), 1)
                 self.assertEqual(placed_calls[0][3], "SELL")
                 self.assertEqual(placed_calls[0][5], "LIMIT")
-                self.assertAlmostEqual(placed_calls[0][6], 139.50, places=2)
+                # 140.0 - _live_aggressive_buffer(140.0)=2.10 -> 137.90
+                self.assertAlmostEqual(placed_calls[0][6], 137.90, places=2)
 
                 # Mark the seeded LIVE position CLOSED (SL) so orb_breakout is eligible for a next trade, then verify _run_auto_engine_cycle places PAPER order
                 conn.execute("UPDATE positions SET status = 'CLOSED', exit_reason = 'SL', realized_pnl = -1300.0 WHERE id = ?", (live_pos["id"],))
@@ -2044,10 +2045,10 @@ def evaluate_signal(option_candles, indicators, params):
                 self.assertEqual(len(placed_orders), 1)
                 self.assertEqual(placed_orders[0]["side"], "BUY")
                 self.assertEqual(placed_orders[0]["symboltoken"], "51101")
-                # 226.13 + 0.50 = 226.63 -> rounded to 0.05 tick = 226.65
-                self.assertEqual(placed_orders[0]["price"], 226.65)
+                # 226.13 + _live_aggressive_buffer(226.13)=3.39 -> 229.52 -> rounded to 0.05 tick = 229.50
+                self.assertEqual(placed_orders[0]["price"], 229.50)
 
-                # 2. Verify MTM red-block exit triggers LIVE SELL with 0.05 tick rounding
+                # 2. Verify MTM red-block exit triggers LIVE SELL with aggressive marketable limit & 0.05 tick rounding
                 conn.execute("UPDATE positions SET entry_time = '09:40' WHERE user_id = ? AND mode = 'LIVE'", (uid,))
                 conn.commit()
                 red_bars = [
@@ -2068,8 +2069,8 @@ def evaluate_signal(option_candles, indicators, params):
                     engine._mark_to_market_paper_positions(conn, uid)
                 self.assertEqual(len(placed_orders), 2)
                 self.assertEqual(placed_orders[1]["side"], "SELL")
-                # 220.33 - 0.50 = 219.83 -> rounded to 0.05 tick = 219.85
-                self.assertEqual(placed_orders[1]["price"], 219.85)
+                # 220.33 - _live_aggressive_buffer(220.33)=3.30 -> 217.03 -> rounded to 0.05 tick = 217.05
+                self.assertEqual(placed_orders[1]["price"], 217.05)
                 pos_closed = conn.execute("SELECT status FROM positions WHERE user_id = ? AND mode = 'LIVE'", (uid,)).fetchone()
                 self.assertEqual(pos_closed["status"], "CLOSED")
 
@@ -2340,6 +2341,452 @@ def evaluate_signal(option_candles, indicators, params):
                 server.shutdown()
                 server.server_close()
                 db.DB_PATH = orig_db
+
+    def test_angelone_rate_limit_preserves_real_candles_and_blocks_bs_fallback(self) -> None:
+        from datetime import datetime
+        from unittest import mock
+
+        orig_db = db.DB_PATH
+        with tempfile.TemporaryDirectory() as tmp:
+            db.DB_PATH = os.path.join(tmp, "ao_rl.db")
+            db.init_db()
+            created = db.create_user("rl@gammadesk.in", "RL User", "Secret123!")
+            uid = created["user"]["id"]
+            today_str = db.now_ist().strftime("%Y-%m-%d")
+
+            tmp_master = brokers.InstrumentMasterCache(cache_path=os.path.join(tmp, "rl_master.json"))
+            tmp_master.load_from_rows(
+                [
+                    {
+                        "token": "61001",
+                        "symbol": "NIFTY08DEC2625800PE",
+                        "name": "NIFTY",
+                        "expiry": "08DEC2026",
+                        "strike": "2580000.000000",
+                        "lotsize": "65",
+                        "instrumenttype": "OPTIDX",
+                        "exch_seg": "NFO",
+                    }
+                ]
+            )
+            conn = db.get_conn()
+            try:
+                conn.execute(
+                    "UPDATE broker_connections SET status = 'CONNECTED', api_key = 'k1', client_id = 'C1', access_token = 'jwt1' WHERE user_id = ? AND broker_code = 'angelone'",
+                    (uid,),
+                )
+                conn.commit()
+                market_data._CACHE.clear()
+                market_data._CACHE_BUCKETS.clear()
+                market_data._LAST_GOOD_AO_CANDLES.clear()
+                market_data._LAST_GOOD_OPT_SESSIONS.clear()
+                market_data._AO_FAIL_COOLDOWN.clear()
+
+                calls = {"opt": 0}
+
+                def fake_candle_data(self_client, exchange, symboltoken, interval, fromdate, todate):
+                    if exchange == "NFO":
+                        calls["opt"] += 1
+                        if calls["opt"] >= 2:
+                            raise RuntimeError("Access denied because of exceeding access rate")
+                        return {
+                            "candles": [
+                                [f"{today_str}T09:15:00+05:30", 212.0, 212.75, 145.0, 161.0, 50000],
+                                [f"{today_str}T09:20:00+05:30", 161.0, 185.0, 160.0, 183.0, 42000],
+                                [f"{today_str}T09:25:00+05:30", 183.0, 184.0, 160.0, 162.0, 38000],
+                                [f"{today_str}T09:30:00+05:30", 162.0, 172.0, 161.0, 170.0, 30000],
+                                [f"{today_str}T09:35:00+05:30", 170.0, 193.0, 169.0, 191.6, 35000],
+                            ],
+                            "latency_ms": 15,
+                        }
+                    return {
+                        "candles": [
+                            [f"{today_str}T09:15:00+05:30", 25750.0, 25810.0, 25740.0, 25790.0, 1000],
+                            [f"{today_str}T09:35:00+05:30", 25790.0, 25795.0, 25760.0, 25765.0, 1200],
+                        ],
+                        "latency_ms": 12,
+                    }
+
+                fake_snap = {
+                    "market_open": True,
+                    "tickers": {
+                        "NIFTY": {"price": 25765.0, "prev_close": 25800.0, "change": -35.0, "change_pct": -0.1},
+                        "SENSEX": {"price": 84000.0, "prev_close": 84100.0, "change": -100.0, "change_pct": -0.1},
+                        "INDIAVIX": {"price": 14.0, "prev_close": 14.0, "change": 0.0, "change_pct": 0.0},
+                    },
+                }
+
+                with mock.patch.object(brokers, "instrument_master", tmp_master), mock.patch.object(
+                    brokers.AngelOneClient, "get_candle_data", fake_candle_data
+                ), mock.patch.object(
+                    market_data, "_fetch_angelone_market_snapshot", return_value=fake_snap
+                ), mock.patch.object(
+                    market_data, "fetch_yahoo_chart", side_effect=AssertionError("Yahoo fallback should not run")
+                ), mock.patch.object(
+                    market_data, "is_indian_market_open", return_value=(True, "Market open")
+                ):
+                    ch1 = market_data.get_option_ohlc_candles("NIFTY", 25800, "PE", interval="5m", range_str="1d")
+                    self.assertEqual(ch1["data_source"], "angelone_option_candles")
+                    self.assertFalse(ch1["broker_opt_unavailable"])
+
+                    # Force cache expiry -> 2nd Angel One call throws rate limit -> MUST keep last-good real option candles, NOT drop to BS!
+                    market_data._CACHE.clear()
+                    ch2 = market_data.get_option_ohlc_candles("NIFTY", 25800, "PE", interval="5m", range_str="1d")
+                    self.assertEqual(ch2["data_source"], "angelone_option_candles")
+                    self.assertTrue(ch2["stale_fallback"])
+                    self.assertEqual(ch2["candles"][-1]["close"], 191.6)
+
+                # When NO prior real option candles exist & broker option fetch fails, live scan MUST skip & Renko MTM MUST NOT exit on BS!
+                market_data._CACHE.clear()
+                market_data._LAST_GOOD_AO_CANDLES.clear()
+                market_data._LAST_GOOD_OPT_SESSIONS.clear()
+                bs_spot_only = {
+                    "market_open": True,
+                    "session_date": today_str,
+                    "data_source": "angelone_spot_bs",
+                    "broker_opt_unavailable": True,
+                    "stale_fallback": False,
+                    "spot": 25765.0,
+                    "spot_915_close": 25790.0,
+                    "spot_anchor_close": 25790.0,
+                    "itm1_ce": 25750,
+                    "itm1_pe": 25800,
+                    "vix": 14.0,
+                    "strike": 25800,
+                    "contract_symbol": "NIFTY 25800 PE",
+                    "indicators": {"pdh": 220.0, "pdl": 150.0, "orb_915_high": 175.0, "orb_930_high": None},
+                    "candles": [
+                        {"ts": 1, "time": "09:15", "hhmm": "09:15", "date": today_str, "open": 170.0, "high": 175.0, "low": 165.0, "close": 168.0, "volume": 100},
+                        {"ts": 2, "time": "09:20", "hhmm": "09:20", "date": today_str, "open": 168.0, "high": 182.0, "low": 167.0, "close": 180.0, "volume": 100},
+                        {"ts": 3, "time": "09:40", "hhmm": "09:40", "date": today_str, "open": 180.0, "high": 180.0, "low": 140.0, "close": 142.0, "volume": 100},
+                    ],
+                }
+                with mock.patch.object(market_data, "get_option_ohlc_candles", return_value=bs_spot_only), mock.patch.object(
+                    market_data, "is_indian_market_open", return_value=(True, "Market open")
+                ):
+                    scan_blocked = market_data.scan_live_option_signals(
+                        "orb_breakout",
+                        "NIFTY",
+                        apply_on="PE",
+                        timeframe="5m",
+                        now_dt=datetime.strptime(f"{today_str} 09:25:10", "%Y-%m-%d %H:%M:%S").replace(tzinfo=market_data.IST),
+                    )
+                    self.assertFalse(scan_blocked["triggered"])
+
+                # Seed open Renko position @ 212.0 while live LTP is 208.0 and verify BS fallback does NOT close it as SL
+                ts_now = db.now_ist_iso()
+                conn.execute(
+                    """
+                    INSERT INTO positions
+                    (user_id, strategy_slug, broker_code, mode, contract_symbol, index_symbol, strike, option_type, qty, entry_price, target_price, sl_price, ltp, entry_time, status, session_date, created_at)
+                    VALUES (?, 'renko_2_blocks', 'paper', 'PAPER', 'NIFTY 25800 PE', 'NIFTY', 25800, 'PE', 130, 212.0, 0.0, 0.0, 208.0, '09:35', 'OPEN', ?, ?)
+                    """,
+                    (uid, today_str, ts_now),
+                )
+                conn.commit()
+                with mock.patch.object(brokers, "instrument_master", tmp_master), mock.patch.object(
+                    live_feed.live_stream, "get_option_ltp", return_value=(208.0, "angelone_ws")
+                ), mock.patch.object(
+                    market_data, "is_indian_market_open", return_value=(True, "Market open")
+                ), mock.patch.object(
+                    market_data, "get_option_ohlc_candles", return_value=bs_spot_only
+                ), mock.patch.object(
+                    db, "now_ist", return_value=datetime.strptime(f"{today_str} 09:42:00", "%Y-%m-%d %H:%M:%S").replace(tzinfo=market_data.IST)
+                ):
+                    engine._mark_to_market_paper_positions(conn, uid)
+                pos_still_open = conn.execute("SELECT status, ltp FROM positions WHERE user_id = ? AND strategy_slug = 'renko_2_blocks'", (uid,)).fetchone()
+                self.assertEqual(pos_still_open["status"], "OPEN")
+                self.assertEqual(pos_still_open["ltp"], 208.0)
+            finally:
+                conn.close()
+                db.DB_PATH = orig_db
+                market_data._CACHE.clear()
+                market_data._LAST_GOOD_AO_CANDLES.clear()
+                market_data._LAST_GOOD_OPT_SESSIONS.clear()
+
+    def test_strict_orb_915_high_no_same_candle_reentry_and_closed_renko_mtm(self) -> None:
+        from datetime import datetime
+        from unittest import mock
+
+        # 1. Missing 09:15 bar in timestamped bars must yield orb_915_high=None (no fallback to 09:20)
+        bars_missing_915 = [
+            {"ts": 1, "time": "09:20", "hhmm": "09:20", "date": "2026-12-03", "open": 161.0, "high": 185.0, "low": 160.0, "close": 183.0, "volume": 1000},
+            {"ts": 2, "time": "09:25", "hhmm": "09:25", "date": "2026-12-03", "open": 183.0, "high": 195.0, "low": 180.0, "close": 190.0, "volume": 1000},
+            {"ts": 3, "time": "09:30", "hhmm": "09:30", "date": "2026-12-03", "open": 190.0, "high": 198.0, "low": 188.0, "close": 194.0, "volume": 1000},
+        ]
+        inds_missing = market_data.compute_option_indicators(bars_missing_915, None)
+        self.assertIsNone(inds_missing["orb_915_high"])
+        self.assertIsNone(market_data.evaluate_option_strategy("orb_breakout", bars_missing_915, 2, inds_missing))
+
+        # 2. Same-candle cooldown prevents instant re-entry at 09:26 (5m) and 09:46 (15m) after SL
+        orig_db = db.DB_PATH
+        with tempfile.TemporaryDirectory() as tmp:
+            db.DB_PATH = os.path.join(tmp, "cooldown.db")
+            db.init_db()
+            created = db.create_user("cd@gammadesk.in", "CD User", "Secret123!")
+            uid = created["user"]["id"]
+            today_str = db.now_ist().strftime("%Y-%m-%d")
+            conn = db.get_conn()
+            try:
+                ts_now = db.now_ist_iso()
+                conn.execute("UPDATE strategies SET mode = 'PAUSED' WHERE user_id = ?", (uid,))
+                conn.execute("UPDATE strategies SET mode = 'PAPER' WHERE user_id = ? AND slug IN ('orb_breakout', 'orm_breakout_15m')", (uid,))
+                conn.execute(
+                    """
+                    INSERT INTO positions
+                    (user_id, strategy_slug, broker_code, mode, contract_symbol, index_symbol, strike, option_type, qty, entry_price, target_price, sl_price, ltp, entry_time, exit_price, exit_time, exit_reason, realized_pnl, status, session_date, created_at)
+                    VALUES
+                    (?, 'orb_breakout', 'paper', 'PAPER', 'NIFTY 25800 PE', 'NIFTY', 25800, 'PE', 130, 183.15, 203.15, 173.15, 173.15, '09:25', 173.15, '09:26', 'SL', -1390.0, 'CLOSED', ?, ?),
+                    (?, 'orm_breakout_15m', 'paper', 'PAPER', 'NIFTY 25800 PE', 'NIFTY', 25800, 'PE', 130, 213.55, 233.55, 203.55, 203.55, '09:45', 203.55, '09:46', 'SL', -1397.0, 'CLOSED', ?, ?)
+                    """,
+                    (uid, today_str, ts_now, uid, today_str, ts_now),
+                )
+                conn.commit()
+
+                fake_scan = {
+                    "triggered": True,
+                    "chosen": {"strike": 25800, "option_type": "PE", "contract_symbol": "NIFTY 25800 PE", "ltp": 205.0, "reason": "Breakout"},
+                }
+                fake_snap = {"tickers": {"NIFTY": {"price": 25760.0}, "SENSEX": {"price": 84000.0}, "INDIAVIX": {"price": 14.0}}}
+                with mock.patch.object(market_data, "scan_live_option_signals", return_value=fake_scan), mock.patch.object(
+                    live_feed.live_stream, "get_snapshot", return_value=fake_snap
+                ), mock.patch.object(
+                    live_feed.live_stream, "get_option_ltp", return_value=(205.0, "live_bs_tick")
+                ):
+                    conn.execute("UPDATE strategies SET mode = 'PAUSED' WHERE user_id = ? AND slug = 'orm_breakout_15m'", (uid,))
+                    self.assertEqual(engine._run_auto_engine_cycle(conn, uid, "09:26", today_str, True), 0)
+                    self.assertEqual(engine._run_auto_engine_cycle(conn, uid, "09:29", today_str, True), 0)
+                    self.assertEqual(engine._run_auto_engine_cycle(conn, uid, "09:30", today_str, True), 1)
+
+                    conn.execute("UPDATE strategies SET mode = 'PAUSED' WHERE user_id = ? AND slug = 'orb_breakout'", (uid,))
+                    conn.execute("UPDATE strategies SET mode = 'PAPER' WHERE user_id = ? AND slug = 'orm_breakout_15m'", (uid,))
+                    self.assertEqual(engine._run_auto_engine_cycle(conn, uid, "09:46", today_str, True), 0)
+                    self.assertEqual(engine._run_auto_engine_cycle(conn, uid, "09:59", today_str, True), 0)
+                    self.assertEqual(engine._run_auto_engine_cycle(conn, uid, "10:00", today_str, True), 1)
+
+                # 3. Forming unclosed candle dip must NOT trigger Renko exit during market hours until candle closes
+                conn.execute(
+                    """
+                    INSERT INTO positions
+                    (user_id, strategy_slug, broker_code, mode, contract_symbol, index_symbol, strike, option_type, qty, entry_price, target_price, sl_price, ltp, entry_time, status, session_date, created_at)
+                    VALUES (?, 'renko_2_blocks', 'paper', 'PAPER', 'NIFTY 25800 PE', 'NIFTY', 25800, 'PE', 130, 212.0, 0.0, 0.0, 208.0, '09:43', 'OPEN', ?, ?)
+                    """,
+                    (uid, today_str, ts_now),
+                )
+                conn.commit()
+                bars_forming = [
+                    {"ts": int(datetime.strptime(f"{today_str} 09:15", "%Y-%m-%d %H:%M").replace(tzinfo=market_data.IST).timestamp()), "time": "09:15", "hhmm": "09:15", "date": today_str, "open": 190.0, "high": 205.0, "low": 188.0, "close": 201.0, "volume": 100},
+                    {"ts": int(datetime.strptime(f"{today_str} 09:35", "%Y-%m-%d %H:%M").replace(tzinfo=market_data.IST).timestamp()), "time": "09:35", "hhmm": "09:35", "date": today_str, "open": 201.0, "high": 212.0, "low": 200.0, "close": 211.0, "volume": 100},
+                    {"ts": int(datetime.strptime(f"{today_str} 09:40", "%Y-%m-%d %H:%M").replace(tzinfo=market_data.IST).timestamp()), "time": "09:40", "hhmm": "09:40", "date": today_str, "open": 211.0, "high": 225.0, "low": 210.0, "close": 222.0, "volume": 100},
+                    # Unclosed 09:45 forming bar dipping to 199 (brick reversal <=200, unrealized -₹1,690 inside -₹2,600 cap) -> MUST wait until 09:50 close!
+                    {"ts": int(datetime.strptime(f"{today_str} 09:45", "%Y-%m-%d %H:%M").replace(tzinfo=market_data.IST).timestamp()), "time": "09:45", "hhmm": "09:45", "date": today_str, "open": 222.0, "high": 222.0, "low": 198.0, "close": 199.0, "volume": 100},
+                ]
+                with mock.patch.object(
+                    live_feed.live_stream, "get_option_ltp", return_value=(199.0, "angelone_ws")
+                ), mock.patch.object(
+                    market_data, "is_indian_market_open", return_value=(True, "Market open")
+                ), mock.patch.object(
+                    market_data, "get_option_ohlc_candles", return_value={"session_date": today_str, "data_source": "angelone_option_candles", "candles": bars_forming}
+                ), mock.patch.object(
+                    db, "now_ist", return_value=datetime.strptime(f"{today_str} 09:46:30", "%Y-%m-%d %H:%M:%S").replace(tzinfo=market_data.IST)
+                ):
+                    engine._mark_to_market_paper_positions(conn, uid)
+                r_open = conn.execute("SELECT status FROM positions WHERE user_id = ? AND strategy_slug = 'renko_2_blocks' ORDER BY id DESC LIMIT 1", (uid,)).fetchone()
+                self.assertEqual(r_open["status"], "OPEN")
+
+                # Once 09:45 bar closes (09:50:05 IST) with red brick -> exits cleanly as SL
+                with mock.patch.object(
+                    live_feed.live_stream, "get_option_ltp", return_value=(199.0, "angelone_ws")
+                ), mock.patch.object(
+                    market_data, "is_indian_market_open", return_value=(True, "Market open")
+                ), mock.patch.object(
+                    market_data, "get_option_ohlc_candles", return_value={"session_date": today_str, "data_source": "angelone_option_candles", "candles": bars_forming}
+                ), mock.patch.object(
+                    db, "now_ist", return_value=datetime.strptime(f"{today_str} 09:50:05", "%Y-%m-%d %H:%M:%S").replace(tzinfo=market_data.IST)
+                ):
+                    engine._mark_to_market_paper_positions(conn, uid)
+                r_closed = conn.execute("SELECT status, exit_reason FROM positions WHERE user_id = ? AND strategy_slug = 'renko_2_blocks' ORDER BY id DESC LIMIT 1", (uid,)).fetchone()
+                self.assertEqual(r_closed["status"], "CLOSED")
+                self.assertEqual(r_closed["exit_reason"], "SL")
+            finally:
+                conn.close()
+                db.DB_PATH = orig_db
+
+    def test_live_priority_ahead_of_paper_and_auto_chase_pending_buy(self) -> None:
+        from unittest import mock
+
+        orig_db = db.DB_PATH
+        with tempfile.TemporaryDirectory() as tmp:
+            db.DB_PATH = os.path.join(tmp, "live_prio.db")
+            db.init_db()
+            created = db.create_user("prio@gammadesk.in", "Fast Live User", "Secret123!")
+            uid = created["user"]["id"]
+            today_str = db.now_ist().strftime("%Y-%m-%d")
+
+            tmp_master = brokers.InstrumentMasterCache(cache_path=os.path.join(tmp, "prio_master.json"))
+            tmp_master.load_from_rows(
+                [
+                    {
+                        "token": "52201",
+                        "symbol": "NIFTY08DEC2625700CE",
+                        "name": "NIFTY",
+                        "expiry": "08DEC2026",
+                        "strike": "2570000.000000",
+                        "lotsize": "65",
+                        "instrumenttype": "OPTIDX",
+                        "exch_seg": "NFO",
+                    }
+                ]
+            )
+
+            conn = db.get_conn()
+            try:
+                ts_now = db.now_ist_iso()
+                conn.execute(
+                    """
+                    UPDATE broker_connections
+                    SET status = 'CONNECTED', api_key = 'k1', client_id = 'C1', access_token = 'jwt1', last_verified_at = ?
+                    WHERE user_id = ? AND broker_code = 'angelone'
+                    """,
+                    (ts_now, uid),
+                )
+                # Put ALL low-id strategies in PAPER and only a higher-id strategy (orb_30m) in LIVE
+                conn.execute("UPDATE strategies SET mode = 'PAUSED' WHERE user_id = ?", (uid,))
+                conn.execute(
+                    "UPDATE strategies SET mode = 'PAPER' WHERE user_id = ? AND slug IN ('orb_breakout', 'orm_breakout_15m', 'renko_2_blocks')",
+                    (uid,),
+                )
+                conn.execute(
+                    "UPDATE strategies SET mode = 'LIVE' WHERE user_id = ? AND slug = 'orb_30m'",
+                    (uid,),
+                )
+                conn.commit()
+
+                eval_order: list[str] = []
+                placed_orders: list[dict] = []
+                modified_orders: list[dict] = []
+
+                def fake_scan(slug, **kwargs):
+                    eval_order.append(slug)
+                    return {
+                        "triggered": True,
+                        "chosen": {
+                            "option_type": "CE",
+                            "strike": 25700,
+                            "contract_symbol": "NIFTY 25700 CE",
+                            "reason": f"{slug} breakout",
+                            "strength": 10.0,
+                            "ltp": 200.0,
+                            "sl_price": 185.0,
+                        },
+                    }
+
+                def fake_place(self_c, exchange, tradingsymbol, symboltoken, side, qty, order_type, price=0.0, product_type="INTRADAY"):
+                    placed_orders.append({"price": price, "order_type": order_type, "qty": qty})
+                    return {"order_id": "AOLIVE1", "latency_ms": 9}
+
+                def fake_modify(self_c, order_id, exchange, tradingsymbol, symboltoken, qty, order_type, price=0.0, product_type="INTRADAY", variety="NORMAL"):
+                    modified_orders.append({"order_id": order_id, "price": price, "order_type": order_type})
+                    return {"order_id": order_id, "latency_ms": 8}
+
+                with mock.patch.object(brokers, "instrument_master", tmp_master), mock.patch.object(
+                    live_feed.live_stream, "get_snapshot", return_value={"tickers": {"NIFTY": {"price": 25750.0}, "INDIAVIX": {"price": 14.0}}}
+                ), mock.patch.object(
+                    live_feed.live_stream, "get_option_ltp", return_value=(200.0, "angelone_ws")
+                ), mock.patch.object(
+                    market_data, "scan_live_option_signals", side_effect=fake_scan
+                ), mock.patch.object(
+                    brokers.AngelOneClient, "place_order", fake_place
+                ):
+                    placed = engine._run_auto_engine_cycle(conn, uid, "09:50", today_str, True)
+
+                self.assertEqual(placed, 4)
+                # LIVE strategy MUST be evaluated FIRST ahead of all PAPER strategies regardless of DB id order
+                self.assertEqual(eval_order[0], "orb_30m")
+                # LIVE buffer for 200.0 is max(2.0, 200*0.015)=3.0 -> 203.00 broker limit
+                self.assertEqual(placed_orders[0]["price"], 203.00)
+                # Marketable fill_price starts centered at live_opt (200.0) so TGT=230.0 (not 233.0)
+                live_pos = conn.execute(
+                    "SELECT entry_price, target_price, sl_price FROM positions WHERE user_id = ? AND strategy_slug = 'orb_30m' AND mode = 'LIVE'",
+                    (uid,),
+                ).fetchone()
+                self.assertEqual(live_pos["entry_price"], 200.0)
+                self.assertEqual(live_pos["target_price"], 230.0)
+                self.assertEqual(live_pos["sl_price"], 185.0)
+                self.assertGreater(engine._LIVE_FAST_RECONCILE_UNTIL.get(uid, 0.0), 0.0)
+
+                # Simulate broker returning OPEN/pending for AOLIVE1 -> _reconcile_live_orders auto-chases via modify_order
+                engine._AUTO_CHASED_ORDERS.pop("AOLIVE1", None)
+                with mock.patch.object(brokers, "instrument_master", tmp_master), mock.patch.object(
+                    live_feed.live_stream, "get_option_ltp", return_value=(204.20, "angelone_ws")
+                ), mock.patch.object(
+                    brokers.AngelOneClient, "get_orders", return_value=[{"orderid": "AOLIVE1", "status": "open", "averageprice": "0"}]
+                ), mock.patch.object(
+                    brokers.AngelOneClient, "modify_order", fake_modify
+                ):
+                    engine._reconcile_live_orders(conn, uid)
+
+                self.assertEqual(len(modified_orders), 1)
+                self.assertEqual(modified_orders[0]["order_id"], "AOLIVE1")
+                # 204.20 + _live_aggressive_buffer(204.20)=3.06 -> 207.26 -> 207.25
+                self.assertEqual(modified_orders[0]["price"], 207.25)
+            finally:
+                conn.close()
+                db.DB_PATH = orig_db
+
+    def test_broker_keepalive_pool_reuses_socket(self) -> None:
+        import http.client
+        from unittest import mock
+
+        brokers._TLS_POOL.conns = {}
+        created_conns = []
+
+        class FakeSock:
+            def setsockopt(self, *args):
+                pass
+
+        class FakeResp:
+            status = 200
+
+            def read(self):
+                return b'{"status": true, "ok": 1}'
+
+            def getheader(self, name, default=None):
+                return "keep-alive" if name.lower() == "connection" else default
+
+        class FakeHTTPSConn:
+            def __init__(self, host, port, timeout=10, context=None):
+                self.host = host
+                self.port = port
+                self.sock = FakeSock()
+                self.requests = 0
+                created_conns.append(self)
+
+            def connect(self):
+                pass
+
+            def request(self, method, path_q, body=None, headers=None):
+                self.requests += 1
+
+            def getresponse(self):
+                return FakeResp()
+
+            def close(self):
+                self.sock = None
+
+        with mock.patch.object(http.client, "HTTPSConnection", FakeHTTPSConn), mock.patch.object(
+            brokers.select, "select", return_value=([], [], [])
+        ):
+            st1, d1, _ = brokers._http_json("https://apiconnect.angelone.in/rest/one", method="POST", body={"a": 1})
+            st2, d2, _ = brokers._http_json("https://apiconnect.angelone.in/rest/two", method="POST", body={"b": 2})
+
+        self.assertEqual(st1, 200)
+        self.assertEqual(st2, 200)
+        self.assertEqual(d1["ok"], 1)
+        self.assertEqual(d2["ok"], 1)
+        # Reused the exact same HTTPSConnection without a 2nd TLS handshake!
+        self.assertEqual(len(created_conns), 1)
+        self.assertEqual(created_conns[0].requests, 2)
 
 
 if __name__ == "__main__":

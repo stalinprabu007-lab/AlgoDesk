@@ -1,5 +1,6 @@
 import json
 import math
+import threading
 import time
 import urllib.parse
 import urllib.request
@@ -29,6 +30,23 @@ ANGELONE_INDEX_TOKENS = {
 _CACHE: dict[str, tuple[float, object]] = {}
 _CACHE_BUCKETS: dict[str, tuple[str, int]] = {}
 _AO_FAIL_COOLDOWN: dict[str, float] = {}
+_LAST_GOOD_AO_CANDLES: dict[str, dict] = {}
+_LAST_GOOD_YAHOO: dict[str, dict] = {}
+_LAST_GOOD_OPT_SESSIONS: dict[tuple[str, int, str, str, str], tuple[dict[str, list[dict]], list[str]]] = {}
+_FETCH_LOCKS_GUARD = threading.Lock()
+_FETCH_LOCKS: dict[str, threading.Lock] = {}
+_AO_HIST_LOCK = threading.Lock()
+_AO_LAST_HIST_CALL_TS: float = 0.0
+_AO_HIST_MIN_GAP_SEC: float = 0.36
+
+
+def _get_fetch_lock(cache_key: str) -> threading.Lock:
+    with _FETCH_LOCKS_GUARD:
+        lock = _FETCH_LOCKS.get(cache_key)
+        if lock is None:
+            lock = threading.Lock()
+            _FETCH_LOCKS[cache_key] = lock
+        return lock
 
 
 def _intraday_bar_bucket(dt_ist: datetime, interval: str) -> int:
@@ -78,6 +96,23 @@ def _get_live_ws_option_ltp(index_symbol: str, strike: int, option_type: str, ex
     except Exception:
         return None
     return None
+
+
+def _subscribe_live_ws_option(exchange: str, symbol_token: str) -> None:
+    import sys
+
+    if not symbol_token:
+        return
+    lf = sys.modules.get("live_feed") or sys.modules.get("backend.live_feed")
+    if lf is None:
+        return
+    stream = getattr(lf, "live_stream", None)
+    if stream is None or not getattr(stream, "_ws_connected", False):
+        return
+    try:
+        stream.subscribe_option(exchange, symbol_token)
+    except Exception:
+        pass
 
 
 def _get_connected_angelone_client() -> _brokers.AngelOneClient | None:
@@ -172,64 +207,110 @@ def fetch_angelone_candles(
     ttl_seconds: int = 12,
     now_dt: datetime | None = None,
 ) -> dict:
+    global _AO_LAST_HIST_CALL_TS
     cache_key = f"ao:{exchange}:{symbol_token}:{interval}:{range_str}"
-    now_ts = time.time()
     cur_now = now_dt or datetime.now(IST)
+    now_ts = time.time()
     cached = _CACHE.get(cache_key)
     if cached and _is_intraday_cache_valid(cache_key, cached[0], now_ts, ttl_seconds, interval, range_str, cur_now):
         return cached[1]  # type: ignore
 
-    is_hist = range_str in ("1mo", "60d", "6mo", "1y")
-    if is_hist:
-        disk_ttl = 21600 if range_str in ("6mo", "1y") else 900
-        disk_cached = _db.get_cached_candles(cache_key, disk_ttl)
-        if disk_cached:
-            _CACHE[cache_key] = (now_ts, disk_cached)
-            return disk_cached
-    lookback_days = {
-        "1d": 1,
-        "5d": 5,
-        "1mo": 30,
-        "60d": 60,
-        "6mo": 180,
-        "1y": 365,
-    }.get(range_str, 5)
-    from_dt = (cur_now - timedelta(days=lookback_days)).replace(hour=9, minute=15, second=0, microsecond=0)
-    res = client.get_candle_data(
-        exchange,
-        symbol_token,
-        interval,
-        from_dt.strftime("%Y-%m-%d %H:%M"),
-        cur_now.strftime("%Y-%m-%d %H:%M"),
-    )
-    candles = parse_angelone_candles(res.get("candles") or [], interval=interval, range_str=range_str)
-    price = round(float(candles[-1]["close"]), 2) if candles else 0.0
-    prev_close = price
-    if candles:
-        dates = sorted({c["date"] for c in candles})
-        if len(dates) >= 2:
-            prev_bars = [c for c in candles if c["date"] == dates[-2]]
-            if prev_bars:
-                prev_close = float(prev_bars[-1]["close"])
-        else:
-            prev_close = float(candles[0]["open"])
-    change_abs = round(price - prev_close, 2)
-    change_pct = round(((price - prev_close) / prev_close) * 100.0, 2) if prev_close else 0.0
-    payload = {
-        "symbol": f"{exchange}:{symbol_token}",
-        "price": price,
-        "prev_close": round(prev_close, 2),
-        "change": change_abs,
-        "change_pct": change_pct,
-        "candles": candles,
-        "latency_ms": int(res.get("latency_ms", 0)),
-        "fetched_at": cur_now.isoformat(),
-    }
-    _CACHE[cache_key] = (now_ts, payload)
-    _CACHE_BUCKETS[cache_key] = (cur_now.strftime("%Y-%m-%d"), _intraday_bar_bucket(cur_now, interval))
-    if is_hist and candles:
-        _db.set_cached_candles(cache_key, payload)
-    return payload
+    fetch_lock = _get_fetch_lock(cache_key)
+    with fetch_lock:
+        now_ts = time.time()
+        cached = _CACHE.get(cache_key)
+        if cached and _is_intraday_cache_valid(cache_key, cached[0], now_ts, ttl_seconds, interval, range_str, cur_now):
+            return cached[1]  # type: ignore
+
+        is_hist = range_str in ("1mo", "60d", "6mo", "1y")
+        if is_hist:
+            disk_ttl = 21600 if range_str in ("6mo", "1y") else 900
+            disk_cached = _db.get_cached_candles(cache_key, disk_ttl)
+            if disk_cached:
+                _CACHE[cache_key] = (now_ts, disk_cached)
+                return disk_cached
+
+        lookback_days = {
+            "1d": 1,
+            "5d": 5,
+            "1mo": 30,
+            "60d": 60,
+            "6mo": 180,
+            "1y": 365,
+        }.get(range_str, 5)
+        from_dt = (cur_now - timedelta(days=lookback_days)).replace(hour=9, minute=15, second=0, microsecond=0)
+        try:
+            with _AO_HIST_LOCK:
+                elapsed = time.time() - _AO_LAST_HIST_CALL_TS
+                if elapsed < _AO_HIST_MIN_GAP_SEC:
+                    time.sleep(_AO_HIST_MIN_GAP_SEC - elapsed)
+                res = client.get_candle_data(
+                    exchange,
+                    symbol_token,
+                    interval,
+                    from_dt.strftime("%Y-%m-%d %H:%M"),
+                    cur_now.strftime("%Y-%m-%d %H:%M"),
+                )
+                _AO_LAST_HIST_CALL_TS = time.time()
+        except Exception:
+            _AO_LAST_HIST_CALL_TS = time.time()
+            stale = _LAST_GOOD_AO_CANDLES.get(cache_key)
+            today_str = cur_now.strftime("%Y-%m-%d")
+            if stale and stale.get("candles") and (is_hist or stale["candles"][-1].get("date") == today_str):
+                stale_copy = dict(stale)
+                stale_copy["candles"] = [dict(c) for c in stale["candles"]]
+                stale_copy["stale_fallback"] = True
+                backoff_ts = now_ts - max(0, ttl_seconds - 3)
+                _CACHE[cache_key] = (backoff_ts, stale_copy)
+                _CACHE_BUCKETS[cache_key] = (today_str, _intraday_bar_bucket(cur_now, interval))
+                return stale_copy
+            raise
+
+        candles = parse_angelone_candles(res.get("candles") or [], interval=interval, range_str=range_str)
+        if not candles:
+            stale = _LAST_GOOD_AO_CANDLES.get(cache_key)
+            today_str = cur_now.strftime("%Y-%m-%d")
+            if stale and stale.get("candles") and (is_hist or stale["candles"][-1].get("date") == today_str):
+                stale_copy = dict(stale)
+                stale_copy["candles"] = [dict(c) for c in stale["candles"]]
+                stale_copy["stale_fallback"] = True
+                backoff_ts = now_ts - max(0, ttl_seconds - 3)
+                _CACHE[cache_key] = (backoff_ts, stale_copy)
+                _CACHE_BUCKETS[cache_key] = (today_str, _intraday_bar_bucket(cur_now, interval))
+                return stale_copy
+
+        price = round(float(candles[-1]["close"]), 2) if candles else 0.0
+        prev_close = price
+        if candles:
+            dates = sorted({c["date"] for c in candles})
+            if len(dates) >= 2:
+                prev_bars = [c for c in candles if c["date"] == dates[-2]]
+                if prev_bars:
+                    prev_close = float(prev_bars[-1]["close"])
+            else:
+                prev_close = float(candles[0]["open"])
+        change_abs = round(price - prev_close, 2)
+        change_pct = round(((price - prev_close) / prev_close) * 100.0, 2) if prev_close else 0.0
+        payload = {
+            "symbol": f"{exchange}:{symbol_token}",
+            "price": price,
+            "prev_close": round(prev_close, 2),
+            "change": change_abs,
+            "change_pct": change_pct,
+            "candles": candles,
+            "latency_ms": int(res.get("latency_ms", 0)),
+            "fetched_at": cur_now.isoformat(),
+            "stale_fallback": False,
+        }
+        _CACHE[cache_key] = (now_ts, payload)
+        _CACHE_BUCKETS[cache_key] = (cur_now.strftime("%Y-%m-%d"), _intraday_bar_bucket(cur_now, interval))
+        if candles:
+            saved_copy = dict(payload)
+            saved_copy["candles"] = [dict(c) for c in candles]
+            _LAST_GOOD_AO_CANDLES[cache_key] = saved_copy
+        if is_hist and candles:
+            _db.set_cached_candles(cache_key, payload)
+        return payload
 
 
 def _norm_cdf(x: float) -> float:
@@ -309,106 +390,121 @@ def fetch_yahoo_chart(
     now_dt: datetime | None = None,
 ) -> dict:
     cache_key = f"{symbol}:{interval}:{range_str}"
-    now_ts = time.time()
     cur_now = now_dt or datetime.now(IST)
+    now_ts = time.time()
     cached = _CACHE.get(cache_key)
     if cached and _is_intraday_cache_valid(cache_key, cached[0], now_ts, ttl_seconds, interval, range_str, cur_now):
         return cached[1]  # type: ignore
 
-    is_hist = range_str in ("1mo", "60d", "6mo", "1y")
-    if is_hist:
-        disk_ttl = 21600 if range_str in ("6mo", "1y") else 900
-        disk_cached = _db.get_cached_candles(cache_key, disk_ttl)
-        if disk_cached:
-            _CACHE[cache_key] = (now_ts, disk_cached)
-            return disk_cached
+    fetch_lock = _get_fetch_lock(cache_key)
+    with fetch_lock:
+        now_ts = time.time()
+        cached = _CACHE.get(cache_key)
+        if cached and _is_intraday_cache_valid(cache_key, cached[0], now_ts, ttl_seconds, interval, range_str, cur_now):
+            return cached[1]  # type: ignore
 
-    url = f"https://query1.finance.yahoo.com/v8/finance/chart/{urllib.parse.quote(symbol)}?interval={interval}&range={range_str}"
-    req = urllib.request.Request(
-        url,
-        headers={
-            "User-Agent": "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36",
-            "Accept": "application/json",
-        },
-    )
-    t0 = time.perf_counter()
-    with urllib.request.urlopen(req, timeout=8) as resp:
-        raw = json.loads(resp.read().decode("utf-8"))
-    latency_ms = int((time.perf_counter() - t0) * 1000)
+        is_hist = range_str in ("1mo", "60d", "6mo", "1y")
+        if is_hist:
+            disk_ttl = 21600 if range_str in ("6mo", "1y") else 900
+            disk_cached = _db.get_cached_candles(cache_key, disk_ttl)
+            if disk_cached:
+                _CACHE[cache_key] = (now_ts, disk_cached)
+                return disk_cached
 
-    result = raw["chart"]["result"][0]
-    meta = result["meta"]
-    timestamps = result.get("timestamp") or []
-    quote = result["indicators"]["quote"][0]
-    opens = quote.get("open") or []
-    highs = quote.get("high") or []
-    lows = quote.get("low") or []
-    closes = quote.get("close") or []
-    volumes = quote.get("volume") or []
+        url = f"https://query1.finance.yahoo.com/v8/finance/chart/{urllib.parse.quote(symbol)}?interval={interval}&range={range_str}"
+        req = urllib.request.Request(
+            url,
+            headers={
+                "User-Agent": "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36",
+                "Accept": "application/json",
+            },
+        )
+        t0 = time.perf_counter()
+        try:
+            with urllib.request.urlopen(req, timeout=8) as resp:
+                raw = json.loads(resp.read().decode("utf-8"))
+        except Exception:
+            stale = _LAST_GOOD_YAHOO.get(cache_key)
+            if stale and stale.get("candles"):
+                return stale
+            raise
+        latency_ms = int((time.perf_counter() - t0) * 1000)
 
-    is_intraday_bar = interval in ("5m", "15m", "1h") and range_str in ("1d", "5d")
-    bar_mins = 15 if interval == "15m" else (60 if interval == "1h" else 5)
-    candles = []
-    for i, ts in enumerate(timestamps):
-        o, h, l, c = opens[i], highs[i], lows[i], closes[i]
-        if o is None or h is None or l is None or c is None:
-            continue
-        dt_ist = datetime.fromtimestamp(ts, tz=IST)
-        if is_intraday_bar:
-            session_start = dt_ist.replace(hour=9, minute=15, second=0, microsecond=0)
-            offset_sec = (dt_ist - session_start).total_seconds()
-            if 0 <= offset_sec <= 375 * 60:
-                bucket = int(offset_sec // (bar_mins * 60))
-                dt_bar = session_start + timedelta(minutes=bucket * bar_mins)
+        result = raw["chart"]["result"][0]
+        meta = result["meta"]
+        timestamps = result.get("timestamp") or []
+        quote = result["indicators"]["quote"][0]
+        opens = quote.get("open") or []
+        highs = quote.get("high") or []
+        lows = quote.get("low") or []
+        closes = quote.get("close") or []
+        volumes = quote.get("volume") or []
+
+        is_intraday_bar = interval in ("5m", "15m", "1h") and range_str in ("1d", "5d")
+        bar_mins = 15 if interval == "15m" else (60 if interval == "1h" else 5)
+        candles = []
+        for i, ts in enumerate(timestamps):
+            o, h, l, c = opens[i], highs[i], lows[i], closes[i]
+            if o is None or h is None or l is None or c is None:
+                continue
+            dt_ist = datetime.fromtimestamp(ts, tz=IST)
+            if is_intraday_bar:
+                session_start = dt_ist.replace(hour=9, minute=15, second=0, microsecond=0)
+                offset_sec = (dt_ist - session_start).total_seconds()
+                if 0 <= offset_sec <= 375 * 60:
+                    bucket = int(offset_sec // (bar_mins * 60))
+                    dt_bar = session_start + timedelta(minutes=bucket * bar_mins)
+                else:
+                    dt_bar = dt_ist.replace(second=0, microsecond=0)
             else:
                 dt_bar = dt_ist.replace(second=0, microsecond=0)
-        else:
-            dt_bar = dt_ist.replace(second=0, microsecond=0)
-        bar_ts = int(dt_bar.timestamp())
-        o_val = round(float(o), 2)
-        h_val = round(float(h), 2)
-        l_val = round(float(l), 2)
-        c_val = round(float(c), 2)
-        v_val = int(volumes[i] or 0)
-        if is_intraday_bar and candles and candles[-1]["ts"] == bar_ts:
-            candles[-1]["high"] = max(candles[-1]["high"], h_val)
-            candles[-1]["low"] = min(candles[-1]["low"], l_val)
-            candles[-1]["close"] = c_val
-            candles[-1]["volume"] += v_val
-        else:
-            candles.append(
-                {
-                    "ts": bar_ts,
-                    "time": dt_bar.strftime("%H:%M") if range_str == "1d" else dt_bar.strftime("%Y-%m-%d %H:%M"),
-                    "date": dt_bar.strftime("%Y-%m-%d"),
-                    "open": o_val,
-                    "high": h_val,
-                    "low": l_val,
-                    "close": c_val,
-                    "volume": v_val,
-                }
-            )
+            bar_ts = int(dt_bar.timestamp())
+            o_val = round(float(o), 2)
+            h_val = round(float(h), 2)
+            l_val = round(float(l), 2)
+            c_val = round(float(c), 2)
+            v_val = int(volumes[i] or 0)
+            if is_intraday_bar and candles and candles[-1]["ts"] == bar_ts:
+                candles[-1]["high"] = max(candles[-1]["high"], h_val)
+                candles[-1]["low"] = min(candles[-1]["low"], l_val)
+                candles[-1]["close"] = c_val
+                candles[-1]["volume"] += v_val
+            else:
+                candles.append(
+                    {
+                        "ts": bar_ts,
+                        "time": dt_bar.strftime("%H:%M") if range_str == "1d" else dt_bar.strftime("%Y-%m-%d %H:%M"),
+                        "date": dt_bar.strftime("%Y-%m-%d"),
+                        "open": o_val,
+                        "high": h_val,
+                        "low": l_val,
+                        "close": c_val,
+                        "volume": v_val,
+                    }
+                )
 
-    price = float(meta.get("regularMarketPrice") or (candles[-1]["close"] if candles else 0.0))
-    prev_close = float(meta.get("chartPreviousClose") or meta.get("previousClose") or price)
-    change_abs = round(price - prev_close, 2)
-    change_pct = round(((price - prev_close) / prev_close) * 100.0, 2) if prev_close else 0.0
+        price = float(meta.get("regularMarketPrice") or (candles[-1]["close"] if candles else 0.0))
+        prev_close = float(meta.get("chartPreviousClose") or meta.get("previousClose") or price)
+        change_abs = round(price - prev_close, 2)
+        change_pct = round(((price - prev_close) / prev_close) * 100.0, 2) if prev_close else 0.0
 
-    payload = {
-        "symbol": symbol,
-        "price": round(price, 2),
-        "prev_close": round(prev_close, 2),
-        "change": change_abs,
-        "change_pct": change_pct,
-        "candles": candles,
-        "latency_ms": latency_ms,
-        "fetched_at": datetime.now(IST).isoformat(),
-    }
-    _CACHE[cache_key] = (now_ts, payload)
-    _CACHE_BUCKETS[cache_key] = (cur_now.strftime("%Y-%m-%d"), _intraday_bar_bucket(cur_now, interval))
-    if is_hist and candles:
-        _db.set_cached_candles(cache_key, payload)
-    return payload
+        payload = {
+            "symbol": symbol,
+            "price": round(price, 2),
+            "prev_close": round(prev_close, 2),
+            "change": change_abs,
+            "change_pct": change_pct,
+            "candles": candles,
+            "latency_ms": latency_ms,
+            "fetched_at": datetime.now(IST).isoformat(),
+        }
+        _CACHE[cache_key] = (now_ts, payload)
+        _CACHE_BUCKETS[cache_key] = (cur_now.strftime("%Y-%m-%d"), _intraday_bar_bucket(cur_now, interval))
+        if candles:
+            _LAST_GOOD_YAHOO[cache_key] = payload
+        if is_hist and candles:
+            _db.set_cached_candles(cache_key, payload)
+        return payload
 
 
 def is_indian_market_open(now_dt: datetime | None = None) -> tuple[bool, str]:
@@ -718,7 +814,9 @@ def compute_option_indicators(
             orb_915_high = round(c["high"], 2)
             break
     if orb_915_high is None and session_opt_candles:
-        orb_915_high = round(session_opt_candles[0]["high"], 2)
+        first_hhmm = str(session_opt_candles[0].get("hhmm") or "")
+        if first_hhmm in ("", "09:15"):
+            orb_915_high = round(session_opt_candles[0]["high"], 2)
 
     orb_930_high: float | None = None
     orb_930_idx: int = -1
@@ -948,7 +1046,7 @@ def get_option_ohlc_candles(
         fetch_range = "5d"
 
     market_open_now, _ = is_indian_market_open()
-    candle_ttl = 1 if market_open_now else 12
+    candle_ttl = 12 if market_open_now else 15
     ao_client = _get_connected_angelone_client()
 
     spot_data = None
@@ -1001,6 +1099,7 @@ def get_option_ohlc_candles(
     data_source = "angelone_spot_bs" if used_angelone_spot else "yahoo_bs"
     real_opt_sessions: dict[str, list[dict]] = {}
     real_opt_dates: list[str] = []
+    opt_stale_fallback = False
 
     opt_tok = ""
     opt_exch = cfg["exchange"]
@@ -1009,16 +1108,31 @@ def get_option_ohlc_candles(
         opt_tok = str(resolved_contract.get("symbol_token") or "").strip()
         opt_exch = str(resolved_contract.get("exchange") or cfg["exchange"])
         if opt_tok:
+            _subscribe_live_ws_option(opt_exch, opt_tok)
+            opt_sess_key = (idx, int(resolved_strike), opt_up, safe_interval, fetch_range)
             try:
                 opt_raw = fetch_angelone_candles(ao_client, opt_exch, opt_tok, interval=safe_interval, range_str=fetch_range, ttl_seconds=candle_ttl)
+                opt_stale_fallback = bool(opt_raw.get("stale_fallback"))
                 for c in opt_raw.get("candles") or []:
                     real_opt_sessions.setdefault(c["date"], []).append(c)
                 real_opt_dates = sorted(real_opt_sessions.keys())
+                if real_opt_dates and (not session_dates or real_opt_dates[-1] >= session_dates[-1]):
+                    _LAST_GOOD_OPT_SESSIONS[opt_sess_key] = (
+                        {d: [dict(x) for x in bars_d] for d, bars_d in real_opt_sessions.items()},
+                        list(real_opt_dates),
+                    )
             except Exception:
-                real_opt_sessions = {}
-                real_opt_dates = []
+                cached_sess = _LAST_GOOD_OPT_SESSIONS.get(opt_sess_key)
+                if cached_sess and cached_sess[1] and (not session_dates or cached_sess[1][-1] >= session_dates[-1]):
+                    real_opt_sessions = {d: [dict(x) for x in bars_d] for d, bars_d in cached_sess[0].items()}
+                    real_opt_dates = list(cached_sess[1])
+                    opt_stale_fallback = True
+                else:
+                    real_opt_sessions = {}
+                    real_opt_dates = []
 
     use_real_opt = bool(real_opt_dates and (not session_dates or real_opt_dates[-1] >= session_dates[-1]))
+    broker_opt_unavailable = bool(ao_client is not None and opt_tok and not use_real_opt)
     if use_real_opt:
         data_source = "angelone_option_candles"
         cur_opt = [dict(c) for c in real_opt_sessions[real_opt_dates[-1]]]
@@ -1117,6 +1231,8 @@ def get_option_ohlc_candles(
         "session_date": out_session_date,
         "sessions_count": out_sessions_count,
         "data_source": data_source,
+        "broker_opt_unavailable": broker_opt_unavailable,
+        "stale_fallback": opt_stale_fallback,
         "spot": spot,
         "spot_915_close": round(spot_915, 2),
         "spot_anchor_close": round(spot_anchor, 2),
@@ -1378,7 +1494,11 @@ def evaluate_option_strategy(
         return None
 
     if slug in ("orb_breakout", "orm_breakout_15m"):
-        orb_915_high = indicators.get("orb_915_high") or option_candles[0]["high"]
+        if "orb_915_high" in indicators:
+            orb_915_high = indicators.get("orb_915_high")
+        else:
+            first_hhmm = str(option_candles[0].get("hhmm") or "")
+            orb_915_high = option_candles[0]["high"] if first_hhmm in ("", "09:15") else None
         if idx_bar < 2 or not orb_915_high:
             return None
         before_prev = option_candles[idx_bar - 2]
@@ -1567,12 +1687,16 @@ def scan_live_option_signals(
         if (not force_execute) and market_open_now:
             if ch.get("session_date") != today_ist:
                 continue
+            if ch.get("broker_opt_unavailable"):
+                continue
             if is_renko:
                 if not c_list:
                     continue
                 base_bars = c_list
                 eval_bars = c_list
             else:
+                if ch.get("stale_fallback"):
+                    continue
                 closed_bars = [c for c in c_list if _is_candle_closed(c, bar_mins, cur_now)]
                 if len(closed_bars) < 2:
                     continue

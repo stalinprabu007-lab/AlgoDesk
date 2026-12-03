@@ -1,8 +1,12 @@
 import base64
 import hashlib
 import hmac
+import http.client
 import json
 import os
+import select
+import socket
+import ssl
 import struct
 import threading
 import time
@@ -29,9 +33,94 @@ def generate_totp(secret_base32: str, interval: int = 30, digits: int = 6) -> st
     return str(code % (10**digits)).zfill(digits)
 
 
+_TLS_POOL = threading.local()
+_KEEPALIVE_MAX_IDLE_SEC = 28.0
+
+
+def _get_pool_map() -> dict[tuple[str, int], tuple[http.client.HTTPSConnection, float]]:
+    conns = getattr(_TLS_POOL, "conns", None)
+    if conns is None:
+        conns = {}
+        _TLS_POOL.conns = conns
+    return conns
+
+
+def _close_pool_conn(key: tuple[str, int]) -> None:
+    conns = _get_pool_map()
+    entry = conns.pop(key, None)
+    if entry:
+        try:
+            entry[0].close()
+        except Exception:
+            pass
+
+
+def _is_socket_healthy(conn: http.client.HTTPSConnection, last_used: float, now_ts: float) -> bool:
+    if (now_ts - last_used) >= _KEEPALIVE_MAX_IDLE_SEC:
+        return False
+    sock = getattr(conn, "sock", None)
+    if sock is None:
+        return False
+    try:
+        readable, _, errored = select.select([sock], [], [sock], 0.0)
+        if errored or readable:
+            # Idle keep-alive socket has EOF/FIN or unexpected data -> discard cleanly before writing
+            return False
+    except Exception:
+        return False
+    return True
+
+
+def _acquire_https_conn(host: str, port: int, timeout: float = 10.0) -> tuple[http.client.HTTPSConnection, bool]:
+    key = (host, port)
+    conns = _get_pool_map()
+    now_ts = time.time()
+    entry = conns.get(key)
+    if entry is not None:
+        conn, last_used = entry
+        if _is_socket_healthy(conn, last_used, now_ts):
+            return conn, True
+        _close_pool_conn(key)
+
+    ctx = ssl.create_default_context()
+    conn = http.client.HTTPSConnection(host, port, timeout=timeout, context=ctx)
+    conn.connect()
+    try:
+        if conn.sock is not None:
+            conn.sock.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
+    except Exception:
+        pass
+    conns[key] = (conn, time.time())
+    return conn, False
+
+
+def prewarm_host(base_url: str, timeout: float = 4.0) -> bool:
+    """
+    Pre-warms a thread-local TCP+TLS keep-alive socket to the broker API host
+    without consuming any API rate-limit quota.
+    """
+    try:
+        parsed = urllib.parse.urlsplit(base_url)
+        host = parsed.hostname or ""
+        if not host:
+            return False
+        port = parsed.port or 443
+        _acquire_https_conn(host, port, timeout=timeout)
+        return True
+    except Exception:
+        return False
+
+
 def _http_json(url: str, method: str = "GET", headers: dict | None = None, body: dict | str | None = None) -> tuple[int, dict, int]:
     t0 = time.perf_counter()
-    hdrs = {"Accept": "application/json", "User-Agent": "GammaDesk/1.0"}
+    parsed = urllib.parse.urlsplit(url)
+    host = parsed.hostname or ""
+    port = parsed.port or (443 if parsed.scheme == "https" else 80)
+    path_q = parsed.path or "/"
+    if parsed.query:
+        path_q = f"{path_q}?{parsed.query}"
+
+    hdrs = {"Accept": "application/json", "User-Agent": "GammaDesk/1.0", "Connection": "keep-alive"}
     if headers:
         hdrs.update(headers)
     data_bytes = None
@@ -45,23 +134,61 @@ def _http_json(url: str, method: str = "GET", headers: dict | None = None, body:
         else:
             data_bytes = body.encode("utf-8")
 
-    req = urllib.request.Request(url, data=data_bytes, headers=hdrs, method=method)
-    try:
-        with urllib.request.urlopen(req, timeout=10) as resp:
-            latency_ms = int((time.perf_counter() - t0) * 1000)
-            raw_text = resp.read().decode("utf-8") or "{}"
-            return resp.status, json.loads(raw_text), latency_ms
-    except urllib.error.HTTPError as e:
-        latency_ms = int((time.perf_counter() - t0) * 1000)
-        raw_err = e.read().decode("utf-8") or "{}"
+    if parsed.scheme != "https" or not host:
+        req = urllib.request.Request(url, data=data_bytes, headers=hdrs, method=method)
         try:
-            err_json = json.loads(raw_err)
-        except Exception:
-            err_json = {"message": raw_err}
-        return e.code, err_json, latency_ms
-    except urllib.error.URLError as e:
-        latency_ms = int((time.perf_counter() - t0) * 1000)
-        return 503, {"message": str(e.reason)}, latency_ms
+            with urllib.request.urlopen(req, timeout=10) as resp:
+                latency_ms = int((time.perf_counter() - t0) * 1000)
+                raw_text = resp.read().decode("utf-8") or "{}"
+                return resp.status, json.loads(raw_text), latency_ms
+        except urllib.error.HTTPError as e:
+            latency_ms = int((time.perf_counter() - t0) * 1000)
+            raw_err = e.read().decode("utf-8") or "{}"
+            try:
+                err_json = json.loads(raw_err)
+            except Exception:
+                err_json = {"message": raw_err}
+            return e.code, err_json, latency_ms
+        except urllib.error.URLError as e:
+            latency_ms = int((time.perf_counter() - t0) * 1000)
+            return 503, {"message": str(e.reason)}, latency_ms
+
+    key = (host, port)
+    is_idempotent = method.upper() in ("GET", "HEAD", "DELETE")
+    max_attempts = 2 if is_idempotent else 1
+
+    for attempt in range(max_attempts):
+        try:
+            conn, reused = _acquire_https_conn(host, port, timeout=10.0)
+            try:
+                conn.request(method.upper(), path_q, body=data_bytes, headers=hdrs)
+                resp = conn.getresponse()
+                raw_bytes = resp.read()
+                conn_hdr = str(resp.getheader("Connection") or "").lower()
+                latency_ms = int((time.perf_counter() - t0) * 1000)
+                if conn_hdr == "close":
+                    _close_pool_conn(key)
+                else:
+                    _get_pool_map()[key] = (conn, time.time())
+                raw_text = raw_bytes.decode("utf-8", errors="replace") or "{}"
+                try:
+                    parsed_json = json.loads(raw_text)
+                except Exception:
+                    parsed_json = {"message": raw_text}
+                return resp.status, parsed_json, latency_ms
+            except (http.client.RemoteDisconnected, http.client.CannotSendRequest, ConnectionResetError, BrokenPipeError, TimeoutError, OSError) as net_exc:
+                _close_pool_conn(key)
+                if reused and is_idempotent and attempt + 1 < max_attempts:
+                    continue
+                latency_ms = int((time.perf_counter() - t0) * 1000)
+                return 503, {"message": str(net_exc)}, latency_ms
+        except Exception as outer_exc:
+            _close_pool_conn(key)
+            latency_ms = int((time.perf_counter() - t0) * 1000)
+            return 503, {"message": str(outer_exc)}, latency_ms
+
+    latency_ms = int((time.perf_counter() - t0) * 1000)
+    return 503, {"message": "Connection failed"}, latency_ms
 
 
 class ZerodhaKiteClient:
@@ -158,6 +285,22 @@ class ZerodhaKiteClient:
             raise RuntimeError(data.get("message") or f"Zerodha cancel rejected (HTTP {status})")
         return data
 
+    def modify_order(self, order_id: str, qty: int, order_type: str, price: float = 0.0, variety: str = "regular") -> dict:
+        payload = {
+            "order_type": order_type.upper(),
+            "quantity": str(qty),
+            "validity": "DAY",
+        }
+        if order_type.upper() in ("LIMIT", "SL"):
+            payload["price"] = str(price)
+        if order_type.upper() in ("SL", "SL-M"):
+            payload["trigger_price"] = str(price)
+        hdrs = {**self.headers, "Content-Type": "application/x-www-form-urlencoded"}
+        status, data, latency = _http_json(f"{self.BASE}/orders/{variety}/{order_id}", method="PUT", headers=hdrs, body=payload)
+        if status >= 400 or data.get("status") == "error":
+            raise RuntimeError(data.get("message") or f"Zerodha modify rejected (HTTP {status})")
+        return {"order_id": data.get("data", {}).get("order_id", order_id), "latency_ms": latency}
+
     def get_ltp(self, instruments: list[str]) -> dict:
         qs = "&".join(f"i={urllib.parse.quote(inst)}" for inst in instruments)
         status, data, latency = _http_json(f"{self.BASE}/quote/ltp?{qs}", headers=self.headers)
@@ -240,6 +383,22 @@ class DhanHQClient:
         if status >= 400:
             raise RuntimeError(data.get("errorMessage") or f"Dhan cancel rejected (HTTP {status})")
         return data
+
+    def modify_order(self, order_id: str, qty: int, order_type: str, price: float = 0.0) -> dict:
+        payload = {
+            "dhanClientId": self.client_id,
+            "orderId": order_id,
+            "orderType": "STOP_LOSS_MARKET" if order_type.upper() == "SL-M" else order_type.upper(),
+            "legName": "ENTRY_LEG",
+            "quantity": int(qty),
+            "price": price if order_type.upper() == "LIMIT" else 0,
+            "triggerPrice": price if order_type.upper() in ("SL", "SL-M") else 0,
+            "validity": "DAY",
+        }
+        status, data, latency = _http_json(f"{self.BASE}/orders/{order_id}", method="PUT", headers=self.headers, body=payload)
+        if status >= 400 or data.get("errorCode"):
+            raise RuntimeError(data.get("errorMessage") or f"Dhan modify rejected (HTTP {status})")
+        return {"order_id": str(data.get("orderId", order_id)), "latency_ms": latency}
 
     def get_ltp(self, exchange_segment: str, security_ids: list[int]) -> dict:
         status, data, latency = _http_json(
@@ -367,6 +526,41 @@ class AngelOneClient:
         if status >= 400 or not data.get("status"):
             raise RuntimeError(data.get("message") or f"Angel One cancel rejected (HTTP {status})")
         return data
+
+    def modify_order(
+        self,
+        order_id: str,
+        exchange: str,
+        tradingsymbol: str,
+        symboltoken: str,
+        qty: int,
+        order_type: str,
+        price: float = 0.0,
+        product_type: str = "INTRADAY",
+        variety: str = "NORMAL",
+    ) -> dict:
+        payload = {
+            "variety": variety,
+            "orderid": order_id,
+            "ordertype": "STOPLOSS_MARKET" if order_type.upper() == "SL-M" else order_type.upper(),
+            "producttype": product_type,
+            "duration": "DAY",
+            "price": str(price if order_type.upper() == "LIMIT" else 0),
+            "triggerprice": str(price if order_type.upper() in ("SL", "SL-M") else 0),
+            "quantity": str(qty),
+            "tradingsymbol": tradingsymbol,
+            "symboltoken": symboltoken,
+            "exchange": exchange,
+        }
+        status, data, latency = _http_json(
+            f"{self.BASE}/rest/secure/angelbroking/order/v1/modifyOrder",
+            method="POST",
+            headers=self.headers,
+            body=payload,
+        )
+        if status >= 400 or not data.get("status"):
+            raise RuntimeError(data.get("message") or f"Angel One modify rejected (HTTP {status})")
+        return {"order_id": str((data.get("data") or {}).get("orderid") or order_id), "latency_ms": latency}
 
     def get_ltp(self, exchange: str, tradingsymbol: str, symboltoken: str) -> dict:
         status, data, latency = _http_json(
