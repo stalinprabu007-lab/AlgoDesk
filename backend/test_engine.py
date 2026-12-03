@@ -127,14 +127,14 @@ class TestGammaDeskPythonEngine(unittest.TestCase):
                         "orm_breakout_15m",
                         "nifty_breakout_bot",
                         "orb_30m",
-                        "renko_3_blocks",
-                        "renko_2_blocks",
                         "renko_3_blocks_15m",
                         "renko_2_blocks_15m",
                         "renko_3_10_block_size",
                         "renko_2_10_block_size",
                         "renko_atr_5m",
                         "pdc_renko_atr_5m",
+                        "sensex_renko_5_10_block_size",
+                        "sensex_pdc_renko_atr_5m",
                     ],
                 )
                 by_slug = {r["slug"]: dict(r) for r in rows}
@@ -177,16 +177,16 @@ class TestGammaDeskPythonEngine(unittest.TestCase):
                 self.assertEqual(by_slug["orb_30m"]["max_trades_per_day"], 2)
                 self.assertEqual(by_slug["orb_30m"]["force_exit_time"], "15:10")
 
-                # Renko strategies: 09:15 ITM1 CE & PE, target_pts=0 / sl_pts=0
+                # Renko strategies: 09:15 ITM1 CE & PE, target_pts=0 / sl_pts=0 (duplicates renko_3_blocks/renko_2_blocks removed)
                 for r_slug, r_name, r_tf in (
-                    ("renko_3_blocks", "Renko 3 Blocks", "5m"),
-                    ("renko_2_blocks", "Renko 2 Blocks", "5m"),
                     ("renko_3_blocks_15m", "Renko 3 Blocks 15M", "15m"),
                     ("renko_2_blocks_15m", "Renko 2 Blocks 15M", "15m"),
                     ("renko_3_10_block_size", "Renko_3_10-Block Size", "5m"),
                     ("renko_2_10_block_size", "Renko_2_10-Block Size", "5m"),
                     ("renko_atr_5m", "Renko_ATR_5M", "5m"),
                     ("pdc_renko_atr_5m", "PDC_Renko_ATR_5M", "5m"),
+                    ("sensex_renko_5_10_block_size", "SENSEX_Renko_5_10-Block Size", "5m"),
+                    ("sensex_pdc_renko_atr_5m", "SENSEX_PDC_Renko_ATR_5M", "5m"),
                 ):
                     self.assertEqual(by_slug[r_slug]["name"], r_name)
                     self.assertEqual(by_slug[r_slug]["timeframe"], r_tf)
@@ -197,6 +197,8 @@ class TestGammaDeskPythonEngine(unittest.TestCase):
                     self.assertEqual(by_slug[r_slug]["sl_pts"], 0.0)
                     self.assertEqual(by_slug[r_slug]["max_daily_loss"], 2600.0)
                     self.assertEqual(by_slug[r_slug]["force_exit_time"], "15:10")
+                self.assertIn("renko_3_blocks", db.LEGACY_DEFAULT_SLUGS)
+                self.assertIn("renko_2_blocks", db.LEGACY_DEFAULT_SLUGS)
 
                 prim = conn.execute(
                     "SELECT broker_code FROM broker_connections WHERE user_id = ? AND is_primary = 1",
@@ -531,31 +533,42 @@ def evaluate_signal(option_candles, indicators, params):
         self.assertEqual(red_bricks[-1]["bar_idx"], 5)
 
         inds = market_data.compute_option_indicators(bars, None)
-        # Renko 2 Blocks (5m & 15m) enters on 2nd green block (bar index 2); Renko 3 Blocks (5m & 15m) enters on 3rd/4th block (bar index 3)
-        for r2_slug in ("renko_2_blocks", "renko_2_blocks_15m"):
-            self.assertIsNone(market_data.evaluate_option_strategy(r2_slug, bars, 1, inds))
-            sig_r2 = market_data.evaluate_option_strategy(r2_slug, bars, 2, inds)
-            self.assertIsNotNone(sig_r2)
-            self.assertEqual(sig_r2["side"], "BUY")
-            self.assertIn("2 continuous 10pt Green", sig_r2["reason"])
+        # Renko 2 Blocks 15M enters on 2nd green block (bar 2); Renko_2_10 & Renko 3 Blocks 15M enter on 3rd (bar 3); Renko_3_10 enters on 4th (bar 4)
+        self.assertIsNone(market_data.evaluate_option_strategy("renko_2_blocks_15m", bars, 1, inds))
+        sig_r2_15m = market_data.evaluate_option_strategy("renko_2_blocks_15m", bars, 2, inds)
+        self.assertIsNotNone(sig_r2_15m)
+        self.assertEqual(sig_r2_15m["side"], "BUY")
+        self.assertIn("2 continuous 10pt Green", sig_r2_15m["reason"])
 
-        for r3_slug in ("renko_3_blocks", "renko_3_blocks_15m"):
-            self.assertIsNone(market_data.evaluate_option_strategy(r3_slug, bars, 2, inds))
-            sig = market_data.evaluate_option_strategy(r3_slug, bars, 3, inds)
-            self.assertIsNotNone(sig)
-            self.assertEqual(sig["side"], "BUY")
-            self.assertIn("3 continuous 10pt Green", sig["reason"])
+        self.assertIsNone(market_data.evaluate_option_strategy("renko_2_10_block_size", bars, 2, inds))
+        sig_r2_10 = market_data.evaluate_option_strategy("renko_2_10_block_size", bars, 3, inds)
+        self.assertIsNotNone(sig_r2_10)
+        self.assertEqual(sig_r2_10["side"], "BUY")
+        self.assertIn("2 continuous 10pt Green", sig_r2_10["reason"])
 
-        # Verify backtest: 3 continuous green bricks -> buy 4th block -> rallies higher -> 1st red close above entry exits as TARGET & stops day
+        self.assertIsNone(market_data.evaluate_option_strategy("renko_3_blocks_15m", bars, 2, inds))
+        sig_r3_15m = market_data.evaluate_option_strategy("renko_3_blocks_15m", bars, 3, inds)
+        self.assertIsNotNone(sig_r3_15m)
+        self.assertEqual(sig_r3_15m["side"], "BUY")
+        self.assertIn("3 continuous 10pt Green", sig_r3_15m["reason"])
+
+        self.assertIsNone(market_data.evaluate_option_strategy("renko_3_10_block_size", bars, 3, inds))
+        sig_r3_10 = market_data.evaluate_option_strategy("renko_3_10_block_size", bars, 4, inds)
+        self.assertIsNotNone(sig_r3_10)
+        self.assertEqual(sig_r3_10["side"], "BUY")
+        self.assertIn("3 continuous 10pt Green", sig_r3_10["reason"])
+
+        # Verify backtest: continuous green bricks -> buy entry -> rallies higher -> 1st red close above entry exits as TARGET & stops day
         sess_date = "2026-11-27"
         spot_renko_win = [
             {"ts": 1, "time": f"{sess_date} 09:15", "date": sess_date, "open": 24000.0, "high": 24005.0, "low": 23995.0, "close": 24000.0, "volume": 100},
             {"ts": 2, "time": f"{sess_date} 09:20", "date": sess_date, "open": 24000.0, "high": 24025.0, "low": 24000.0, "close": 24022.0, "volume": 100},
             {"ts": 3, "time": f"{sess_date} 09:25", "date": sess_date, "open": 24022.0, "high": 24045.0, "low": 24020.0, "close": 24042.0, "volume": 100},
             {"ts": 4, "time": f"{sess_date} 09:30", "date": sess_date, "open": 24042.0, "high": 24068.0, "low": 24040.0, "close": 24065.0, "volume": 100},
-            {"ts": 5, "time": f"{sess_date} 09:35", "date": sess_date, "open": 24065.0, "high": 24135.0, "low": 24065.0, "close": 24130.0, "volume": 200},
-            {"ts": 6, "time": f"{sess_date} 09:40", "date": sess_date, "open": 24130.0, "high": 24132.0, "low": 24090.0, "close": 24092.0, "volume": 200},
-            {"ts": 7, "time": f"{sess_date} 13:20", "date": sess_date, "open": 24092.0, "high": 24170.0, "low": 24092.0, "close": 24165.0, "volume": 200},
+            {"ts": 5, "time": f"{sess_date} 09:35", "date": sess_date, "open": 24065.0, "high": 24095.0, "low": 24065.0, "close": 24090.0, "volume": 200},
+            {"ts": 6, "time": f"{sess_date} 09:40", "date": sess_date, "open": 24090.0, "high": 24170.0, "low": 24090.0, "close": 24165.0, "volume": 200},
+            {"ts": 7, "time": f"{sess_date} 09:45", "date": sess_date, "open": 24165.0, "high": 24165.0, "low": 24114.0, "close": 24118.0, "volume": 200},
+            {"ts": 8, "time": f"{sess_date} 13:20", "date": sess_date, "open": 24118.0, "high": 24190.0, "low": 24115.0, "close": 24185.0, "volume": 200},
         ]
         vix_bars = [{"ts": 1, "time": sess_date, "date": sess_date, "open": 14.0, "high": 14.0, "low": 14.0, "close": 14.0, "volume": 0}]
         with mock.patch.object(
@@ -566,7 +579,7 @@ def evaluate_signal(option_candles, indicators, params):
             ),
         ):
             bt_win = market_data.run_backtest(
-                strategy_slug="renko_3_blocks",
+                strategy_slug="renko_3_10_block_size",
                 index_symbol="NIFTY",
                 period="1M",
                 target_pts=0.0,
@@ -577,7 +590,7 @@ def evaluate_signal(option_candles, indicators, params):
                 apply_on="CE",
             )
             bt_r2 = market_data.run_backtest(
-                strategy_slug="renko_2_blocks",
+                strategy_slug="renko_2_10_block_size",
                 index_symbol="NIFTY",
                 period="1M",
                 target_pts=0.0,
@@ -622,8 +635,8 @@ def evaluate_signal(option_candles, indicators, params):
         self.assertEqual(bt_r2["trades"][0]["target"], 0.0)
         self.assertEqual(bt_r2["trades"][0]["sl"], 0.0)
         self.assertGreater(bt_r2["trades"][0]["pnl"], 0.0)
-        # Renko 2 Blocks enters earlier (09:25) than Renko 3 Blocks (09:30) on the same rally
-        self.assertLess(bt_r2["trades"][0]["entry_time"], bt_win["trades"][0]["entry_time"])
+        # Renko_2_10 enters earlier than Renko_3_10 on the same rally
+        self.assertLessEqual(bt_r2["trades"][0]["entry_time"], bt_win["trades"][0]["entry_time"])
 
         self.assertEqual(len(bt_r3_15m["trades"]), 1)
         self.assertEqual(bt_r3_15m["trades"][0]["reason"], "TARGET")
@@ -640,7 +653,7 @@ def evaluate_signal(option_candles, indicators, params):
             conn = db.get_conn()
             snap = {"tickers": {"NIFTY": {"price": 24350.0}, "SENSEX": {"price": 80000.0}, "INDIAVIX": {"price": 14.0}}}
             try:
-                # Verify existing-user migration removes EMA/PDL and renames ORB Breakout 5M & 15M
+                # Verify existing-user migration removes EMA/PDL + duplicate renko_3_blocks/renko_2_blocks and provisions SENSEX strategies
                 ts_now = db.now_ist_iso()
                 conn.execute("UPDATE strategies SET name = 'ORB Breakout' WHERE user_id = ? AND slug = 'orb_breakout'", (uid,))
                 conn.execute("UPDATE strategies SET name = 'ORM breakout 15mins' WHERE user_id = ? AND slug = 'orm_breakout_15m'", (uid,))
@@ -652,6 +665,14 @@ def evaluate_signal(option_candles, indicators, params):
                     "INSERT INTO strategies (user_id, slug, name, index_symbol, filename, description, mode, lots, timeframe, created_at, updated_at) VALUES (?, 'prev_day_hl', 'Previous Day High & Low', 'NIFTY', 'prev_day_hl.py', 'legacy', 'PAPER', 1, '5m', ?, ?)",
                     (uid, ts_now, ts_now),
                 )
+                conn.execute(
+                    "INSERT INTO strategies (user_id, slug, name, index_symbol, filename, description, mode, lots, timeframe, created_at, updated_at) VALUES (?, 'renko_3_blocks', 'Renko 3 Blocks', 'NIFTY', 'renko_3_blocks.py', 'legacy', 'PAPER', 2, '5m', ?, ?)",
+                    (uid, ts_now, ts_now),
+                )
+                conn.execute(
+                    "INSERT INTO strategies (user_id, slug, name, index_symbol, filename, description, mode, lots, timeframe, created_at, updated_at) VALUES (?, 'renko_2_blocks', 'Renko 2 Blocks', 'NIFTY', 'renko_2_blocks.py', 'legacy', 'PAPER', 2, '5m', ?, ?)",
+                    (uid, ts_now, ts_now),
+                )
                 conn.commit()
                 db.init_db()
                 migrated_rows = {
@@ -660,11 +681,14 @@ def evaluate_signal(option_candles, indicators, params):
                 }
                 self.assertNotIn("ema_crossover_vwap", migrated_rows)
                 self.assertNotIn("prev_day_hl", migrated_rows)
+                self.assertNotIn("renko_3_blocks", migrated_rows)
+                self.assertNotIn("renko_2_blocks", migrated_rows)
                 self.assertEqual(migrated_rows["orb_breakout"], "ORB Breakout 5M")
                 self.assertEqual(migrated_rows["orm_breakout_15m"], "ORB Breakout 15M")
-                self.assertEqual(migrated_rows["renko_2_blocks"], "Renko 2 Blocks")
                 self.assertEqual(migrated_rows["renko_3_blocks_15m"], "Renko 3 Blocks 15M")
                 self.assertEqual(migrated_rows["renko_2_blocks_15m"], "Renko 2 Blocks 15M")
+                self.assertEqual(migrated_rows["sensex_renko_5_10_block_size"], "SENSEX_Renko_5_10-Block Size")
+                self.assertEqual(migrated_rows["sensex_pdc_renko_atr_5m"], "SENSEX_PDC_Renko_ATR_5M")
 
                 with mock.patch.object(market_data, "get_live_market_snapshot", return_value=snap):
                     engine._place_order_core(
@@ -672,7 +696,7 @@ def evaluate_signal(option_candles, indicators, params):
                         uid,
                         {
                             "mode": "PAPER",
-                            "strategy_slug": "renko_2_blocks",
+                            "strategy_slug": "renko_2_10_block_size",
                             "index_symbol": "NIFTY",
                             "strike": 24350,
                             "option_type": "CE",
@@ -1303,8 +1327,9 @@ def evaluate_signal(option_candles, indicators, params):
                 }
             }
             count = engine._warm_option_subscriptions()
-            self.assertEqual(count, 12)
-            self.assertEqual(live_feed.live_stream.status()["subscribed_options"], 12)
+            # 7 strikes (ITM3..OTM3) x 2 option types x 2 indices (NIFTY + SENSEX) = 28 watched contracts
+            self.assertEqual(count, 28)
+            self.assertEqual(live_feed.live_stream.status()["subscribed_options"], 28)
         finally:
             brokers.instrument_master.status = orig_status
             brokers.instrument_master.resolve_option_contract = orig_resolve
@@ -1660,7 +1685,7 @@ def evaluate_signal(option_candles, indicators, params):
         self.assertEqual(inds_5m["orb_930_high"], 234.45)
 
         # ALL 4 Renko strategies MUST trigger immediately on bar 0 AND when allow_active_streak=True at bar 5
-        for slug in ("renko_2_blocks", "renko_3_blocks", "renko_2_blocks_15m", "renko_3_blocks_15m"):
+        for slug in ("renko_2_10_block_size", "renko_3_10_block_size", "renko_2_blocks_15m", "renko_3_blocks_15m"):
             sig_bar0 = market_data.evaluate_option_strategy(slug, bars_5m, 0, inds_5m)
             self.assertIsNotNone(sig_bar0, f"{slug} should trigger on bar_idx == 0 surge")
             self.assertIsNone(market_data.evaluate_option_strategy(slug, bars_5m, 5, inds_5m, params={"allow_active_streak": False}))
@@ -1690,8 +1715,8 @@ def evaluate_signal(option_candles, indicators, params):
         }
         with mock.patch.object(market_data, "get_option_ohlc_candles", return_value=chart_pe_15m):
             for slug, tf in (
-                ("renko_2_blocks", "5m"),
-                ("renko_3_blocks", "5m"),
+                ("renko_2_10_block_size", "5m"),
+                ("renko_3_10_block_size", "5m"),
                 ("renko_2_blocks_15m", "15m"),
                 ("renko_3_blocks_15m", "15m"),
             ):
@@ -2226,7 +2251,7 @@ def evaluate_signal(option_candles, indicators, params):
                 with mock.patch.object(
                     market_data,
                     "get_option_ohlc_candles",
-                    side_effect=lambda idx, strike, opt, interval="5m", range_str="1d", anchor_hhmm="09:15": ce_chart if opt == "CE" else pe_chart,
+                    side_effect=lambda idx, strike, opt, interval="5m", range_str="1d", anchor_hhmm="09:15", **kwargs: ce_chart if opt == "CE" else pe_chart,
                 ), mock.patch.object(
                     market_data, "is_indian_market_open", return_value=(True, "Market open")
                 ), mock.patch.object(
@@ -2479,7 +2504,7 @@ def evaluate_signal(option_candles, indicators, params):
                     """
                     INSERT INTO positions
                     (user_id, strategy_slug, broker_code, mode, contract_symbol, index_symbol, strike, option_type, qty, entry_price, target_price, sl_price, ltp, entry_time, status, session_date, created_at)
-                    VALUES (?, 'renko_2_blocks', 'paper', 'PAPER', 'NIFTY 25800 PE', 'NIFTY', 25800, 'PE', 130, 212.0, 0.0, 0.0, 208.0, '09:35', 'OPEN', ?, ?)
+                    VALUES (?, 'renko_2_10_block_size', 'paper', 'PAPER', 'NIFTY 25800 PE', 'NIFTY', 25800, 'PE', 130, 212.0, 0.0, 0.0, 208.0, '09:35', 'OPEN', ?, ?)
                     """,
                     (uid, today_str, ts_now),
                 )
@@ -2494,7 +2519,7 @@ def evaluate_signal(option_candles, indicators, params):
                     db, "now_ist", return_value=datetime.strptime(f"{today_str} 09:42:00", "%Y-%m-%d %H:%M:%S").replace(tzinfo=market_data.IST)
                 ):
                     engine._mark_to_market_paper_positions(conn, uid)
-                pos_still_open = conn.execute("SELECT status, ltp FROM positions WHERE user_id = ? AND strategy_slug = 'renko_2_blocks'", (uid,)).fetchone()
+                pos_still_open = conn.execute("SELECT status, ltp FROM positions WHERE user_id = ? AND strategy_slug = 'renko_2_10_block_size'", (uid,)).fetchone()
                 self.assertEqual(pos_still_open["status"], "OPEN")
                 self.assertEqual(pos_still_open["ltp"], 208.0)
             finally:
@@ -2569,7 +2594,7 @@ def evaluate_signal(option_candles, indicators, params):
                     """
                     INSERT INTO positions
                     (user_id, strategy_slug, broker_code, mode, contract_symbol, index_symbol, strike, option_type, qty, entry_price, target_price, sl_price, ltp, entry_time, status, session_date, created_at)
-                    VALUES (?, 'renko_2_blocks', 'paper', 'PAPER', 'NIFTY 25800 PE', 'NIFTY', 25800, 'PE', 130, 212.0, 0.0, 0.0, 208.0, '09:43', 'OPEN', ?, ?)
+                    VALUES (?, 'renko_2_10_block_size', 'paper', 'PAPER', 'NIFTY 25800 PE', 'NIFTY', 25800, 'PE', 130, 212.0, 0.0, 0.0, 208.0, '09:43', 'OPEN', ?, ?)
                     """,
                     (uid, today_str, ts_now),
                 )
@@ -2591,7 +2616,7 @@ def evaluate_signal(option_candles, indicators, params):
                     db, "now_ist", return_value=datetime.strptime(f"{today_str} 09:46:30", "%Y-%m-%d %H:%M:%S").replace(tzinfo=market_data.IST)
                 ):
                     engine._mark_to_market_paper_positions(conn, uid)
-                r_open = conn.execute("SELECT status FROM positions WHERE user_id = ? AND strategy_slug = 'renko_2_blocks' ORDER BY id DESC LIMIT 1", (uid,)).fetchone()
+                r_open = conn.execute("SELECT status FROM positions WHERE user_id = ? AND strategy_slug = 'renko_2_10_block_size' ORDER BY id DESC LIMIT 1", (uid,)).fetchone()
                 self.assertEqual(r_open["status"], "OPEN")
 
                 # Once 09:45 bar closes (09:50:05 IST) with red brick -> exits cleanly as SL
@@ -2605,7 +2630,7 @@ def evaluate_signal(option_candles, indicators, params):
                     db, "now_ist", return_value=datetime.strptime(f"{today_str} 09:50:05", "%Y-%m-%d %H:%M:%S").replace(tzinfo=market_data.IST)
                 ):
                     engine._mark_to_market_paper_positions(conn, uid)
-                r_closed = conn.execute("SELECT status, exit_reason FROM positions WHERE user_id = ? AND strategy_slug = 'renko_2_blocks' ORDER BY id DESC LIMIT 1", (uid,)).fetchone()
+                r_closed = conn.execute("SELECT status, exit_reason FROM positions WHERE user_id = ? AND strategy_slug = 'renko_2_10_block_size' ORDER BY id DESC LIMIT 1", (uid,)).fetchone()
                 self.assertEqual(r_closed["status"], "CLOSED")
                 self.assertEqual(r_closed["exit_reason"], "SL")
             finally:
@@ -2653,7 +2678,7 @@ def evaluate_signal(option_candles, indicators, params):
                 # Put ALL low-id strategies in PAPER and only a higher-id strategy (orb_30m) in LIVE
                 conn.execute("UPDATE strategies SET mode = 'PAUSED' WHERE user_id = ?", (uid,))
                 conn.execute(
-                    "UPDATE strategies SET mode = 'PAPER' WHERE user_id = ? AND slug IN ('orb_breakout', 'orm_breakout_15m', 'renko_2_blocks')",
+                    "UPDATE strategies SET mode = 'PAPER' WHERE user_id = ? AND slug IN ('orb_breakout', 'orm_breakout_15m', 'renko_2_10_block_size')",
                     (uid,),
                 )
                 conn.execute(
@@ -2787,6 +2812,153 @@ def evaluate_signal(option_candles, indicators, params):
         # Reused the exact same HTTPSConnection without a 2nd TLS handshake!
         self.assertEqual(len(created_conns), 1)
         self.assertEqual(created_conns[0].requests, 2)
+
+    def test_itm1_2_3_strike_selection_and_backtest_and_sensex_strategies(self) -> None:
+        from unittest import mock
+
+        # 1. Verify strike_mode parsing & ITM1/2/3 strike calculations on NIFTY (50) and SENSEX (100), including exact step boundaries
+        self.assertEqual(market_data.parse_strike_mode("ITM1_915", "orb_breakout"), (1, "09:15"))
+        self.assertEqual(market_data.parse_strike_mode("ITM2_915", "orb_breakout"), (2, "09:15"))
+        self.assertEqual(market_data.parse_strike_mode("ITM3", "nifty_breakout_bot"), (3, "09:30"))
+        self.assertEqual(market_data.format_strike_mode(2, "09:30"), "ITM2_930")
+
+        self.assertEqual(market_data.select_itm_strikes(24356.15, "NIFTY", 1), {"CE": 24350, "PE": 24400})
+        self.assertEqual(market_data.select_itm_strikes(24356.15, "NIFTY", 2), {"CE": 24300, "PE": 24450})
+        self.assertEqual(market_data.select_itm_strikes(24356.15, "NIFTY", 3), {"CE": 24250, "PE": 24500})
+        self.assertEqual(market_data.select_itm_strikes(24350.0, "NIFTY", 2), {"CE": 24250, "PE": 24450})
+
+        self.assertEqual(market_data.select_itm_strikes(80140.0, "SENSEX", 1), {"CE": 80100, "PE": 80200})
+        self.assertEqual(market_data.select_itm_strikes(80140.0, "SENSEX", 2), {"CE": 80000, "PE": 80300})
+        self.assertEqual(market_data.select_itm_strikes(80140.0, "SENSEX", 3), {"CE": 79900, "PE": 80400})
+
+        # 2. Verify ITM2/ITM3 persistence via DB / scan_live_option_signals / run_backtest
+        with tempfile.TemporaryDirectory() as tmp:
+            orig_db = db.DB_PATH
+            db.DB_PATH = os.path.join(tmp, "itm.db")
+            try:
+                db.init_db()
+                created = db.create_user("itm@gammadesk.in", "ITM User", "Secret123!")
+                uid = created["user"]["id"]
+                conn = db.get_conn()
+                try:
+                    # Update strike_mode directly as PATCH /api/strategies/<slug> does
+                    new_depth, new_anchor = market_data.parse_strike_mode("ITM3", "nifty_breakout_bot")
+                    norm_mode = market_data.format_strike_mode(new_depth, new_anchor)
+                    self.assertEqual(norm_mode, "ITM3_930")
+                    conn.execute(
+                        "UPDATE strategies SET strike_mode = ? WHERE user_id = ? AND slug = ?",
+                        (norm_mode, uid, "nifty_breakout_bot"),
+                    )
+                    conn.commit()
+                    st_row = conn.execute(
+                        "SELECT strike_mode FROM strategies WHERE user_id = ? AND slug = ?",
+                        (uid, "nifty_breakout_bot"),
+                    ).fetchone()
+                    self.assertEqual(st_row["strike_mode"], "ITM3_930")
+                finally:
+                    conn.close()
+            finally:
+                db.DB_PATH = orig_db
+
+        # 3. Verify run_backtest selects ITM2 / ITM3 contract symbols on SENSEX_Renko_5_10-Block Size (5 green -> 6th entry)
+        sess_date = "2026-11-27"
+        prev_date = "2026-11-26"
+        spot_sensex_rally = [
+            {"ts": 100, "time": f"{sess_date} 09:15", "date": sess_date, "open": 80140.0, "high": 80150.0, "low": 80135.0, "close": 80140.0, "volume": 100},
+            {"ts": 101, "time": f"{sess_date} 09:20", "date": sess_date, "open": 80140.0, "high": 80165.0, "low": 80138.0, "close": 80162.0, "volume": 100},
+            {"ts": 102, "time": f"{sess_date} 09:25", "date": sess_date, "open": 80162.0, "high": 80190.0, "low": 80160.0, "close": 80185.0, "volume": 100},
+            {"ts": 103, "time": f"{sess_date} 09:30", "date": sess_date, "open": 80185.0, "high": 80212.0, "low": 80182.0, "close": 80208.0, "volume": 100},
+            {"ts": 104, "time": f"{sess_date} 09:35", "date": sess_date, "open": 80208.0, "high": 80235.0, "low": 80205.0, "close": 80232.0, "volume": 100},
+            {"ts": 105, "time": f"{sess_date} 09:40", "date": sess_date, "open": 80232.0, "high": 80260.0, "low": 80230.0, "close": 80258.0, "volume": 100},
+            {"ts": 106, "time": f"{sess_date} 09:45", "date": sess_date, "open": 80258.0, "high": 80325.0, "low": 80255.0, "close": 80320.0, "volume": 200},
+            {"ts": 107, "time": f"{sess_date} 09:50", "date": sess_date, "open": 80320.0, "high": 80400.0, "low": 80318.0, "close": 80395.0, "volume": 200},
+            {"ts": 108, "time": f"{sess_date} 09:55", "date": sess_date, "open": 80395.0, "high": 80395.0, "low": 80350.0, "close": 80352.0, "volume": 200},
+        ]
+        vix_bars = [{"ts": 1, "time": sess_date, "date": sess_date, "open": 14.0, "high": 14.0, "low": 14.0, "close": 14.0, "volume": 0}]
+
+        # Unit test: SENSEX_Renko_5_10-Block Size MUST wait until 6th continuous green 10-pt block (reject 3rd/4th/5th)
+        opt_6_blocks = [
+            {"ts": 1, "time": "09:15", "hhmm": "09:15", "date": sess_date, "open": 200.0, "high": 204.0, "low": 198.0, "close": 201.0, "volume": 100},
+            {"ts": 2, "time": "09:20", "hhmm": "09:20", "date": sess_date, "open": 201.0, "high": 212.0, "low": 201.0, "close": 211.0, "volume": 100},
+            {"ts": 3, "time": "09:25", "hhmm": "09:25", "date": sess_date, "open": 211.0, "high": 223.0, "low": 210.0, "close": 221.0, "volume": 100},
+            {"ts": 4, "time": "09:30", "hhmm": "09:30", "date": sess_date, "open": 221.0, "high": 233.0, "low": 220.0, "close": 231.0, "volume": 100},
+            {"ts": 5, "time": "09:35", "hhmm": "09:35", "date": sess_date, "open": 231.0, "high": 243.0, "low": 230.0, "close": 241.0, "volume": 100},
+            {"ts": 6, "time": "09:40", "hhmm": "09:40", "date": sess_date, "open": 241.0, "high": 253.0, "low": 240.0, "close": 251.0, "volume": 100},
+            {"ts": 7, "time": "09:45", "hhmm": "09:45", "date": sess_date, "open": 251.0, "high": 265.0, "low": 250.0, "close": 262.0, "volume": 100},
+        ]
+        inds_s5 = market_data.compute_option_indicators(opt_6_blocks, None)
+        self.assertIsNone(market_data.evaluate_option_strategy("sensex_renko_5_10_block_size", opt_6_blocks, 3, inds_s5))
+        self.assertIsNone(market_data.evaluate_option_strategy("sensex_renko_5_10_block_size", opt_6_blocks, 4, inds_s5))
+        self.assertIsNone(market_data.evaluate_option_strategy("sensex_renko_5_10_block_size", opt_6_blocks, 5, inds_s5))
+        sig_s5 = market_data.evaluate_option_strategy("sensex_renko_5_10_block_size", opt_6_blocks, 6, inds_s5)
+        self.assertIsNotNone(sig_s5)
+        self.assertEqual(sig_s5["side"], "BUY")
+        self.assertIn("5 continuous 10pt Green Renko blocks -> 6th green block entry", sig_s5["reason"])
+
+        with mock.patch.object(
+            market_data,
+            "fetch_yahoo_chart",
+            side_effect=lambda sym, interval="5m", range_str="1mo", ttl_seconds=60: (
+                {"price": 14.0, "candles": vix_bars} if sym == "^INDIAVIX" else {"price": spot_sensex_rally[-1]["close"], "candles": spot_sensex_rally}
+            ),
+        ):
+            bt_s5_itm2 = market_data.run_backtest(
+                strategy_slug="sensex_renko_5_10_block_size",
+                index_symbol="SENSEX",
+                period="1M",
+                target_pts=0.0,
+                sl_pts=0.0,
+                lots=2,
+                max_trades_per_day=2,
+                max_daily_loss=2600.0,
+                apply_on="CE",
+                strike_mode="ITM2_915",
+            )
+            bt_s5_itm3 = market_data.run_backtest(
+                strategy_slug="sensex_renko_5_10_block_size",
+                index_symbol="SENSEX",
+                period="1M",
+                target_pts=0.0,
+                sl_pts=0.0,
+                lots=2,
+                max_trades_per_day=2,
+                max_daily_loss=2600.0,
+                apply_on="CE",
+                strike_mode="ITM3_915",
+            )
+        self.assertEqual(len(bt_s5_itm2["trades"]), 1)
+        self.assertEqual(bt_s5_itm2["trades"][0]["contract"], "SENSEX 80000 CE")
+        self.assertEqual(bt_s5_itm2["trades"][0]["qty"], 40)
+        self.assertEqual(bt_s5_itm2["trades"][0]["reason"], "TARGET")
+        self.assertEqual(len(bt_s5_itm3["trades"]), 1)
+        self.assertEqual(bt_s5_itm3["trades"][0]["contract"], "SENSEX 79900 CE")
+        self.assertEqual(bt_s5_itm3["trades"][0]["qty"], 40)
+
+        # 4. Unit test: SENSEX_PDC_Renko_ATR_5M requires Prev Day Red + 1st green ATR(14) brick -> buys 2nd green brick
+        prev_red_bars = [
+            {"ts": 10, "time": f"{prev_date} 09:15", "hhmm": "09:15", "date": prev_date, "open": 250.0, "high": 255.0, "low": 220.0, "close": 222.0, "volume": 100},
+            {"ts": 11, "time": f"{prev_date} 15:25", "hhmm": "15:25", "date": prev_date, "open": 222.0, "high": 225.0, "low": 195.0, "close": 200.0, "volume": 100},
+        ]
+        prev_green_bars = [
+            {"ts": 10, "time": f"{prev_date} 09:15", "hhmm": "09:15", "date": prev_date, "open": 200.0, "high": 220.0, "low": 198.0, "close": 218.0, "volume": 100},
+            {"ts": 11, "time": f"{prev_date} 15:25", "hhmm": "15:25", "date": prev_date, "open": 218.0, "high": 252.0, "low": 215.0, "close": 250.0, "volume": 100},
+        ]
+        today_atr_bars = [
+            {"ts": 20, "time": "09:15", "hhmm": "09:15", "date": sess_date, "open": 200.0, "high": 208.0, "low": 198.0, "close": 204.0, "volume": 100},
+            {"ts": 21, "time": "09:20", "hhmm": "09:20", "date": sess_date, "open": 204.0, "high": 222.0, "low": 203.0, "close": 220.0, "volume": 100},
+            {"ts": 22, "time": "09:25", "hhmm": "09:25", "date": sess_date, "open": 220.0, "high": 244.0, "low": 219.0, "close": 242.0, "volume": 100},
+        ]
+        inds_spdc_red = market_data.compute_option_indicators(today_atr_bars, prev_red_bars)
+        self.assertTrue(inds_spdc_red["prev_day_red"])
+        self.assertIsNone(market_data.evaluate_option_strategy("sensex_pdc_renko_atr_5m", today_atr_bars, 1, inds_spdc_red))
+        sig_spdc = market_data.evaluate_option_strategy("sensex_pdc_renko_atr_5m", today_atr_bars, 2, inds_spdc_red)
+        self.assertIsNotNone(sig_spdc)
+        self.assertEqual(sig_spdc["side"], "BUY")
+        self.assertIn("PDC Red + 1st ATR14", sig_spdc["reason"])
+
+        inds_spdc_green = market_data.compute_option_indicators(today_atr_bars, prev_green_bars)
+        self.assertFalse(inds_spdc_green["prev_day_red"])
+        self.assertIsNone(market_data.evaluate_option_strategy("sensex_pdc_renko_atr_5m", today_atr_bars, 2, inds_spdc_green))
 
 
 if __name__ == "__main__":

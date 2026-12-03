@@ -14,6 +14,7 @@ import {
 import { apiRequest } from '../api/client';
 import { StrategyRecord } from '../types/trading';
 import { formatINR, formatSignedINR } from '../utils/formatting';
+import { getItmDepth, getStrategyDisplayMeta, ItmDepth, withItmDepth } from '../utils/strategyMeta';
 
 interface StrategiesPageProps {
   marketOpen?: boolean;
@@ -56,6 +57,7 @@ export const StrategiesPage: React.FC<StrategiesPageProps> = ({
   const [impFilename, setImpFilename] = useState('');
   const [impName, setImpName] = useState('');
   const [impIndex, setImpIndex] = useState<'NIFTY' | 'SENSEX'>('NIFTY');
+  const [impStrikeDepth, setImpStrikeDepth] = useState<ItmDepth>(1);
   const [impTimeframe, setImpTimeframe] = useState<'5m' | '15m' | '1h'>('5m');
   const [impApplyOn, setImpApplyOn] = useState<'BOTH' | 'CE' | 'PE'>('BOTH');
   const [impLots, setImpLots] = useState(2);
@@ -160,6 +162,25 @@ export const StrategiesPage: React.FC<StrategiesPageProps> = ({
     }
   };
 
+  const handleStrikeDepthChange = async (st: StrategyRecord, nextDepth: ItmDepth) => {
+    setFeedback(null);
+    const nextStrikeMode = withItmDepth(st.strike_mode, st.slug, nextDepth);
+    try {
+      await apiRequest(`/api/strategies/${st.slug}`, {
+        method: 'PATCH',
+        body: JSON.stringify({ strike_mode: nextStrikeMode }),
+      });
+      setFeedback({
+        type: 'ok',
+        text: `${st.name} strike set to ITM${nextDepth}.`,
+      });
+      await loadStrategies();
+      onRefreshParent();
+    } catch (err) {
+      setFeedback({ type: 'err', text: err instanceof Error ? err.message : 'Could not change strike depth' });
+    }
+  };
+
   const handleRunScan = async (st: StrategyRecord, forceExecute: boolean) => {
     setFeedback(null);
     try {
@@ -192,6 +213,7 @@ export const StrategiesPage: React.FC<StrategiesPageProps> = ({
           target_pts: editing.target_pts ?? 20,
           sl_pts: editing.sl_pts ?? 10,
           apply_on: editing.apply_on || 'BOTH',
+          strike_mode: editing.strike_mode || withItmDepth(undefined, editing.slug, 1),
           timeframe: editing.timeframe || '5m',
           force_exit_time: editing.force_exit_time || '15:10',
           max_trades_per_day: editing.max_trades_per_day || 2,
@@ -246,6 +268,7 @@ export const StrategiesPage: React.FC<StrategiesPageProps> = ({
           index_symbol: impIndex,
           timeframe: impTimeframe,
           apply_on: impApplyOn,
+          strike_mode: `ITM${impStrikeDepth}_915`,
           lots: impLots,
           target_pts: impTargetPts,
           sl_pts: impSlPts,
@@ -545,16 +568,8 @@ export const StrategiesPage: React.FC<StrategiesPageProps> = ({
             const todayWins = st.today_wins ?? 0;
             const todayLosses = st.today_losses ?? 0;
             const isPaused = st.mode === 'PAUSED';
-            const isAtrRenko = st.slug === 'renko_atr_5m' || st.slug === 'pdc_renko_atr_5m';
-            const isRenko =
-              isAtrRenko ||
-              st.slug === 'renko_2_blocks' ||
-              st.slug === 'renko_2_blocks_15m' ||
-              st.slug === 'renko_3_blocks' ||
-              st.slug === 'renko_3_blocks_15m' ||
-              st.slug === 'renko_3_10_block_size' ||
-              st.slug === 'renko_2_10_block_size' ||
-              ((st.target_pts ?? 0) <= 0 && (st.sl_pts ?? 0) <= 0);
+            const meta = getStrategyDisplayMeta(st);
+            const itmDepth = getItmDepth(st.strike_mode);
             const qty = st.lots * (st.index_symbol === 'NIFTY' ? 65 : 20);
             const totalWL = wins + losses;
             const winBarPct = totalWL > 0 ? Math.round((wins / totalWL) * 100) : 0;
@@ -617,22 +632,35 @@ export const StrategiesPage: React.FC<StrategiesPageProps> = ({
                     </div>
                   </div>
 
-                  {/* Row 2: Strategy Title + Quiet Unboxed Config Strip */}
+                  {/* Row 2: Strategy Title + Quiet Unboxed Config Strip with ITM1/2/3 Selector */}
                   <div className="mt-2">
                     <h2 className="truncate text-sm font-bold tracking-tight text-white">{st.name}</h2>
-                    <div className="mt-0.5 truncate font-mono text-[11px] text-slate-400 tabular-nums">
-                      {(st.timeframe || '5m').toUpperCase()} · {formatApplyShort(st.apply_on)} · {qty}q ·{' '}
-                      {isRenko ? (
-                        <span className="text-emerald-300">{isAtrRenko ? 'Red Close ATR14' : 'Red Close 10pt'}</span>
-                      ) : st.slug === 'orb_30m' && (st.sl_pts ?? 0) <= 0 ? (
-                        <span>
-                          +{st.target_pts ?? 30}/B/O Low
-                        </span>
-                      ) : (
-                        <span>
-                          +{st.target_pts ?? 20}/-{st.sl_pts ?? 10}
-                        </span>
-                      )}
+                    <div className="mt-1 flex flex-wrap items-center gap-x-1.5 gap-y-0.5 font-mono text-[10.5px] text-slate-400 tabular-nums">
+                      <select
+                        aria-label={`Strike depth for ${st.name}`}
+                        value={itmDepth}
+                        onChange={(e) => handleStrikeDepthChange(st, Number(e.target.value) as ItmDepth)}
+                        title="Select option strike depth (ITM1, ITM2, ITM3)"
+                        className="shrink-0 cursor-pointer rounded border border-slate-400/20 bg-slate-900/60 px-1 py-0.5 font-mono text-[10px] font-semibold text-sky-300 hover:border-sky-400/45 focus:border-emerald-400/50 focus:outline-none"
+                      >
+                        <option value={1} className="bg-[#070E20]">ITM1</option>
+                        <option value={2} className="bg-[#070E20]">ITM2</option>
+                        <option value={3} className="bg-[#070E20]">ITM3</option>
+                      </select>
+                      <span>
+                        {(st.timeframe || '5m').toUpperCase()} · {formatApplyShort(st.apply_on)} · {qty}q ·{' '}
+                        {meta.isRenko ? (
+                          <span className="text-emerald-300 whitespace-nowrap">{meta.renkoShortLabel}</span>
+                        ) : st.slug === 'orb_30m' && (st.sl_pts ?? 0) <= 0 ? (
+                          <span className="whitespace-nowrap">
+                            +{st.target_pts ?? 30}/B/O Low
+                          </span>
+                        ) : (
+                          <span className="whitespace-nowrap">
+                            +{st.target_pts ?? 20}/-{st.sl_pts ?? 10}
+                          </span>
+                        )}
+                      </span>
                     </div>
                   </div>
 
@@ -989,7 +1017,25 @@ export const StrategiesPage: React.FC<StrategiesPageProps> = ({
                     className="glass-input w-full rounded-lg px-2.5 py-2 font-mono text-xs text-white"
                   />
                 </div>
-                <div className="sm:col-span-2">
+                <div>
+                  <label htmlFor="edit-strike-mode" className="mb-1 block text-xs text-slate-400">Strike Depth</label>
+                  <select
+                    id="edit-strike-mode"
+                    value={getItmDepth(editing.strike_mode)}
+                    onChange={(e) =>
+                      setEditing({
+                        ...editing,
+                        strike_mode: withItmDepth(editing.strike_mode, editing.slug, Number(e.target.value) as ItmDepth),
+                      })
+                    }
+                    className="glass-input w-full rounded-lg px-2.5 py-2 font-mono text-xs text-sky-300"
+                  >
+                    <option value={1} className="bg-[#070E20]">ITM1 (1st ITM)</option>
+                    <option value={2} className="bg-[#070E20]">ITM2 (2nd ITM)</option>
+                    <option value={3} className="bg-[#070E20]">ITM3 (3rd ITM)</option>
+                  </select>
+                </div>
+                <div>
                   <label htmlFor="edit-max-loss" className="mb-1 block text-xs text-slate-400">Daily Loss Limit (₹)</label>
                   <input
                     id="edit-max-loss"
@@ -1082,7 +1128,7 @@ export const StrategiesPage: React.FC<StrategiesPageProps> = ({
                 />
               </div>
 
-              <div className="grid grid-cols-3 gap-3">
+              <div className="grid grid-cols-2 gap-3 sm:grid-cols-4">
                 <div>
                   <label className="mb-1 block text-xs text-slate-400">File Name (.py)</label>
                   <input
@@ -1113,6 +1159,19 @@ export const StrategiesPage: React.FC<StrategiesPageProps> = ({
                   >
                     <option value="NIFTY" className="bg-[#070E20]">NIFTY</option>
                     <option value="SENSEX" className="bg-[#070E20]">SENSEX</option>
+                  </select>
+                </div>
+                <div>
+                  <label htmlFor="imp-strike-depth" className="mb-1 block text-xs text-slate-400">Strike Depth</label>
+                  <select
+                    id="imp-strike-depth"
+                    value={impStrikeDepth}
+                    onChange={(e) => setImpStrikeDepth(Number(e.target.value) as ItmDepth)}
+                    className="glass-input w-full rounded-lg px-3 py-2 font-mono text-xs text-sky-300"
+                  >
+                    <option value={1} className="bg-[#070E20]">ITM1</option>
+                    <option value={2} className="bg-[#070E20]">ITM2</option>
+                    <option value={3} className="bg-[#070E20]">ITM3</option>
                   </select>
                 </div>
               </div>

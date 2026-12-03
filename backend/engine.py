@@ -1048,7 +1048,17 @@ class RequestHandler(BaseHTTPRequestHandler):
                 interval = qs.get("interval", ["5m"])[0]
                 rng = qs.get("range", ["1d"])[0]
                 anchor = qs.get("anchor", ["09:15"])[0]
-                self._send_json(200, market_data.get_option_ohlc_candles(idx, strike, opt_type, interval, rng, anchor_hhmm=anchor))
+                itm_raw = qs.get("itm", ["1"])[0]
+                try:
+                    itm_depth = min(3, max(1, int(itm_raw)))
+                except Exception:
+                    itm_depth = 1
+                self._send_json(
+                    200,
+                    market_data.get_option_ohlc_candles(
+                        idx, strike, opt_type, interval, rng, anchor_hhmm=anchor, itm_depth=itm_depth
+                    ),
+                )
                 return
 
             if path == "/api/brokers/zerodha/login-url":
@@ -1877,7 +1887,9 @@ class RequestHandler(BaseHTTPRequestHandler):
                             float(body.get("target_pts", 20.0)),
                             float(body.get("sl_pts", 10.0)),
                             str(body.get("apply_on", "BOTH")).upper(),
-                            str(body.get("strike_mode", "ITM1_915")).upper(),
+                            market_data.format_strike_mode(
+                                *market_data.parse_strike_mode(str(body.get("strike_mode", "ITM1_915")), slug)
+                            ),
                             str(body.get("force_exit_time", "15:10")),
                             min(2, max(1, int(body.get("max_trades_per_day", 2) or 2))),
                             str(body.get("no_trade_start", "11:00")),
@@ -2042,6 +2054,9 @@ class RequestHandler(BaseHTTPRequestHandler):
                     target_pct = float(body.get("target_pct", target_pts))
                     sl_pct = float(body.get("sl_pct", sl_pts))
                     apply_on = str(body.get("apply_on", st["apply_on"] or "BOTH")).upper()
+                    raw_strike_mode = str(body.get("strike_mode", st["strike_mode"] or "ITM1_915"))
+                    itm_d, sm_anchor = market_data.parse_strike_mode(raw_strike_mode, slug)
+                    strike_mode = market_data.format_strike_mode(itm_d, sm_anchor)
                     force_exit_time = str(body.get("force_exit_time", st["force_exit_time"] or "15:10"))
                     max_trades_per_day = min(2, max(1, int(body.get("max_trades_per_day", st["max_trades_per_day"] or 2) or 2)))
                     no_trade_start = str(body.get("no_trade_start", st["no_trade_start"] or "11:00"))
@@ -2055,13 +2070,13 @@ class RequestHandler(BaseHTTPRequestHandler):
                         """
                         UPDATE strategies
                         SET mode = ?, lots = ?, target_pct = ?, sl_pct = ?, target_pts = ?, sl_pts = ?,
-                            apply_on = ?, force_exit_time = ?, max_trades_per_day = ?, no_trade_start = ?,
+                            apply_on = ?, strike_mode = ?, force_exit_time = ?, max_trades_per_day = ?, no_trade_start = ?,
                             no_trade_end = ?, max_daily_loss = ?, index_symbol = ?, timeframe = ?, code_text = ?, updated_at = ?
                         WHERE user_id = ? AND slug = ?
                         """,
                         (
                             mode, lots, target_pct, sl_pct, target_pts, sl_pts,
-                            apply_on, force_exit_time, max_trades_per_day, no_trade_start,
+                            apply_on, strike_mode, force_exit_time, max_trades_per_day, no_trade_start,
                             no_trade_end, max_daily_loss, index_symbol, timeframe, code_text, db.now_ist_iso(), user_id, slug,
                         ),
                     )
@@ -2070,7 +2085,7 @@ class RequestHandler(BaseHTTPRequestHandler):
                         user_id,
                         "INFO",
                         slug,
-                        f"Strategy updated · mode {mode} · {lots} lot(s) · TGT +{target_pts:.0f} pts · SL -{sl_pts:.0f} pts · Exit {force_exit_time}",
+                        f"Strategy updated · mode {mode} · ITM{itm_d} · {lots} lot(s) · TGT +{target_pts:.0f} pts · SL -{sl_pts:.0f} pts · Exit {force_exit_time}",
                     )
                     conn.commit()
                     updated = dict(conn.execute("SELECT * FROM strategies WHERE user_id = ? AND slug = ?", (user_id, slug)).fetchone())
@@ -2438,7 +2453,8 @@ def _warm_option_subscriptions() -> int:
             continue
         atm = market_data.get_atm_strike(spot, idx)
         step = int(cfg["step"])
-        for strike in (atm - step, atm, atm + step):
+        for offset in range(-3, 4):
+            strike = atm + offset * step
             for opt_type in ("CE", "PE"):
                 resolved = brokers.instrument_master.resolve_option_contract(idx, strike, opt_type)
                 tok = str(resolved.get("symbol_token") or "").strip()
@@ -2661,9 +2677,12 @@ def _execute_strategy_scan(conn, user_id: int, slug: str, body: dict) -> tuple[i
     if not scan_res["triggered"] or not scan_res["chosen"]:
         anchor_lbl = scan_res.get("anchor_hhmm", "09:15")
         anchor_px = scan_res.get("spot_anchor_close", scan_res["spot_915_close"])
+        itm_d = scan_res.get("itm_depth", 1)
+        sel_ce = scan_res.get("selected_ce", scan_res["itm1_ce"])
+        sel_pe = scan_res.get("selected_pe", scan_res["itm1_pe"])
         msg = (
             f"Live scan {idx} ({tf}) ({anchor_lbl} spot {anchor_px:.2f} · "
-            f"ITM1 {scan_res['itm1_ce']} CE / {scan_res['itm1_pe']} PE) · No entry trigger"
+            f"ITM{itm_d} {sel_ce} CE / {sel_pe} PE) · No entry trigger"
         )
         db.add_log(conn, user_id, "INFO", slug, msg)
         conn.commit()

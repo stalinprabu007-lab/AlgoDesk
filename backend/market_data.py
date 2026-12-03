@@ -621,28 +621,64 @@ def get_atm_strike(spot: float, index_symbol: str) -> int:
     return int(round(spot / step) * step)
 
 
+def parse_strike_mode(strike_mode: str | None = None, slug: str = "") -> tuple[int, str]:
+    """
+    Parses a strike_mode like 'ITM1_915', 'ITM2_915', 'ITM3_930', or 'ITM2' into (depth, anchor_hhmm).
+    """
+    s = str(strike_mode or "").strip().upper()
+    depth = 1
+    if "ITM3" in s or s == "3":
+        depth = 3
+    elif "ITM2" in s or s == "2":
+        depth = 2
+    if "915" in s:
+        anchor = "09:15"
+    elif "930" in s or slug == "nifty_breakout_bot":
+        anchor = "09:30"
+    else:
+        anchor = "09:15"
+    return depth, anchor
+
+
+def format_strike_mode(depth: int = 1, anchor_hhmm: str = "09:15") -> str:
+    safe_depth = min(3, max(1, int(depth or 1)))
+    suffix = "930" if anchor_hhmm == "09:30" else "915"
+    return f"ITM{safe_depth}_{suffix}"
+
+
+def select_itm_strikes(spot_anchor: float, index_symbol: str, depth: int = 1) -> dict[str, int]:
+    """
+    Selects Nth In-The-Money (ITM1, ITM2, ITM3) Call and Put strikes based on anchor spot close.
+    Example (NIFTY step 50, spot 24356.15):
+      ITM1: CE = 24350, PE = 24400
+      ITM2: CE = 24300, PE = 24450
+      ITM3: CE = 24250, PE = 24500
+    """
+    step = INDEX_CONFIG[index_symbol.upper()]["step"]
+    if spot_anchor <= 0:
+        return {"CE": 0, "PE": 0}
+    safe_depth = min(3, max(1, int(depth or 1)))
+    shift = (safe_depth - 1) * step
+
+    ce_floor = int(math.floor(spot_anchor / step) * step)
+    if abs(spot_anchor - ce_floor) < 1e-6:
+        ce_itm1 = ce_floor - step
+    else:
+        ce_itm1 = ce_floor
+
+    pe_ceil = int(math.ceil(spot_anchor / step) * step)
+    if abs(pe_ceil - spot_anchor) < 1e-6:
+        pe_itm1 = pe_ceil + step
+    else:
+        pe_itm1 = pe_ceil
+    return {"CE": ce_itm1 - shift, "PE": pe_itm1 + shift}
+
+
 def select_itm1_strikes(spot_915: float, index_symbol: str) -> dict[str, int]:
     """
     Selects 1st In-The-Money (ITM1) Call and Put strikes based on the 09:15 AM 5-min spot close.
-    Example (NIFTY step 50):
-      spot 24356.15 -> ITM1 CE = 24350, ITM1 PE = 24400
-      spot 23869.50 -> ITM1 CE = 23850, ITM1 PE = 23900
     """
-    step = INDEX_CONFIG[index_symbol.upper()]["step"]
-    if spot_915 <= 0:
-        return {"CE": 0, "PE": 0}
-    ce_floor = int(math.floor(spot_915 / step) * step)
-    if abs(spot_915 - ce_floor) < 1e-6:
-        ce_strike = ce_floor - step
-    else:
-        ce_strike = ce_floor
-
-    pe_ceil = int(math.ceil(spot_915 / step) * step)
-    if abs(pe_ceil - spot_915) < 1e-6:
-        pe_strike = pe_ceil + step
-    else:
-        pe_strike = pe_ceil
-    return {"CE": ce_strike, "PE": pe_strike}
+    return select_itm_strikes(spot_915, index_symbol, depth=1)
 
 
 def extract_anchor_spot(spot_candles: list[dict], fallback_spot: float, anchor_hhmm: str = "09:15") -> float:
@@ -1033,6 +1069,7 @@ def get_option_ohlc_candles(
     interval: str = "5m",
     range_str: str = "1d",
     anchor_hhmm: str = "09:15",
+    itm_depth: int = 1,
 ) -> dict:
     idx = index_symbol.upper()
     if idx not in ("NIFTY", "SENSEX"):
@@ -1041,6 +1078,7 @@ def get_option_ohlc_candles(
     safe_interval = interval if interval in ("5m", "15m", "1h", "1d") else "5m"
     safe_range = range_str if range_str in ("1d", "5d", "1mo") else "1d"
     safe_anchor = "09:30" if anchor_hhmm == "09:30" else "09:15"
+    safe_depth = min(3, max(1, int(itm_depth or 1)))
     fetch_range = "5d" if safe_range == "1d" and safe_interval in ("5m", "15m") else safe_range
     if safe_interval == "1h" and safe_range == "1d":
         fetch_range = "5d"
@@ -1090,9 +1128,10 @@ def get_option_ohlc_candles(
 
     spot_915 = extract_anchor_spot(cur_spot_candles, spot, "09:15")
     spot_anchor = extract_anchor_spot(cur_spot_candles, spot, safe_anchor)
-    itm1 = select_itm1_strikes(spot_anchor, idx)
+    itm1 = select_itm_strikes(spot_anchor, idx, depth=1)
+    itm_selected = select_itm_strikes(spot_anchor, idx, depth=safe_depth)
     opt_up = option_type.upper() if option_type.upper() in ("CE", "PE") else "CE"
-    resolved_strike = strike if strike else itm1[opt_up]
+    resolved_strike = strike if strike else itm_selected[opt_up]
     t_base = time_to_expiry_years(idx)
     bar_mins = 15 if safe_interval == "15m" else (60 if safe_interval == "1h" else 5)
 
@@ -1236,8 +1275,11 @@ def get_option_ohlc_candles(
         "spot": spot,
         "spot_915_close": round(spot_915, 2),
         "spot_anchor_close": round(spot_anchor, 2),
+        "itm_depth": safe_depth,
         "itm1_ce": itm1["CE"],
         "itm1_pe": itm1["PE"],
+        "selected_ce": itm_selected["CE"],
+        "selected_pe": itm_selected["PE"],
         "vix": vix_price,
         "fetched_at": spot_data.get("fetched_at", ""),
         "indicators": {
@@ -1314,26 +1356,29 @@ _SAFE_BUILTINS = {
 RENKO_ATR_SLUGS = (
     "renko_atr_5m",
     "pdc_renko_atr_5m",
+    "sensex_pdc_renko_atr_5m",
 )
 
 RENKO_BUILTIN_SLUGS = (
-    "renko_2_blocks",
     "renko_2_blocks_15m",
-    "renko_3_blocks",
     "renko_3_blocks_15m",
     "renko_3_10_block_size",
     "renko_2_10_block_size",
     "renko_atr_5m",
     "pdc_renko_atr_5m",
+    "sensex_renko_5_10_block_size",
+    "sensex_pdc_renko_atr_5m",
 )
 
 
 def renko_required_green_blocks(slug: str) -> int:
+    if slug == "sensex_renko_5_10_block_size":
+        return 6
     if slug in ("renko_3_10_block_size", "renko_atr_5m"):
         return 4
     if slug == "renko_2_10_block_size":
         return 3
-    if slug in ("renko_2_blocks", "renko_2_blocks_15m", "pdc_renko_atr_5m"):
+    if slug in ("renko_2_blocks_15m", "pdc_renko_atr_5m", "sensex_pdc_renko_atr_5m"):
         return 2
     return 3
 
@@ -1343,14 +1388,14 @@ _BUILTIN_HEADERS = {
     "orm_breakout_15m": "# orm_breakout_15m.py — 15m ORM Breakout",
     "nifty_breakout_bot": "# nifty_breakout_bot.py — 5m Nifty 9:30 Breakout",
     "orb_30m": "# orb_30m.py — ORB_30M",
-    "renko_3_blocks": "# renko_3_blocks.py — 5m Nifty ITM1 Renko 3 Green Blocks",
-    "renko_2_blocks": "# renko_2_blocks.py — 5m Nifty ITM1 Renko 2 Green Blocks",
     "renko_3_blocks_15m": "# renko_3_blocks_15m.py — 15m Nifty ITM1 Renko 3 Green Blocks",
     "renko_2_blocks_15m": "# renko_2_blocks_15m.py — 15m Nifty ITM1 Renko 2 Green Blocks",
     "renko_3_10_block_size": "# renko_3_10_block_size.py — Renko_3_10-Block Size",
     "renko_2_10_block_size": "# renko_2_10_block_size.py — Renko_2_10-Block Size",
     "renko_atr_5m": "# renko_atr_5m.py — Renko_ATR_5M",
     "pdc_renko_atr_5m": "# pdc_renko_atr_5m.py — PDC_Renko_ATR_5M",
+    "sensex_renko_5_10_block_size": "# sensex_renko_5_10_block_size.py — SENSEX_Renko_5_10-Block Size",
+    "sensex_pdc_renko_atr_5m": "# sensex_pdc_renko_atr_5m.py — SENSEX_PDC_Renko_ATR_5M",
 }
 
 
@@ -1558,7 +1603,7 @@ def evaluate_option_strategy(
         up_to_prev = [b for b in bricks if b["bar_idx"] < idx_bar]
         allow_active_streak = bool((params or {}).get("allow_active_streak"))
 
-        if slug == "pdc_renko_atr_5m":
+        if slug in ("pdc_renko_atr_5m", "sensex_pdc_renko_atr_5m"):
             if not indicators.get("prev_day_red"):
                 return None
             if len(up_to_cur) < 2 or up_to_cur[0]["dir"] != 1 or up_to_cur[1]["dir"] != 1:
@@ -1593,6 +1638,8 @@ def evaluate_option_strategy(
         if crossed_threshold or active_streak_ok:
             if slug == "renko_atr_5m":
                 reason_str = f"3 continuous ATR14 ({brick_sz:.2f}pt) Green Renko blocks -> 4th green block entry ({cur_consec} active) @ {cur['close']:.2f}"
+            elif slug == "sensex_renko_5_10_block_size":
+                reason_str = f"5 continuous 10pt Green Renko blocks -> 6th green block entry ({cur_consec} active) @ {cur['close']:.2f}"
             elif slug == "renko_3_10_block_size":
                 reason_str = f"3 continuous 10pt Green Renko blocks -> 4th green block entry ({cur_consec} active) @ {cur['close']:.2f}"
             elif slug == "renko_2_10_block_size":
@@ -1646,7 +1693,7 @@ def scan_live_option_signals(
     now_dt: datetime | None = None,
 ) -> dict:
     """
-    Evaluates Both ITM1 CE and ITM1 PE (selected from 09:15 or 09:30 anchor close) on their 5m or 15m option charts.
+    Evaluates Both ITM1/2/3 CE and PE (selected from 09:15 or 09:30 anchor close) on their 5m or 15m option charts.
     During live market hours, enforces today's session date and strictly completed candles before triggering.
     """
     cur_now = now_dt or datetime.now(IST)
@@ -1656,9 +1703,12 @@ def scan_live_option_signals(
     idx = index_symbol.upper() if index_symbol.upper() in ("NIFTY", "SENSEX") else "NIFTY"
     safe_tf = timeframe if timeframe in ("5m", "15m", "1h") else "5m"
     bar_mins = 15 if safe_tf == "15m" else (60 if safe_tf == "1h" else 5)
-    anchor = "09:30" if (strike_mode == "ITM1_930" or slug == "nifty_breakout_bot") else "09:15"
+    itm_depth, anchor = parse_strike_mode(strike_mode, slug)
     sides = ["CE", "PE"] if apply_on.upper() == "BOTH" else [apply_on.upper()]
-    charts = {opt: get_option_ohlc_candles(idx, None, opt, interval=safe_tf, range_str="1d", anchor_hhmm=anchor) for opt in sides}
+    charts = {
+        opt: get_option_ohlc_candles(idx, None, opt, interval=safe_tf, range_str="1d", anchor_hhmm=anchor, itm_depth=itm_depth)
+        for opt in sides
+    }
     ref_chart = charts[sides[0]]
     candles_ref = ref_chart["candles"]
     last_hhmm = cur_now.strftime("%H:%M") if market_open_now else (candles_ref[-1]["hhmm"] if candles_ref else cur_now.strftime("%H:%M"))
@@ -1671,8 +1721,11 @@ def scan_live_option_signals(
             "spot_915_close": ref_chart["spot_915_close"],
             "spot_anchor_close": ref_chart.get("spot_anchor_close", ref_chart["spot_915_close"]),
             "anchor_hhmm": anchor,
+            "itm_depth": itm_depth,
             "itm1_ce": ref_chart["itm1_ce"],
             "itm1_pe": ref_chart["itm1_pe"],
+            "selected_ce": ref_chart.get("selected_ce", ref_chart["itm1_ce"]),
+            "selected_pe": ref_chart.get("selected_pe", ref_chart["itm1_pe"]),
             "last_hhmm": last_hhmm,
             "in_ntz": is_in_no_trade_zone(last_hhmm, ntz_start, ntz_end),
         }
@@ -1790,8 +1843,11 @@ def scan_live_option_signals(
             "spot_915_close": ref_chart["spot_915_close"],
             "spot_anchor_close": ref_chart.get("spot_anchor_close", ref_chart["spot_915_close"]),
             "anchor_hhmm": anchor,
+            "itm_depth": itm_depth,
             "itm1_ce": ref_chart["itm1_ce"],
             "itm1_pe": ref_chart["itm1_pe"],
+            "selected_ce": ref_chart.get("selected_ce", ref_chart["itm1_ce"]),
+            "selected_pe": ref_chart.get("selected_pe", ref_chart["itm1_pe"]),
             "last_hhmm": last_hhmm,
             "in_ntz": is_in_no_trade_zone(last_hhmm, ntz_start, ntz_end),
         }
@@ -1807,7 +1863,7 @@ def scan_live_option_signals(
                     "option_type": opt,
                     "strike": ch["strike"],
                     "contract_symbol": ch["contract_symbol"],
-                    "reason": f"Paper validation entry on ITM1 {opt} ({anchor} spot {ref_chart.get('spot_anchor_close', ref_chart['spot_915_close']):.2f})",
+                    "reason": f"Paper validation entry on ITM{itm_depth} {opt} ({anchor} spot {ref_chart.get('spot_anchor_close', ref_chart['spot_915_close']):.2f})",
                     "strength": momentum,
                     "ltp": last_c["close"] if last_c else ref_chart["spot"],
                 }
@@ -1818,8 +1874,11 @@ def scan_live_option_signals(
             "spot_915_close": ref_chart["spot_915_close"],
             "spot_anchor_close": ref_chart.get("spot_anchor_close", ref_chart["spot_915_close"]),
             "anchor_hhmm": anchor,
+            "itm_depth": itm_depth,
             "itm1_ce": ref_chart["itm1_ce"],
             "itm1_pe": ref_chart["itm1_pe"],
+            "selected_ce": ref_chart.get("selected_ce", ref_chart["itm1_ce"]),
+            "selected_pe": ref_chart.get("selected_pe", ref_chart["itm1_pe"]),
             "last_hhmm": last_hhmm,
             "in_ntz": is_in_no_trade_zone(last_hhmm, ntz_start, ntz_end),
         }
@@ -1831,8 +1890,11 @@ def scan_live_option_signals(
         "spot_915_close": ref_chart["spot_915_close"],
         "spot_anchor_close": ref_chart.get("spot_anchor_close", ref_chart["spot_915_close"]),
         "anchor_hhmm": anchor,
+        "itm_depth": itm_depth,
         "itm1_ce": ref_chart["itm1_ce"],
         "itm1_pe": ref_chart["itm1_pe"],
+        "selected_ce": ref_chart.get("selected_ce", ref_chart["itm1_ce"]),
+        "selected_pe": ref_chart.get("selected_pe", ref_chart["itm1_pe"]),
         "last_hhmm": last_hhmm,
         "in_ntz": is_in_no_trade_zone(last_hhmm, ntz_start, ntz_end),
     }
@@ -1901,7 +1963,7 @@ def run_backtest(
     cfg = INDEX_CONFIG[idx]
     qty = max(1, lots) * cfg["lot_size"]
     intraday_tf = "15m" if timeframe == "15m" else "5m"
-    anchor = "09:30" if (strike_mode == "ITM1_930" or strategy_slug == "nifty_breakout_bot") else "09:15"
+    itm_depth, anchor = parse_strike_mode(strike_mode, strategy_slug)
 
     period_map = {
         "1M": ("1mo", intraday_tf),
@@ -1956,7 +2018,7 @@ def run_backtest(
             c_next = candles[i + 1]
             vix_val = vix_by_date.get(c_cur["date"], default_vix)
             iv = max(0.09, vix_val / 100.0)
-            itm1 = select_itm1_strikes(c_cur["close"], idx)
+            itm1 = select_itm_strikes(c_cur["close"], idx, depth=itm_depth)
             opt_type = "CE" if c_cur["close"] >= c_cur["open"] else "PE"
             strike = itm1[opt_type]
             entry_opt = round(black_scholes(c_cur["close"], strike, 4.0 / 365.0, 0.065, iv, opt_type)["price"] + slippage_pts, 2)
@@ -2022,7 +2084,7 @@ def run_backtest(
             vix_val = vix_by_date.get(sess_date, default_vix)
             iv = max(0.09, vix_val / 100.0)
             spot_anchor = extract_anchor_spot(sess_candles, sess_candles[0]["close"], anchor)
-            itm1 = select_itm1_strikes(spot_anchor, idx)
+            itm1 = select_itm_strikes(spot_anchor, idx, depth=itm_depth)
 
             opt_series: dict[str, list[dict]] = {}
             opt_inds: dict[str, dict] = {}
@@ -2234,7 +2296,7 @@ def run_backtest(
         replay_contract = last_replay_meta["contract"]
         replay_indicators = last_replay_meta["indicators"]
     else:
-        replay_opt = get_option_ohlc_candles(idx, None, "CE", interval=intraday_tf, range_str="1d", anchor_hhmm=anchor)
+        replay_opt = get_option_ohlc_candles(idx, None, "CE", interval=intraday_tf, range_str="1d", anchor_hhmm=anchor, itm_depth=itm_depth)
         replay_date = replay_opt["candles"][-1]["date"] if replay_opt["candles"] else ""
         replay_candles = replay_opt["candles"]
         replay_contract = replay_opt["contract_symbol"]
@@ -2244,6 +2306,8 @@ def run_backtest(
         "strategy_slug": strategy_slug,
         "index_symbol": idx,
         "timeframe": intraday_tf,
+        "strike_mode": format_strike_mode(itm_depth, anchor),
+        "itm_depth": itm_depth,
         "period": period.upper(),
         "target_pts": target_pts,
         "sl_pts": sl_pts,

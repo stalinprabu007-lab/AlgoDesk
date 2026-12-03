@@ -4,6 +4,7 @@ import { apiRequest } from '../api/client';
 import { BacktestResult, StrategyRecord } from '../types/trading';
 import { formatINR, formatSignedINR } from '../utils/formatting';
 import { exportBacktestReportPdf } from '../utils/pdfReport';
+import { getItmDepth, getStrikeAnchor, getStrategyDisplayMeta, ItmDepth, withItmDepth } from '../utils/strategyMeta';
 import { EquityCurveChart } from '../components/EquityCurveChart';
 import { CandlestickChart } from '../components/CandlestickChart';
 
@@ -15,6 +16,7 @@ interface BacktestPageProps {
 export const BacktestPage: React.FC<BacktestPageProps> = ({ strategies, initialSlug }) => {
   const [selectedSlug, setSelectedSlug] = useState(initialSlug || strategies[0]?.slug || 'orb_breakout');
   const [period, setPeriod] = useState<'1M' | '3M' | '6M' | '1Y'>('1M');
+  const [itmDepth, setItmDepth] = useState<ItmDepth>(1);
   const [targetPts, setTargetPts] = useState(20);
   const [slPts, setSlPts] = useState(10);
   const [lots, setLots] = useState(2);
@@ -27,21 +29,8 @@ export const BacktestPage: React.FC<BacktestPageProps> = ({ strategies, initialS
   const [showRules, setShowRules] = useState(false);
 
   const activeStrategy = strategies.find((s) => s.slug === selectedSlug) || strategies[0];
-  const isRenko2 = selectedSlug === 'renko_2_blocks' || selectedSlug === 'renko_2_blocks_15m';
-  const isRenko3_10 = selectedSlug === 'renko_3_10_block_size';
-  const isRenko2_10 = selectedSlug === 'renko_2_10_block_size';
-  const isRenkoAtr5m = selectedSlug === 'renko_atr_5m';
-  const isPdcRenkoAtr5m = selectedSlug === 'pdc_renko_atr_5m';
-  const isAtrRenko = isRenkoAtr5m || isPdcRenkoAtr5m;
-  const isOrb30m = selectedSlug === 'orb_30m';
-  const isRenko =
-    isRenko2 ||
-    isRenko3_10 ||
-    isRenko2_10 ||
-    isAtrRenko ||
-    selectedSlug === 'renko_3_blocks' ||
-    selectedSlug === 'renko_3_blocks_15m' ||
-    (activeStrategy ? (activeStrategy.target_pts ?? 0) <= 0 && (activeStrategy.sl_pts ?? 0) <= 0 : false);
+  const meta = getStrategyDisplayMeta(activeStrategy, selectedSlug);
+  const { isRenko, isAtrRenko, isOrb30m } = meta;
 
   useEffect(() => {
     if (initialSlug) {
@@ -54,15 +43,22 @@ export const BacktestPage: React.FC<BacktestPageProps> = ({ strategies, initialS
       setTargetPts(activeStrategy.target_pts ?? 20);
       setSlPts(activeStrategy.sl_pts ?? 10);
       setLots(activeStrategy.lots || 2);
+      setItmDepth(getItmDepth(activeStrategy.strike_mode));
     }
   }, [selectedSlug]);
 
-  const executeBacktest = async (overrideTarget?: number, overrideSl?: number, overrideLots?: number) => {
+  const executeBacktest = async (
+    overrideTarget?: number,
+    overrideSl?: number,
+    overrideLots?: number,
+    overrideItm?: ItmDepth
+  ) => {
     setRunning(true);
     setError('');
     const tPts = overrideTarget ?? activeStrategy?.target_pts ?? targetPts;
     const sPts = overrideSl ?? activeStrategy?.sl_pts ?? slPts;
     const lts = overrideLots ?? activeStrategy?.lots ?? lots;
+    const depth = overrideItm ?? itmDepth;
     try {
       const res = await apiRequest<BacktestResult>('/api/backtest', {
         method: 'POST',
@@ -70,7 +66,7 @@ export const BacktestPage: React.FC<BacktestPageProps> = ({ strategies, initialS
           strategy_slug: selectedSlug,
           index_symbol: activeStrategy?.index_symbol || 'NIFTY',
           timeframe: activeStrategy?.timeframe || '5m',
-          strike_mode: activeStrategy?.strike_mode || 'ITM1_915',
+          strike_mode: withItmDepth(activeStrategy?.strike_mode, selectedSlug, depth),
           period,
           target_pts: tPts,
           sl_pts: sPts,
@@ -94,7 +90,8 @@ export const BacktestPage: React.FC<BacktestPageProps> = ({ strategies, initialS
   };
 
   useEffect(() => {
-    executeBacktest(activeStrategy?.target_pts ?? 20, activeStrategy?.sl_pts ?? 10, activeStrategy?.lots || 2);
+    const initialItm = getItmDepth(activeStrategy?.strike_mode);
+    executeBacktest(activeStrategy?.target_pts ?? 20, activeStrategy?.sl_pts ?? 10, activeStrategy?.lots || 2, initialItm);
   }, [selectedSlug]);
 
   const handleExportCsv = () => {
@@ -209,6 +206,24 @@ export const BacktestPage: React.FC<BacktestPageProps> = ({ strategies, initialS
             </div>
           </div>
 
+          <div>
+            <div className="mb-1.5 text-[11px] font-medium uppercase tracking-wider text-slate-400">Strike Depth</div>
+            <div className="grid grid-cols-3 gap-1 rounded-lg border border-slate-400/15 bg-[#050C1B]/75 p-1">
+              {([1, 2, 3] as const).map((d) => (
+                <button
+                  key={d}
+                  type="button"
+                  onClick={() => setItmDepth(d)}
+                  className={`rounded-md py-1.5 font-mono text-xs font-semibold transition-colors ${
+                    itmDepth === d ? 'mint-gloss-btn' : 'text-slate-400 hover:text-white'
+                  }`}
+                >
+                  ITM{d}
+                </button>
+              ))}
+            </div>
+          </div>
+
           {!isRenko && (
             <>
               <div>
@@ -282,18 +297,7 @@ export const BacktestPage: React.FC<BacktestPageProps> = ({ strategies, initialS
                     <div className="rounded border border-emerald-400/20 bg-emerald-400/10 p-2 text-slate-300 leading-relaxed">
                       <span className="font-semibold text-emerald-300">Dynamic Exit:</span>{' '}
                       {isAtrRenko ? 'ATR(14)' : '10-pt'} option blocks ·{' '}
-                      {isRenkoAtr5m
-                        ? 'After 3 continuous green blocks, enter on 4th green block'
-                        : isPdcRenkoAtr5m
-                        ? 'If previous day candle closes red & current day 1st block is green, buy 2nd green block'
-                        : isRenko3_10
-                        ? 'After 3 continuous green blocks, enter on 4th green block'
-                        : isRenko2_10
-                        ? 'After 2 continuous green blocks, enter on 3rd green block'
-                        : isRenko2
-                        ? 'Once green block comes, enter 2nd green block'
-                        : 'Buy 4th block after 3 continuous green blocks'}{' '}
-                      · Exit Target &amp; SL on 1st Red block close.
+                      {meta.renkoBacktestDesc} · Exit Target &amp; SL on 1st Red block close.
                     </div>
                   )}
                   {isOrb30m && (
@@ -307,8 +311,8 @@ export const BacktestPage: React.FC<BacktestPageProps> = ({ strategies, initialS
                       Chart:{' '}
                       <span className="text-slate-200">
                         {activeStrategy.apply_on === 'BOTH' ? 'Both CE & PE' : activeStrategy.apply_on || 'Both CE & PE'} ·{' '}
-                        {activeStrategy.timeframe || '5m'} ITM1 (
-                        {activeStrategy.strike_mode === 'ITM1_930' || selectedSlug === 'nifty_breakout_bot' ? '09:30' : '09:15'})
+                        {activeStrategy.timeframe || '5m'} ITM{itmDepth} (
+                        {getStrikeAnchor(activeStrategy.strike_mode, selectedSlug)})
                       </span>
                     </div>
                     <div>

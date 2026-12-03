@@ -18,6 +18,8 @@ LEGACY_DEFAULT_SLUGS = (
     "supertrend_momo",
     "ema_crossover_vwap",
     "prev_day_hl",
+    "renko_3_blocks",
+    "renko_2_blocks",
 )
 
 DEFAULT_STRATEGIES = [
@@ -193,120 +195,6 @@ def evaluate_signal(option_candles, indicators, params):
             "entry_at": "open",
             "sl_price": sl_low,
             "reason": f"5m close ({prev['close']:.2f}) > 30m High ({orb_30m_high:.2f}) -> enter next candle · SL Low {sl_low:.2f} · +30 TGT",
-        }
-    return None
-''',
-    },
-    {
-        "slug": "renko_3_blocks",
-        "name": "Renko 3 Blocks",
-        "index_symbol": "NIFTY",
-        "filename": "renko_3_blocks.py",
-        "description": "5m Nifty ITM1 CE/PE (09:15 close, no 09:15 high mark). 10-pt Renko blocks: 3 continuous green blocks -> buy 4th block. Exits Target/SL once a red block closes. 2 lots · ₹2,600 cap.",
-        "mode": "PAPER",
-        "lots": 2,
-        "target_pct": 0.0,
-        "sl_pct": 0.0,
-        "target_pts": 0.0,
-        "sl_pts": 0.0,
-        "apply_on": "BOTH",
-        "strike_mode": "ITM1_915",
-        "force_exit_time": "15:10",
-        "max_trades_per_day": 2,
-        "no_trade_start": "11:00",
-        "no_trade_end": "13:00",
-        "max_daily_loss": 2600.0,
-        "timeframe": "5m",
-        "code_text": '''# renko_3_blocks.py — 5m Nifty ITM1 Renko 3 Green Blocks Breakout (10-pt Block Size) · 2 Lots
-BLOCK_SIZE = 10.0
-
-def evaluate_signal(option_candles, indicators, params):
-    """
-    Underlying: Nifty 50 | Strike: ITM1 (09:15 close) | Do NOT mark 09:15 high
-    Renko Block Size: 10 points on Option chart (CE & PE)
-    Entry: Continuous 3 green blocks -> Buy at start of 4th block (Aggressive Limit)
-    Exit: Both Target & SL exit once 1st Red block closes (or ₹2,600 max daily loss / 15:10 exit)
-    """
-    if len(option_candles) < 2:
-        return None
-    bricks = indicators.get("renko_bricks") or []
-    if len(bricks) < 3:
-        return None
-    last_bar_idx = len(option_candles) - 1
-    prev_bricks = [b for b in bricks if b["bar_idx"] < last_bar_idx]
-    prev_consec = 0
-    for b in reversed(prev_bricks):
-        if b["dir"] == 1:
-            prev_consec += 1
-        else:
-            break
-    cur_consec = 0
-    for b in reversed(bricks):
-        if b["dir"] == 1:
-            cur_consec += 1
-        else:
-            break
-    if prev_consec < 3 <= cur_consec:
-        return {
-            "side": "BUY",
-            "reason": f"3 continuous 10pt Green Renko blocks -> Buy 4th block @ {option_candles[-1]['close']:.2f}",
-        }
-    return None
-''',
-    },
-    {
-        "slug": "renko_2_blocks",
-        "name": "Renko 2 Blocks",
-        "index_symbol": "NIFTY",
-        "filename": "renko_2_blocks.py",
-        "description": "5m Nifty ITM1 CE/PE (09:15 close, no 09:15 high mark). 10-pt Renko blocks: once green block comes, 2nd green block entry. Exits Target/SL once a red candle closes. 2 lots · ₹2,600 cap.",
-        "mode": "PAPER",
-        "lots": 2,
-        "target_pct": 0.0,
-        "sl_pct": 0.0,
-        "target_pts": 0.0,
-        "sl_pts": 0.0,
-        "apply_on": "BOTH",
-        "strike_mode": "ITM1_915",
-        "force_exit_time": "15:10",
-        "max_trades_per_day": 2,
-        "no_trade_start": "11:00",
-        "no_trade_end": "13:00",
-        "max_daily_loss": 2600.0,
-        "timeframe": "5m",
-        "code_text": '''# renko_2_blocks.py — 5m Nifty ITM1 Renko 2 Green Blocks Entry (10-pt Block Size) · 2 Lots
-BLOCK_SIZE = 10.0
-
-def evaluate_signal(option_candles, indicators, params):
-    """
-    Underlying: Nifty 50 | Strike: ITM1 (09:15 close) | Do NOT mark 09:15 high
-    Renko Block Size: 10 points on Option chart (CE & PE)
-    Entry: Once green block comes -> Buy on 2nd continuous green block (Aggressive Limit)
-    Exit: Both Target & SL exit once 1st Red block/candle closes (or ₹2,600 max daily loss / 15:10 exit)
-    """
-    if len(option_candles) < 2:
-        return None
-    bricks = indicators.get("renko_bricks") or []
-    if len(bricks) < 2:
-        return None
-    last_bar_idx = len(option_candles) - 1
-    prev_bricks = [b for b in bricks if b["bar_idx"] < last_bar_idx]
-    prev_consec = 0
-    for b in reversed(prev_bricks):
-        if b["dir"] == 1:
-            prev_consec += 1
-        else:
-            break
-    cur_consec = 0
-    for b in reversed(bricks):
-        if b["dir"] == 1:
-            cur_consec += 1
-        else:
-            break
-    if prev_consec < 2 <= cur_consec:
-        return {
-            "side": "BUY",
-            "reason": f"2 continuous 10pt Green Renko blocks -> Buy 2nd block @ {option_candles[-1]['close']:.2f}",
         }
     return None
 ''',
@@ -621,6 +509,109 @@ ATR_PERIOD = 14
 def evaluate_signal(option_candles, indicators, params):
     """
     Underlying: Nifty 50 | Timeframe: 5m | Strike: ITM1 (09:15 close)
+    Renko Block Size: ATR(14) on 5m Option chart (CE & PE)
+    Condition: Previous day candle closed red (PDC < PDO)
+    Entry: Current day very 1st Renko block is green -> Buy 2nd green block (Aggressive Limit)
+    Exit: Both SL and Target exit once 1st Red block closes (or ₹2,600 max daily loss / 15:10 exit)
+    """
+    if not option_candles or not indicators.get("prev_day_red"):
+        return None
+    bricks = indicators.get("renko_atr_bricks") or []
+    if len(bricks) < 2 or bricks[0]["dir"] != 1 or bricks[1]["dir"] != 1:
+        return None
+    last_bar_idx = len(option_candles) - 1
+    prev_bricks = [b for b in bricks if b["bar_idx"] < last_bar_idx]
+    atr_sz = float(indicators.get("renko_atr_brick_size") or indicators.get("atr14") or 10.0)
+    if (last_bar_idx == 0 and len(bricks) >= 2) or (len(prev_bricks) < 2 <= len(bricks)):
+        return {
+            "side": "BUY",
+            "reason": f"PDC Red + 1st ATR14 ({atr_sz:.2f}pt) block Green -> Buy 2nd green block @ {option_candles[-1]['close']:.2f}",
+        }
+    return None
+''',
+    },
+    {
+        "slug": "sensex_renko_5_10_block_size",
+        "name": "SENSEX_Renko_5_10-Block Size",
+        "index_symbol": "SENSEX",
+        "filename": "sensex_renko_5_10_block_size.py",
+        "description": "5m SENSEX ITM1 CE/PE (09:15 close). 10-pt Renko blocks: 5 continuous green blocks -> 6th green block entry. SL & Target exit once a red block closes. 2 lots · ₹2,600 cap.",
+        "mode": "PAPER",
+        "lots": 2,
+        "target_pct": 0.0,
+        "sl_pct": 0.0,
+        "target_pts": 0.0,
+        "sl_pts": 0.0,
+        "apply_on": "BOTH",
+        "strike_mode": "ITM1_915",
+        "force_exit_time": "15:10",
+        "max_trades_per_day": 2,
+        "no_trade_start": "11:00",
+        "no_trade_end": "13:00",
+        "max_daily_loss": 2600.0,
+        "timeframe": "5m",
+        "code_text": '''# sensex_renko_5_10_block_size.py — SENSEX_Renko_5_10-Block Size (5 Continuous Green -> 6th Green Entry) · 2 Lots
+BLOCK_SIZE = 10.0
+
+def evaluate_signal(option_candles, indicators, params):
+    """
+    Underlying: SENSEX | Timeframe: 5m | Strike: ITM1/2/3 (09:15 close) | 10-pt Renko Block Size (CE & PE)
+    Entry: Continuous 5 green blocks -> Enter on 6th green block confirmation (Aggressive Limit)
+    Exit: Both SL and Target exit once 1st Red block closes (or ₹2,600 max daily loss / 15:10 exit)
+    """
+    if not option_candles:
+        return None
+    bricks = indicators.get("renko_bricks") or []
+    if len(bricks) < 6:
+        return None
+    last_bar_idx = len(option_candles) - 1
+    prev_bricks = [b for b in bricks if b["bar_idx"] < last_bar_idx]
+    prev_consec = 0
+    for b in reversed(prev_bricks):
+        if b["dir"] == 1:
+            prev_consec += 1
+        else:
+            break
+    cur_consec = 0
+    for b in reversed(bricks):
+        if b["dir"] == 1:
+            cur_consec += 1
+        else:
+            break
+    if (last_bar_idx == 0 and cur_consec >= 6) or (prev_consec < 6 <= cur_consec):
+        return {
+            "side": "BUY",
+            "reason": f"5 continuous 10pt Green Renko blocks -> 6th green block entry @ {option_candles[-1]['close']:.2f}",
+        }
+    return None
+''',
+    },
+    {
+        "slug": "sensex_pdc_renko_atr_5m",
+        "name": "SENSEX_PDC_Renko_ATR_5M",
+        "index_symbol": "SENSEX",
+        "filename": "sensex_pdc_renko_atr_5m.py",
+        "description": "5m SENSEX ITM1 CE/PE (09:15 close). ATR(14) Renko blocks: if previous day candle closes red & current day 1st block is green, buy 2nd green block. SL & Target once red closes. 2 lots · ₹2,600 cap.",
+        "mode": "PAPER",
+        "lots": 2,
+        "target_pct": 0.0,
+        "sl_pct": 0.0,
+        "target_pts": 0.0,
+        "sl_pts": 0.0,
+        "apply_on": "BOTH",
+        "strike_mode": "ITM1_915",
+        "force_exit_time": "15:10",
+        "max_trades_per_day": 2,
+        "no_trade_start": "11:00",
+        "no_trade_end": "13:00",
+        "max_daily_loss": 2600.0,
+        "timeframe": "5m",
+        "code_text": '''# sensex_pdc_renko_atr_5m.py — SENSEX_PDC_Renko_ATR_5M (Prev Day Red + 1st Block Green -> Buy 2nd Block) · 2 Lots
+ATR_PERIOD = 14
+
+def evaluate_signal(option_candles, indicators, params):
+    """
+    Underlying: SENSEX | Timeframe: 5m | Strike: ITM1/2/3 (09:15 close)
     Renko Block Size: ATR(14) on 5m Option chart (CE & PE)
     Condition: Previous day candle closed red (PDC < PDO)
     Entry: Current day very 1st Renko block is green -> Buy 2nd green block (Aggressive Limit)

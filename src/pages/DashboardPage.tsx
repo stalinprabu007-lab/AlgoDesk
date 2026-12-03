@@ -3,6 +3,7 @@ import { Play, XCircle, ArrowRight, Radio, BarChart3, Clock } from 'lucide-react
 import { apiRequest } from '../api/client';
 import { DashboardResponse, NavRoute } from '../types/trading';
 import { formatCompactINR, formatSignedINR } from '../utils/formatting';
+import { getItmDepth, getStrikeAnchor, getStrategyDisplayMeta } from '../utils/strategyMeta';
 import { EquityCurveChart } from '../components/EquityCurveChart';
 
 interface DashboardPageProps {
@@ -33,8 +34,8 @@ export const DashboardPage: React.FC<DashboardPageProps> = ({
   const marketOpen = Boolean(data.market.market_open);
   const autoEngineEnabled = Boolean(data.user.auto_engine_enabled);
   const selectedStrategy = data.strategies.find((s) => s.slug === selectedSlug) || data.strategies[0];
-  const anchorTime =
-    selectedStrategy?.strike_mode === 'ITM1_930' || selectedSlug === 'nifty_breakout_bot' ? '09:30' : '09:15';
+  const itmDepth = getItmDepth(selectedStrategy?.strike_mode);
+  const anchorTime = getStrikeAnchor(selectedStrategy?.strike_mode, selectedSlug);
 
   useEffect(() => {
     const idx = selectedStrategy?.index_symbol || 'NIFTY';
@@ -44,20 +45,24 @@ export const DashboardPage: React.FC<DashboardPageProps> = ({
       spot_anchor_close?: number;
       itm1_ce?: number;
       itm1_pe?: number;
+      selected_ce?: number;
+      selected_pe?: number;
       fetched_at?: string;
     }>(
-      `/api/market/candles?index=${idx}&option_type=CE&interval=${tf}&range=1d&anchor=${anchorTime}`
+      `/api/market/candles?index=${idx}&option_type=CE&interval=${tf}&range=1d&anchor=${anchorTime}&itm=${itmDepth}`
     )
       .then((res) => {
         if (res.fetched_at) {
           setLastSyncedTime(res.fetched_at.slice(11, 19));
         }
         const anchorSpot = res.spot_anchor_close ?? res.spot_915_close;
-        if (anchorSpot && res.itm1_ce && res.itm1_pe) {
+        const strikeCe = res.selected_ce ?? res.itm1_ce;
+        const strikePe = res.selected_pe ?? res.itm1_pe;
+        if (anchorSpot && strikeCe && strikePe) {
           setItm1Meta({
             spot915: anchorSpot,
-            itm1Ce: res.itm1_ce,
-            itm1Pe: res.itm1_pe,
+            itm1Ce: strikeCe,
+            itm1Pe: strikePe,
           });
         }
       })
@@ -69,6 +74,7 @@ export const DashboardPage: React.FC<DashboardPageProps> = ({
     selectedStrategy?.index_symbol,
     selectedStrategy?.timeframe,
     anchorTime,
+    itmDepth,
     refreshTick,
   ]);
 
@@ -311,7 +317,7 @@ export const DashboardPage: React.FC<DashboardPageProps> = ({
               <div className="flex flex-wrap items-center gap-3 shrink-0">
                 {itm1Meta && (
                   <div className="flex items-center gap-1.5 font-mono text-[11px] text-slate-400">
-                    <span>ITM1</span>
+                    <span>ITM{itmDepth}</span>
                     <span className="font-semibold text-emerald-300">CE {itm1Meta.itm1Ce}</span>
                     <span className="text-slate-600">/</span>
                     <span className="font-semibold text-rose-300">PE {itm1Meta.itm1Pe}</span>
@@ -338,28 +344,17 @@ export const DashboardPage: React.FC<DashboardPageProps> = ({
             </div>
 
             {selectedStrategy && (() => {
-              const isRenko2 =
-                selectedStrategy.slug === 'renko_2_blocks' ||
-                selectedStrategy.slug === 'renko_2_blocks_15m';
-              const isRenko3_10 = selectedStrategy.slug === 'renko_3_10_block_size';
-              const isRenko2_10 = selectedStrategy.slug === 'renko_2_10_block_size';
-              const isRenkoAtr5m = selectedStrategy.slug === 'renko_atr_5m';
-              const isPdcRenkoAtr5m = selectedStrategy.slug === 'pdc_renko_atr_5m';
-              const isRenko =
-                isRenko2 ||
-                isRenko3_10 ||
-                isRenko2_10 ||
-                isRenkoAtr5m ||
-                isPdcRenkoAtr5m ||
-                selectedStrategy.slug === 'renko_3_blocks' ||
-                selectedStrategy.slug === 'renko_3_blocks_15m' ||
-                ((selectedStrategy.target_pts ?? 0) <= 0 && (selectedStrategy.sl_pts ?? 0) <= 0);
+              const meta = getStrategyDisplayMeta(selectedStrategy);
               return (
                 <div className="mb-3 flex flex-wrap items-center justify-between gap-2 font-mono text-[11px] text-slate-400">
                   <div className="flex flex-wrap items-center gap-x-2 gap-y-1">
                     <span>
                       {anchorTime} {selectedStrategy.timeframe || '5m'} Spot:{' '}
                       <span className="text-slate-200">{itm1Meta ? itm1Meta.spot915.toFixed(2) : '—'}</span>
+                    </span>
+                    <span>·</span>
+                    <span>
+                      Strike: <span className="text-sky-300">ITM{itmDepth}</span>
                     </span>
                     <span>·</span>
                     <span>
@@ -371,22 +366,12 @@ export const DashboardPage: React.FC<DashboardPageProps> = ({
                       {selectedStrategy.lots * (selectedStrategy.index_symbol === 'NIFTY' ? 65 : 20)} qty)
                     </span>
                     <span>·</span>
-                    {isRenko ? (
+                    {meta.isRenko ? (
                       <>
                         <span>
                           Renko{' '}
                           <span className="text-emerald-300">
-                            {isRenkoAtr5m
-                              ? 'ATR(14) · 3G -> 4th Green Entry'
-                              : isPdcRenkoAtr5m
-                              ? 'ATR(14) · PDC Red + 1st G -> 2nd Green'
-                              : isRenko3_10
-                              ? '10pt · 3G -> 4th Green Entry'
-                              : isRenko2_10
-                              ? '10pt · 2G -> 3rd Green Entry'
-                              : isRenko2
-                              ? '10pt · 2nd Green Entry'
-                              : '10pt · 3G Buy 4th'}
+                            {meta.renkoRuleLabel}
                           </span>
                         </span>
                         <span>·</span>
