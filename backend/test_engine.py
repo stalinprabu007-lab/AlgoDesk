@@ -1692,7 +1692,8 @@ def evaluate_signal(option_candles, indicators, params):
             sig_active = market_data.evaluate_option_strategy(slug, bars_5m, 5, inds_5m, params={"allow_active_streak": True})
             self.assertIsNotNone(sig_active, f"{slug} should catch ongoing active green streak when allow_active_streak=True")
 
-        # Live scan for 5m & 15m Renko must trigger cleanly even during first bar (len == 1) and never skip bar 0
+        # Live scan for 5m & 15m Renko must NOT fire at 09:16 / 09:19 while bar 0 is unclosed;
+        # 5m strategies trigger cleanly after 09:20 close, while 15m strategies wait until 09:30 close.
         one_bar_15m = [bars_5m[0]]
         chart_pe_15m = {
             "index_symbol": "NIFTY",
@@ -1712,6 +1713,7 @@ def evaluate_signal(option_candles, indicators, params):
             "vix": 16.0,
             "indicators": {"pdh": 140.0, "pdl": 100.0, "orb_915_high": 214.0, "orb_930_high": None},
             "candles": one_bar_15m,
+            "prev_candles": [],
         }
         with mock.patch.object(market_data, "get_option_ohlc_candles", return_value=chart_pe_15m):
             for slug, tf in (
@@ -1720,7 +1722,7 @@ def evaluate_signal(option_candles, indicators, params):
                 ("renko_2_blocks_15m", "15m"),
                 ("renko_3_blocks_15m", "15m"),
             ):
-                res = market_data.scan_live_option_signals(
+                res_unclosed = market_data.scan_live_option_signals(
                     slug,
                     "NIFTY",
                     apply_on="PE",
@@ -1728,7 +1730,34 @@ def evaluate_signal(option_candles, indicators, params):
                     params={"allow_active_streak": True},
                     now_dt=datetime(2026, 12, 2, 9, 19, 10, tzinfo=market_data.IST),
                 )
-                self.assertTrue(res["triggered"], f"Live scan for {slug} should trigger on bar-0 7-brick rally")
+                self.assertFalse(res_unclosed["triggered"], f"Live scan for {slug} must ignore unclosed bar at 09:19:10")
+
+            for slug, tf, expected_920 in (
+                ("renko_2_10_block_size", "5m", True),
+                ("renko_3_10_block_size", "5m", True),
+                ("renko_2_blocks_15m", "15m", False),
+                ("renko_3_blocks_15m", "15m", False),
+            ):
+                res_920 = market_data.scan_live_option_signals(
+                    slug,
+                    "NIFTY",
+                    apply_on="PE",
+                    timeframe=tf,
+                    params={"allow_active_streak": True},
+                    now_dt=datetime(2026, 12, 2, 9, 20, 5, tzinfo=market_data.IST),
+                )
+                self.assertEqual(res_920["triggered"], expected_920, f"Unexpected 09:20:05 trigger for {slug}")
+
+            for slug in ("renko_2_blocks_15m", "renko_3_blocks_15m"):
+                res_930 = market_data.scan_live_option_signals(
+                    slug,
+                    "NIFTY",
+                    apply_on="PE",
+                    timeframe="15m",
+                    params={"allow_active_streak": True},
+                    now_dt=datetime(2026, 12, 2, 9, 30, 5, tzinfo=market_data.IST),
+                )
+                self.assertTrue(res_930["triggered"], f"Live scan for {slug} should trigger after 09:30 close")
 
         # 2. Verify nifty_breakout_bot does NOT falsely enter when 09:30 high (234.45) is never closed above
         chart_pe_930 = dict(chart_pe_15m)
@@ -1890,31 +1919,34 @@ def evaluate_signal(option_candles, indicators, params):
             )
         prev_green_bars = [dict(b, open=110.0 + i * 2.0, close=112.0 + i * 2.0, high=114.0 + i * 2.0, low=109.0 + i * 2.0) for i, b in enumerate(prev_red_bars)]
 
-        # Current day bars: 5pt ATR bricks around 110 anchor -> 115 (1st G), 120 (2nd G), 125 (3rd G), 130 (4th G), 118 (Red reversal)
+        # Current day bars carrying forward Traditional Renko RED close (brick_low=110, brick_high=115, trend=-1):
+        # 2x reversal (+10pt to >=120) creates 1st Green brick (115->120) at bar 2, 2nd (120->125) at bar 3,
+        # 3rd (125->130) at bar 4, 4th (130->135) at bar 5, and Red reversal at bar 6.
         cur_bars = [
             {"ts": 201, "time": "09:15", "hhmm": "09:15", "date": "2026-12-02", "open": 110.0, "high": 113.0, "low": 109.0, "close": 111.0, "volume": 500},
             {"ts": 202, "time": "09:20", "hhmm": "09:20", "date": "2026-12-02", "open": 111.0, "high": 117.0, "low": 110.0, "close": 116.0, "volume": 600},
             {"ts": 203, "time": "09:25", "hhmm": "09:25", "date": "2026-12-02", "open": 116.0, "high": 122.0, "low": 115.0, "close": 121.0, "volume": 700},
             {"ts": 204, "time": "09:30", "hhmm": "09:30", "date": "2026-12-02", "open": 121.0, "high": 127.0, "low": 120.0, "close": 126.0, "volume": 800},
             {"ts": 205, "time": "09:35", "hhmm": "09:35", "date": "2026-12-02", "open": 126.0, "high": 132.0, "low": 125.0, "close": 131.0, "volume": 800},
-            {"ts": 206, "time": "09:40", "hhmm": "09:40", "date": "2026-12-02", "open": 131.0, "high": 131.0, "low": 114.0, "close": 115.0, "volume": 900},
+            {"ts": 206, "time": "09:40", "hhmm": "09:40", "date": "2026-12-02", "open": 131.0, "high": 137.0, "low": 130.0, "close": 136.0, "volume": 850},
+            {"ts": 207, "time": "09:45", "hhmm": "09:45", "date": "2026-12-02", "open": 136.0, "high": 136.0, "low": 114.0, "close": 115.0, "volume": 900},
         ]
 
         inds_red_prev = market_data.compute_option_indicators(cur_bars, prev_red_bars)
         self.assertTrue(inds_red_prev["prev_day_red"])
         self.assertAlmostEqual(inds_red_prev["renko_atr_brick_size"], 5.0, delta=0.5)
 
-        # Renko_ATR_5M: 3 continuous green ATR14 blocks -> 4th green block entry (bar 4)
-        self.assertIsNone(market_data.evaluate_option_strategy("renko_atr_5m", cur_bars, 2, inds_red_prev))
+        # Renko_ATR_5M: 3 continuous green ATR14 blocks -> 4th green block entry (bar 5, NOT bar 4)
         self.assertIsNone(market_data.evaluate_option_strategy("renko_atr_5m", cur_bars, 3, inds_red_prev))
-        sig_atr = market_data.evaluate_option_strategy("renko_atr_5m", cur_bars, 4, inds_red_prev)
+        self.assertIsNone(market_data.evaluate_option_strategy("renko_atr_5m", cur_bars, 4, inds_red_prev))
+        sig_atr = market_data.evaluate_option_strategy("renko_atr_5m", cur_bars, 5, inds_red_prev)
         self.assertIsNotNone(sig_atr)
         self.assertEqual(sig_atr["side"], "BUY")
         self.assertIn("4th green block entry", sig_atr["reason"])
 
-        # PDC_Renko_ATR_5M: Prev day RED + Current day 1st block GREEN -> Buy 2nd block (bar 2)
-        self.assertIsNone(market_data.evaluate_option_strategy("pdc_renko_atr_5m", cur_bars, 1, inds_red_prev))
-        sig_pdc = market_data.evaluate_option_strategy("pdc_renko_atr_5m", cur_bars, 2, inds_red_prev)
+        # PDC_Renko_ATR_5M: Prev day RED + Current day 1st block GREEN (bar 2) -> Buy 2nd block (bar 3)
+        self.assertIsNone(market_data.evaluate_option_strategy("pdc_renko_atr_5m", cur_bars, 2, inds_red_prev))
+        sig_pdc = market_data.evaluate_option_strategy("pdc_renko_atr_5m", cur_bars, 3, inds_red_prev)
         self.assertIsNotNone(sig_pdc)
         self.assertEqual(sig_pdc["side"], "BUY")
         self.assertIn("Buy 2nd green block", sig_pdc["reason"])
@@ -1922,17 +1954,19 @@ def evaluate_signal(option_candles, indicators, params):
         # Must NOT trigger PDC_Renko_ATR_5M if previous day closed GREEN
         inds_green_prev = market_data.compute_option_indicators(cur_bars, prev_green_bars)
         self.assertFalse(inds_green_prev["prev_day_red"])
-        self.assertIsNone(market_data.evaluate_option_strategy("pdc_renko_atr_5m", cur_bars, 2, inds_green_prev))
+        self.assertIsNone(market_data.evaluate_option_strategy("pdc_renko_atr_5m", cur_bars, 3, inds_green_prev))
 
         # Must NOT trigger PDC_Renko_ATR_5M if current day's very 1st Renko block was RED (even if it turns green later)
         cur_first_red = [
             {"ts": 301, "time": "09:15", "hhmm": "09:15", "date": "2026-12-02", "open": 110.0, "high": 111.0, "low": 103.0, "close": 104.0, "volume": 500},
             {"ts": 302, "time": "09:20", "hhmm": "09:20", "date": "2026-12-02", "open": 104.0, "high": 116.0, "low": 104.0, "close": 115.0, "volume": 600},
             {"ts": 303, "time": "09:25", "hhmm": "09:25", "date": "2026-12-02", "open": 115.0, "high": 122.0, "low": 115.0, "close": 121.0, "volume": 700},
+            {"ts": 304, "time": "09:30", "hhmm": "09:30", "date": "2026-12-02", "open": 121.0, "high": 128.0, "low": 120.0, "close": 127.0, "volume": 700},
         ]
         inds_first_red = market_data.compute_option_indicators(cur_first_red, prev_red_bars)
-        self.assertEqual(inds_first_red["renko_atr_bricks"][0]["dir"], -1)
-        self.assertIsNone(market_data.evaluate_option_strategy("pdc_renko_atr_5m", cur_first_red, 2, inds_first_red))
+        today_first_red_bricks = [b for b in inds_first_red["renko_atr_bricks"] if b["bar_idx"] >= 0]
+        self.assertEqual(today_first_red_bricks[0]["dir"], -1)
+        self.assertIsNone(market_data.evaluate_option_strategy("pdc_renko_atr_5m", cur_first_red, 3, inds_first_red))
 
         # Verify 2-day backtest & MTM ATR14 red-block exit
         d1, d2 = "2026-12-01", "2026-12-02"
@@ -1941,12 +1975,12 @@ def evaluate_signal(option_candles, indicators, params):
             sp = 24250.0 - (idx_i * 15.0)
             spot_2d.append({"ts": 10 + idx_i, "time": f"{d1} 09:{15 + idx_i:02d}", "date": d1, "open": sp + 8.0, "high": sp + 12.0, "low": sp - 5.0, "close": sp, "volume": 100})
         spot_2d.extend([
-            {"ts": 50, "time": f"{d2} 09:15", "date": d2, "open": 24025.0, "high": 24030.0, "low": 24020.0, "close": 24025.0, "volume": 100},
-            {"ts": 51, "time": f"{d2} 09:20", "date": d2, "open": 24025.0, "high": 24055.0, "low": 24025.0, "close": 24052.0, "volume": 100},
-            {"ts": 52, "time": f"{d2} 09:25", "date": d2, "open": 24052.0, "high": 24082.0, "low": 24050.0, "close": 24080.0, "volume": 100},
-            {"ts": 53, "time": f"{d2} 09:30", "date": d2, "open": 24080.0, "high": 24115.0, "low": 24078.0, "close": 24110.0, "volume": 100},
-            {"ts": 54, "time": f"{d2} 09:35", "date": d2, "open": 24110.0, "high": 24145.0, "low": 24108.0, "close": 24140.0, "volume": 100},
-            {"ts": 55, "time": f"{d2} 09:40", "date": d2, "open": 24140.0, "high": 24140.0, "low": 24040.0, "close": 24050.0, "volume": 200},
+            {"ts": 50, "time": f"{d2} 09:15", "date": d2, "open": 24095.0, "high": 24105.0, "low": 24090.0, "close": 24100.0, "volume": 100},
+            {"ts": 51, "time": f"{d2} 09:20", "date": d2, "open": 24100.0, "high": 24135.0, "low": 24098.0, "close": 24130.0, "volume": 100},
+            {"ts": 52, "time": f"{d2} 09:25", "date": d2, "open": 24130.0, "high": 24168.0, "low": 24128.0, "close": 24162.0, "volume": 100},
+            {"ts": 53, "time": f"{d2} 09:30", "date": d2, "open": 24162.0, "high": 24198.0, "low": 24160.0, "close": 24195.0, "volume": 100},
+            {"ts": 54, "time": f"{d2} 09:35", "date": d2, "open": 24195.0, "high": 24230.0, "low": 24192.0, "close": 24225.0, "volume": 100},
+            {"ts": 55, "time": f"{d2} 09:40", "date": d2, "open": 24225.0, "high": 24225.0, "low": 24050.0, "close": 24060.0, "volume": 200},
         ])
         vix_2d = [{"ts": 1, "time": d1, "date": d1, "open": 14.0, "high": 14.0, "low": 14.0, "close": 14.0, "volume": 0}]
         with mock.patch.object(
@@ -2934,19 +2968,19 @@ def evaluate_signal(option_candles, indicators, params):
         self.assertEqual(bt_s5_itm3["trades"][0]["contract"], "SENSEX 79900 CE")
         self.assertEqual(bt_s5_itm3["trades"][0]["qty"], 40)
 
-        # 4. Unit test: SENSEX_PDC_Renko_ATR_5M requires Prev Day Red + 1st green ATR(14) brick -> buys 2nd green brick
+        # 4. Unit test: SENSEX_PDC_Renko_ATR_5M requires Prev Day Red + 1st green ATR(14) brick -> buys 2nd green brick (with 2x Traditional reversal)
         prev_red_bars = [
             {"ts": 10, "time": f"{prev_date} 09:15", "hhmm": "09:15", "date": prev_date, "open": 250.0, "high": 255.0, "low": 220.0, "close": 222.0, "volume": 100},
-            {"ts": 11, "time": f"{prev_date} 15:25", "hhmm": "15:25", "date": prev_date, "open": 222.0, "high": 225.0, "low": 195.0, "close": 200.0, "volume": 100},
+            {"ts": 11, "time": f"{prev_date} 15:25", "hhmm": "15:25", "date": prev_date, "open": 222.0, "high": 225.0, "low": 188.0, "close": 190.0, "volume": 100},
         ]
         prev_green_bars = [
             {"ts": 10, "time": f"{prev_date} 09:15", "hhmm": "09:15", "date": prev_date, "open": 200.0, "high": 220.0, "low": 198.0, "close": 218.0, "volume": 100},
             {"ts": 11, "time": f"{prev_date} 15:25", "hhmm": "15:25", "date": prev_date, "open": 218.0, "high": 252.0, "low": 215.0, "close": 250.0, "volume": 100},
         ]
         today_atr_bars = [
-            {"ts": 20, "time": "09:15", "hhmm": "09:15", "date": sess_date, "open": 200.0, "high": 208.0, "low": 198.0, "close": 204.0, "volume": 100},
-            {"ts": 21, "time": "09:20", "hhmm": "09:20", "date": sess_date, "open": 204.0, "high": 222.0, "low": 203.0, "close": 220.0, "volume": 100},
-            {"ts": 22, "time": "09:25", "hhmm": "09:25", "date": sess_date, "open": 220.0, "high": 244.0, "low": 219.0, "close": 242.0, "volume": 100},
+            {"ts": 20, "time": "09:15", "hhmm": "09:15", "date": sess_date, "open": 200.0, "high": 215.0, "low": 198.0, "close": 212.0, "volume": 100},
+            {"ts": 21, "time": "09:20", "hhmm": "09:20", "date": sess_date, "open": 212.0, "high": 295.0, "low": 210.0, "close": 290.0, "volume": 100},
+            {"ts": 22, "time": "09:25", "hhmm": "09:25", "date": sess_date, "open": 290.0, "high": 335.0, "low": 288.0, "close": 330.0, "volume": 100},
         ]
         inds_spdc_red = market_data.compute_option_indicators(today_atr_bars, prev_red_bars)
         self.assertTrue(inds_spdc_red["prev_day_red"])
@@ -2959,6 +2993,85 @@ def evaluate_signal(option_candles, indicators, params):
         inds_spdc_green = market_data.compute_option_indicators(today_atr_bars, prev_green_bars)
         self.assertFalse(inds_spdc_green["prev_day_red"])
         self.assertIsNone(market_data.evaluate_option_strategy("sensex_pdc_renko_atr_5m", today_atr_bars, 2, inds_spdc_green))
+
+    def test_renko_rejects_unclosed_0916_spike_and_enforces_prev_day_continuity(self) -> None:
+        from datetime import datetime
+        from unittest import mock
+
+        today_str = "2026-12-04"
+        prev_str = "2026-12-03"
+        # Replicate Dhan 03 Dec -> 04 Dec NIFTY 25600 PE scenario:
+        # Yesterday closed RED around 130 (bricks falling 190 -> 130, brick_low=130, brick_high=140, trend=-1).
+        prev_red = [
+            {"ts": int(datetime(2026, 12, 3, 14, 45, tzinfo=market_data.IST).timestamp()), "time": f"{prev_str} 14:45", "hhmm": "14:45", "date": prev_str, "open": 195.0, "high": 195.0, "low": 158.0, "close": 160.0, "volume": 500},
+            {"ts": int(datetime(2026, 12, 3, 15, 20, tzinfo=market_data.IST).timestamp()), "time": f"{prev_str} 15:20", "hhmm": "15:20", "date": prev_str, "open": 160.0, "high": 160.0, "low": 128.0, "close": 130.0, "volume": 700},
+        ]
+        # 1) At 09:16 today, bar 0 (09:15) is UNCLOSED and spikes from 130 -> 165 -> ALL 6 Renko strategies MUST ignore it!
+        unclosed_0915 = [
+            {"ts": int(datetime(2026, 12, 4, 9, 15, tzinfo=market_data.IST).timestamp()), "time": "09:15", "hhmm": "09:15", "date": today_str, "open": 130.0, "high": 166.0, "low": 129.0, "close": 162.0, "volume": 800},
+        ]
+        chart_0916 = {
+            "index_symbol": "NIFTY",
+            "contract_symbol": "NIFTY 25600 PE",
+            "strike": 25600,
+            "option_type": "PE",
+            "interval": "5m",
+            "range": "1d",
+            "anchor_hhmm": "09:15",
+            "session_date": today_str,
+            "sessions_count": 2,
+            "spot": 25630.0,
+            "spot_915_close": 25630.0,
+            "spot_anchor_close": 25630.0,
+            "itm1_ce": 25550,
+            "itm1_pe": 25600,
+            "vix": 14.0,
+            "indicators": {"pdh": 210.0, "pdl": 125.0, "atr14": 10.0, "renko_atr_brick_size": 10.0, "prev_day_red": True},
+            "candles": unclosed_0915,
+            "prev_candles": prev_red,
+        }
+        with mock.patch.object(market_data, "get_option_ohlc_candles", return_value=chart_0916):
+            for slug, tf in (
+                ("renko_2_10_block_size", "5m"),
+                ("renko_3_10_block_size", "5m"),
+                ("renko_atr_5m", "5m"),
+                ("renko_2_blocks_15m", "15m"),
+                ("renko_3_blocks_15m", "15m"),
+                ("sensex_renko_5_10_block_size", "5m"),
+            ):
+                res_0916 = market_data.scan_live_option_signals(
+                    slug, "NIFTY", apply_on="PE", timeframe=tf,
+                    params={"allow_active_streak": True},
+                    now_dt=datetime(2026, 12, 4, 9, 16, 10, tzinfo=market_data.IST),
+                )
+                self.assertFalse(res_0916["triggered"], f"{slug} falsely fired at 09:16 before candle closed")
+
+        # 2) At 09:20:05 after 09:15 closed at 158 (while 09:20 forming bar spiked to 172 at 09:21):
+        # Carrying forward yesterday's RED trend (brick_low=130, brick_high=140), 158 forms only 1 green brick (140->150) —
+        # NOT 2/3/4 green bricks! So at 09:21:10 neither 09:20 unclosed spike nor yesterday-reset false bricks can trigger!
+        closed_0915_plus_unclosed_0920 = [
+            {"ts": int(datetime(2026, 12, 4, 9, 15, tzinfo=market_data.IST).timestamp()), "time": "09:15", "hhmm": "09:15", "date": today_str, "open": 130.0, "high": 160.0, "low": 129.0, "close": 158.0, "volume": 800},
+            {"ts": int(datetime(2026, 12, 4, 9, 20, tzinfo=market_data.IST).timestamp()), "time": "09:20", "hhmm": "09:20", "date": today_str, "open": 158.0, "high": 175.0, "low": 157.0, "close": 172.0, "volume": 900},
+        ]
+        chart_0921 = dict(chart_0916, candles=closed_0915_plus_unclosed_0920)
+        with mock.patch.object(market_data, "get_option_ohlc_candles", return_value=chart_0921):
+            for slug in ("renko_2_10_block_size", "renko_3_10_block_size", "renko_atr_5m", "sensex_renko_5_10_block_size"):
+                res_0921 = market_data.scan_live_option_signals(
+                    slug, "NIFTY", apply_on="PE", timeframe="5m",
+                    params={"allow_active_streak": True},
+                    now_dt=datetime(2026, 12, 4, 9, 21, 10, tzinfo=market_data.IST),
+                )
+                self.assertFalse(res_0921["triggered"], f"{slug} should have only 1 closed green brick after prev RED reversal")
+
+        # 3) Stale prior-day green streak + today flat bar must NOT trigger without a new green brick today
+        prev_green = [
+            {"ts": int(datetime(2026, 12, 3, 15, 10, tzinfo=market_data.IST).timestamp()), "time": f"{prev_str} 15:10", "hhmm": "15:10", "date": prev_str, "open": 100.0, "high": 145.0, "low": 100.0, "close": 142.0, "volume": 500},
+        ]
+        flat_today = [
+            {"ts": int(datetime(2026, 12, 4, 9, 15, tzinfo=market_data.IST).timestamp()), "time": "09:15", "hhmm": "09:15", "date": today_str, "open": 142.0, "high": 145.0, "low": 139.0, "close": 143.0, "volume": 400},
+        ]
+        inds_stale = market_data.compute_option_indicators(flat_today, prev_green)
+        self.assertIsNone(market_data.evaluate_option_strategy("renko_2_10_block_size", flat_today, 0, inds_stale, params={"allow_active_streak": True}))
 
 
 if __name__ == "__main__":

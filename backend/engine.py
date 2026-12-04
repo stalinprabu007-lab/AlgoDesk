@@ -400,8 +400,9 @@ def _mark_to_market_paper_positions(conn, user_id: int, *, only_mode: str | None
                         brick_sz = float(ch_ind.get("renko_atr_brick_size") or ch_ind.get("atr14") or 10.0)
                     else:
                         brick_sz = 10.0
-                    bricks = market_data.compute_renko_bricks(eval_candles, brick_sz)
-                    red_after_entry = [b for b in bricks if b["dir"] == -1 and b["hhmm"] > row["entry_time"]]
+                    prev_eval_candles = opt_ch.get("prev_candles") or []
+                    bricks = market_data.compute_renko_bricks(eval_candles, brick_sz, prev_candles=prev_eval_candles)
+                    red_after_entry = [b for b in bricks if b["bar_idx"] >= 0 and b["dir"] == -1 and b["hhmm"] > row["entry_time"]]
                     if red_after_entry:
                         hit_reason = "TARGET" if live_ltp > float(row["entry_price"]) else "SL"
                         exit_p = live_ltp

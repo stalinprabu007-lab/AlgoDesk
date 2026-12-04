@@ -890,27 +890,37 @@ def compute_option_indicators(
         "orb_930_high": orb_930_high,
         "orb_930_idx": orb_930_idx,
         "orb_30m_high": orb_30m_high,
-        "renko_bricks": compute_renko_bricks(session_opt_candles, 10.0),
-        "renko_atr_bricks": compute_renko_bricks(session_opt_candles, renko_atr_brick_size),
+        "renko_bricks": compute_renko_bricks(session_opt_candles, 10.0, prev_candles=prev_list),
+        "renko_atr_bricks": compute_renko_bricks(session_opt_candles, renko_atr_brick_size, prev_candles=prev_list),
     }
 
 
-def compute_renko_bricks(candles: list[dict], brick_size: float = 10.0) -> list[dict]:
+def compute_renko_bricks(
+    candles: list[dict],
+    brick_size: float = 10.0,
+    prev_candles: list[dict] | None = None,
+) -> list[dict]:
     """
-    Converts intraday option OHLC candles into fixed-size Renko blocks (default 10 points).
-    Each brick records {idx, bar_idx, hhmm, open, close, dir (1=green, -1=red)}.
+    Converts intraday option OHLC candles into fixed-size Traditional Renko blocks (default 10 points).
+    When prev_candles is supplied, carries yesterday's final Renko box & trend into today so reversal
+    requires a true 2x brick move (matching Dhan/TradingView Traditional Renko).
+    Bricks from prev_candles carry bar_idx < 0; bricks from candles carry bar_idx >= 0.
     """
-    if not candles or brick_size <= 0:
+    prev_list = list(prev_candles or [])
+    all_bars = prev_list + list(candles or [])
+    if not all_bars or brick_size <= 0:
         return []
-    anchor = round(float(candles[0]["open"]) / brick_size) * brick_size
+    anchor = round(float(all_bars[0]["open"]) / brick_size) * brick_size
     if anchor <= 0:
-        anchor = float(candles[0]["open"])
+        anchor = float(all_bars[0]["open"])
     brick_low = anchor
     brick_high = anchor
     trend = 0
     bricks: list[dict] = []
+    prev_len = len(prev_list)
 
-    for bar_idx, c in enumerate(candles):
+    for raw_idx, c in enumerate(all_bars):
+        bar_idx = raw_idx - prev_len
         px = float(c["close"])
         hhmm = c.get("hhmm") or str(c.get("time", "")).split(" ")[-1]
 
@@ -1295,6 +1305,7 @@ def get_option_ohlc_candles(
             "prev_day_red": cur_indicators["prev_day_red"],
         },
         "candles": out_candles,
+        "prev_candles": prev_opt,
     }
 
 
@@ -1606,15 +1617,17 @@ def evaluate_option_strategy(
         if slug in ("pdc_renko_atr_5m", "sensex_pdc_renko_atr_5m"):
             if not indicators.get("prev_day_red"):
                 return None
-            if len(up_to_cur) < 2 or up_to_cur[0]["dir"] != 1 or up_to_cur[1]["dir"] != 1:
+            today_up_to_cur = [b for b in up_to_cur if b["bar_idx"] >= 0]
+            today_up_to_prev = [b for b in up_to_prev if b["bar_idx"] >= 0]
+            if len(today_up_to_cur) < 2 or today_up_to_cur[0]["dir"] != 1 or today_up_to_cur[1]["dir"] != 1:
                 return None
-            crossed = (idx_bar == 0 and len(up_to_cur) >= 2) or (len(up_to_prev) < 2 <= len(up_to_cur))
-            active_start_ok = allow_active_streak and all(b["dir"] == 1 for b in up_to_cur)
+            crossed = (idx_bar == 0 and len(today_up_to_cur) >= 2) or (len(today_up_to_prev) < 2 <= len(today_up_to_cur))
+            active_start_ok = allow_active_streak and all(b["dir"] == 1 for b in today_up_to_cur)
             if crossed or active_start_ok:
                 return {
                     "side": "BUY",
-                    "reason": f"PDC Red + 1st ATR14 ({brick_sz:.2f}pt) block Green -> Buy 2nd green block ({len(up_to_cur)} active) @ {cur['close']:.2f}",
-                    "strength": float(len(up_to_cur) * brick_sz),
+                    "reason": f"PDC Red + 1st ATR14 ({brick_sz:.2f}pt) block Green -> Buy 2nd green block ({len(today_up_to_cur)} active) @ {cur['close']:.2f}",
+                    "strength": float(len(today_up_to_cur) * brick_sz),
                 }
             return None
 
@@ -1627,13 +1640,16 @@ def evaluate_option_strategy(
                 prev_consec += 1
             else:
                 break
-        cur_consec = 0
+        cur_streak: list[dict] = []
         for b in reversed(up_to_cur):
             if b["dir"] == 1:
-                cur_consec += 1
+                cur_streak.append(b)
             else:
                 break
-        crossed_threshold = (idx_bar == 0 and cur_consec >= required_green) or (prev_consec < required_green <= cur_consec)
+        cur_consec = len(cur_streak)
+        if not any(b["bar_idx"] >= 0 for b in cur_streak):
+            return None
+        crossed_threshold = prev_consec < required_green <= cur_consec
         active_streak_ok = allow_active_streak and cur_consec >= required_green
         if crossed_threshold or active_streak_ok:
             if slug == "renko_atr_5m":
@@ -1742,15 +1758,15 @@ def scan_live_option_signals(
                 continue
             if ch.get("broker_opt_unavailable"):
                 continue
+            if ch.get("stale_fallback"):
+                continue
+            closed_bars = [c for c in c_list if _is_candle_closed(c, bar_mins, cur_now)]
             if is_renko:
-                if not c_list:
+                if not closed_bars:
                     continue
-                base_bars = c_list
-                eval_bars = c_list
+                base_bars = closed_bars
+                eval_bars = closed_bars
             else:
-                if ch.get("stale_fallback"):
-                    continue
-                closed_bars = [c for c in c_list if _is_candle_closed(c, bar_mins, cur_now)]
                 if len(closed_bars) < 2:
                     continue
                 base_bars = closed_bars
@@ -1783,16 +1799,19 @@ def scan_live_option_signals(
             base_bars = c_list
             eval_bars = c_list
 
-        inds = compute_option_indicators(base_bars, None)
+        prev_bars = ch.get("prev_candles") or []
+        inds = compute_option_indicators(base_bars, prev_bars)
         ch_ind = ch.get("indicators") or {}
-        inds["pdh"] = ch_ind.get("pdh")
-        inds["pdl"] = ch_ind.get("pdl")
+        if ch_ind.get("pdh") is not None:
+            inds["pdh"] = ch_ind.get("pdh")
+        if ch_ind.get("pdl") is not None:
+            inds["pdl"] = ch_ind.get("pdl")
         if ch_ind.get("atr14") is not None:
             inds["atr14"] = ch_ind["atr14"]
         if ch_ind.get("renko_atr_brick_size") is not None:
             atr_brick = float(ch_ind["renko_atr_brick_size"])
             inds["renko_atr_brick_size"] = atr_brick
-            inds["renko_atr_bricks"] = compute_renko_bricks(eval_bars, atr_brick)
+            inds["renko_atr_bricks"] = compute_renko_bricks(eval_bars, atr_brick, prev_candles=prev_bars)
         if "prev_day_red" in ch_ind:
             inds["prev_day_open"] = ch_ind.get("prev_day_open")
             inds["prev_day_close"] = ch_ind.get("prev_day_close")
