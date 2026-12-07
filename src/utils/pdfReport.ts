@@ -583,12 +583,27 @@ export function exportStrategyReportPdf(report: StrategyPerformanceReport): void
 export function exportBacktestReportPdf(
   result: BacktestResult,
   strategyName: string,
-  params: { period: string; lots: number; targetPts: number; slPts: number; isRenko?: boolean; isOrb30m?: boolean }
+  params: {
+    period: string;
+    lots: number;
+    targetPts: number;
+    slPts: number;
+    isRenko?: boolean;
+    isOrb30m?: boolean;
+    isIronCondor?: boolean;
+    isPlaybook5m?: boolean;
+  }
 ): void {
   const doc = new jsPDF({ orientation: 'portrait', unit: 'mm', format: 'a4' });
 
   const bracketLabel = params.isRenko
     ? 'Renko Red Block Close'
+    : params.isIronCondor
+    ? `TGT +${params.targetPts}% Credit / SL Short Strike Breach`
+    : params.isPlaybook5m
+    ? `${params.targetPts > 0 ? `TGT +${params.targetPts} pts` : 'TGT 1.5R'} / ${
+        params.slPts > 0 ? `SL -${params.slPts} pts` : 'SL Swing Low (+1R Trail)'
+      }`
     : params.isOrb30m && params.slPts <= 0
     ? `TGT +${params.targetPts} pts / SL Breakout Low`
     : `TGT +${params.targetPts} pts / SL -${params.slPts} pts`;
@@ -596,8 +611,10 @@ export function exportBacktestReportPdf(
   let y = drawPdfHeader(
     doc,
     'Historical Backtest Report',
-    `${strategyName} (${result.index_symbol} · ${params.period})`,
-    `Lots: ${params.lots}  |  Rules: ${bracketLabel}  |  Sessions: ${result.sessions_count}  |  Trades: ${result.total_trades}`
+    `${strategyName} (${result.index_symbol} · ${result.period} · ${result.timeframe || '5m'})`,
+    `Lots: ${params.lots}  |  Rules: ${bracketLabel}  |  Sessions: ${result.sessions_count}${
+      result.coverage_start && result.coverage_end ? ` (${result.coverage_start} to ${result.coverage_end})` : ''
+    }  |  Trades: ${result.total_trades}`
   );
 
   y = drawMetricGrid(doc, y, [
@@ -662,8 +679,8 @@ export function exportBacktestReportPdf(
   );
   y += 62;
 
-  const targetCount = result.trades.filter((t) => t.reason === 'TARGET').length;
-  const slCount = result.trades.filter((t) => t.reason === 'SL' || t.reason === 'MAX_LOSS_CAP').length;
+  const targetCount = result.trades.filter((t) => t.reason === 'TARGET' || (t.reason === 'TRAIL_SL' && t.pnl > 0)).length;
+  const slCount = result.trades.filter((t) => t.reason === 'SL' || t.reason === 'MAX_LOSS_CAP' || (t.reason === 'TRAIL_SL' && t.pnl <= 0)).length;
   const timeCount = result.trades.filter((t) => t.reason === 'TIME_1510' || t.reason === 'EOD').length;
   const otherCount = Math.max(0, result.trades.length - targetCount - slCount - timeCount);
 

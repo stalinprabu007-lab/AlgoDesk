@@ -59,15 +59,30 @@ export const CandlestickChart: React.FC<CandlestickChartProps> = ({
   const [draggingMode, setDraggingMode] = useState<'none' | 'plot' | 'yaxis' | 'xaxis'>('none');
 
   const [overlays, setOverlays] = useState<IndicatorState>({
-    ema9: strategySlug === 'ema_crossover_vwap' || !strategySlug,
-    ema21: strategySlug === 'ema_crossover_vwap' || !strategySlug,
-    vwap: strategySlug === 'ema_crossover_vwap' || !strategySlug,
+    ema9:
+      strategySlug === 'ema_crossover_vwap' ||
+      strategySlug === 'vwap_ema_pullback' ||
+      strategySlug === 'ema9_ema20_vwap_rsi_5m' ||
+      strategySlug === 'supertrend_ema_rsi_5m' ||
+      strategySlug === 'pdh_pdl_retest_5m' ||
+      !strategySlug,
+    ema21: strategySlug === 'ema_crossover_vwap' || strategySlug === 'vwap_ema_pullback' || !strategySlug,
+    vwap:
+      strategySlug === 'ema_crossover_vwap' ||
+      strategySlug === 'vwap_ema_pullback' ||
+      strategySlug === 'ema9_ema20_vwap_rsi_5m' ||
+      strategySlug === 'bb_squeeze_breakout_5m' ||
+      strategySlug === 'option_orb_retest_5m' ||
+      strategySlug === 'supertrend_ema_rsi_5m' ||
+      strategySlug === 'pdh_pdl_retest_5m' ||
+      !strategySlug,
     pdhPdl: strategySlug === 'prev_day_hl',
     orb:
       strategySlug === 'orb_breakout' ||
       strategySlug === 'orm_breakout_15m' ||
       strategySlug === 'nifty_breakout_bot' ||
-      strategySlug === 'orb_30m',
+      strategySlug === 'orb_30m' ||
+      strategySlug === 'option_orb_retest_5m',
     volume: true,
     brackets: true,
   });
@@ -75,15 +90,30 @@ export const CandlestickChart: React.FC<CandlestickChartProps> = ({
   useEffect(() => {
     setOverlays((prev) => ({
       ...prev,
-      ema9: strategySlug === 'ema_crossover_vwap' || !strategySlug,
-      ema21: strategySlug === 'ema_crossover_vwap' || !strategySlug,
-      vwap: strategySlug === 'ema_crossover_vwap' || !strategySlug,
+      ema9:
+        strategySlug === 'ema_crossover_vwap' ||
+        strategySlug === 'vwap_ema_pullback' ||
+        strategySlug === 'ema9_ema20_vwap_rsi_5m' ||
+        strategySlug === 'supertrend_ema_rsi_5m' ||
+        strategySlug === 'pdh_pdl_retest_5m' ||
+        !strategySlug,
+      ema21: strategySlug === 'ema_crossover_vwap' || strategySlug === 'vwap_ema_pullback' || !strategySlug,
+      vwap:
+        strategySlug === 'ema_crossover_vwap' ||
+        strategySlug === 'vwap_ema_pullback' ||
+        strategySlug === 'ema9_ema20_vwap_rsi_5m' ||
+        strategySlug === 'bb_squeeze_breakout_5m' ||
+        strategySlug === 'option_orb_retest_5m' ||
+        strategySlug === 'supertrend_ema_rsi_5m' ||
+        strategySlug === 'pdh_pdl_retest_5m' ||
+        !strategySlug,
       pdhPdl: strategySlug === 'prev_day_hl',
       orb:
         strategySlug === 'orb_breakout' ||
         strategySlug === 'orm_breakout_15m' ||
         strategySlug === 'nifty_breakout_bot' ||
-        strategySlug === 'orb_30m',
+        strategySlug === 'orb_30m' ||
+        strategySlug === 'option_orb_retest_5m',
     }));
   }, [strategySlug]);
 
@@ -156,6 +186,7 @@ export const CandlestickChart: React.FC<CandlestickChartProps> = ({
         status: openPos.status,
         reason: openPos.exit_reason,
         optionType: openPos.option_type,
+        side: openPos.side || 'BUY',
       };
     }
     if (plannedBracket && candles.length > 0) {
@@ -174,6 +205,7 @@ export const CandlestickChart: React.FC<CandlestickChartProps> = ({
         status: 'PLANNED' as const,
         reason: plannedBracket.label || 'Strategy Plan',
         optionType: 'CE' as const,
+        side: 'BUY' as const,
       };
     }
     return null;
@@ -213,6 +245,7 @@ export const CandlestickChart: React.FC<CandlestickChartProps> = ({
     if (overlays.orb && indicators) {
       if (typeof indicators.orb_915_high === 'number') extra.push(indicators.orb_915_high);
       if (typeof indicators.orb_930_high === 'number') extra.push(indicators.orb_930_high);
+      if (typeof indicators.option_or_high === 'number') extra.push(indicators.option_or_high);
     }
     return computePriceBounds(visibleCandles, extra);
   }, [visibleCandles, activeBracket, indicators, overlays]);
@@ -503,16 +536,20 @@ export const CandlestickChart: React.FC<CandlestickChartProps> = ({
     strategySlug === 'orb_breakout' ||
     strategySlug === 'orm_breakout_15m' ||
     strategySlug === 'nifty_breakout_bot' ||
-    strategySlug === 'orb_30m';
+    strategySlug === 'orb_30m' ||
+    strategySlug === 'option_orb_retest_5m';
   const is915Orb = strategySlug === 'orb_breakout' || strategySlug === 'orm_breakout_15m';
   const is30mOrb = strategySlug === 'orb_30m';
-  const orbLevel = is30mOrb
+  const isOptOrbRetest = strategySlug === 'option_orb_retest_5m';
+  const orbLevel = isOptOrbRetest
+    ? indicators?.option_or_high
+    : is30mOrb
     ? indicators?.orb_30m_high
     : is915Orb
     ? (typeof indicators?.orb_915_high === 'number' ? indicators.orb_915_high : indicators?.orb_930_high)
     : (typeof indicators?.orb_930_high === 'number' ? indicators.orb_930_high : indicators?.orb_915_high);
-  const orbLabel = is30mOrb ? '30m High' : is915Orb ? '09:15 High' : '09:30 High';
-  const orbBadgePrefix = is30mOrb ? '30M' : is915Orb ? '915' : '930';
+  const orbLabel = isOptOrbRetest ? 'Opt ORH' : is30mOrb ? '30m High' : is915Orb ? '09:15 High' : '09:30 High';
+  const orbBadgePrefix = isOptOrbRetest ? 'ORH' : is30mOrb ? '30M' : is915Orb ? '915' : '930';
   const hasOrb = isOrbStrategy && typeof orbLevel === 'number';
 
   // Resolve horizontal span of Entry / Target / Stop-Loss bracket on visible candles
@@ -700,6 +737,13 @@ export const CandlestickChart: React.FC<CandlestickChartProps> = ({
                       {' · '}
                       <span className="text-rose-400">SL {activeBracket.sl.toFixed(2)}</span>
                     </>
+                  ) : strategySlug === 'iron_condor_15d' ? (
+                    <>
+                      {' · '}
+                      <span className="text-emerald-400">Target Debit {activeBracket.target.toFixed(2)}</span>
+                      {' · '}
+                      <span className="text-rose-400">SL Short Breach</span>
+                    </>
                   ) : (
                     <>
                       {' · '}
@@ -819,7 +863,7 @@ export const CandlestickChart: React.FC<CandlestickChartProps> = ({
                 {/* Active / Planned Target, Entry, Stop-Loss Zones */}
                 {overlays.brackets && activeBracket && bracketGeom && (
                   <g>
-                    {activeBracket.target > 0 && activeBracket.sl > 0 && (
+                    {activeBracket.target > 0 && (activeBracket.sl > 0 || strategySlug === 'iron_condor_15d') && (
                       <>
                         {/* Green Target Box */}
                         <rect
@@ -829,16 +873,17 @@ export const CandlestickChart: React.FC<CandlestickChartProps> = ({
                           height={Math.max(2, Math.abs(yOf(activeBracket.entry) - yOf(activeBracket.target)))}
                           fill={activeBracket.isPlanned ? 'rgba(34, 197, 94, 0.09)' : 'rgba(34, 197, 94, 0.14)'}
                         />
-                        {/* Red Stop-Loss Box */}
-                        <rect
-                          x={bracketGeom.xStart}
-                          y={Math.min(yOf(activeBracket.entry), yOf(activeBracket.sl))}
-                          width={Math.max(8, bracketGeom.xEnd - bracketGeom.xStart)}
-                          height={Math.max(2, Math.abs(yOf(activeBracket.sl) - yOf(activeBracket.entry)))}
-                          fill={activeBracket.isPlanned ? 'rgba(239, 68, 68, 0.09)' : 'rgba(239, 68, 68, 0.14)'}
-                        />
+                        {activeBracket.sl > 0 && (
+                          <rect
+                            x={bracketGeom.xStart}
+                            y={Math.min(yOf(activeBracket.entry), yOf(activeBracket.sl))}
+                            width={Math.max(8, bracketGeom.xEnd - bracketGeom.xStart)}
+                            height={Math.max(2, Math.abs(yOf(activeBracket.sl) - yOf(activeBracket.entry)))}
+                            fill={activeBracket.isPlanned ? 'rgba(239, 68, 68, 0.09)' : 'rgba(239, 68, 68, 0.14)'}
+                          />
+                        )}
 
-                        {/* Target & Stop-Loss lines */}
+                        {/* Target line */}
                         <line
                           x1={padLeft}
                           x2={width - padRight}
@@ -848,20 +893,26 @@ export const CandlestickChart: React.FC<CandlestickChartProps> = ({
                           strokeWidth={1.3}
                           strokeDasharray={activeBracket.isPlanned ? '4 3' : undefined}
                         />
-                        <line
-                          x1={padLeft}
-                          x2={width - padRight}
-                          y1={yOf(activeBracket.sl)}
-                          y2={yOf(activeBracket.sl)}
-                          stroke="#EF4444"
-                          strokeWidth={1.3}
-                          strokeDasharray={activeBracket.isPlanned ? '4 3' : undefined}
-                        />
+                        {activeBracket.sl > 0 && (
+                          <line
+                            x1={padLeft}
+                            x2={width - padRight}
+                            y1={yOf(activeBracket.sl)}
+                            y2={yOf(activeBracket.sl)}
+                            stroke="#EF4444"
+                            strokeWidth={1.3}
+                            strokeDasharray={activeBracket.isPlanned ? '4 3' : undefined}
+                          />
+                        )}
 
                         {/* Inline Zone Labels */}
                         <text
                           x={bracketGeom.xStart + 6}
-                          y={yOf(activeBracket.target) - 4}
+                          y={
+                            strategySlug === 'iron_condor_15d'
+                              ? yOf(activeBracket.target) + 11
+                              : yOf(activeBracket.target) - 4
+                          }
                           fill="#4ADE80"
                           fontSize="9.5"
                           fontFamily="JetBrains Mono, monospace"
@@ -869,16 +920,18 @@ export const CandlestickChart: React.FC<CandlestickChartProps> = ({
                         >
                           Target {activeBracket.target.toFixed(1)}
                         </text>
-                        <text
-                          x={bracketGeom.xStart + 6}
-                          y={yOf(activeBracket.sl) + 11}
-                          fill="#F87171"
-                          fontSize="9.5"
-                          fontFamily="JetBrains Mono, monospace"
-                          fontWeight="600"
-                        >
-                          Stop Loss {activeBracket.sl.toFixed(1)}
-                        </text>
+                        {activeBracket.sl > 0 && (
+                          <text
+                            x={bracketGeom.xStart + 6}
+                            y={yOf(activeBracket.sl) + 11}
+                            fill="#F87171"
+                            fontSize="9.5"
+                            fontFamily="JetBrains Mono, monospace"
+                            fontWeight="600"
+                          >
+                            Stop Loss {activeBracket.sl.toFixed(1)}
+                          </text>
+                        )}
                       </>
                     )}
 
@@ -907,7 +960,7 @@ export const CandlestickChart: React.FC<CandlestickChartProps> = ({
                           fontFamily="JetBrains Mono, monospace"
                           fontWeight="700"
                         >
-                          BUY {activeBracket.entry.toFixed(1)}
+                          {activeBracket.side === 'SELL' ? 'SELL' : 'BUY'} {activeBracket.entry.toFixed(1)}
                         </text>
                       </g>
                     )}

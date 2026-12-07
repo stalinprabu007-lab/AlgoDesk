@@ -603,7 +603,16 @@ export const PnlPage: React.FC<PnlPageProps> = ({ initialStrategySlug, onOpenBac
                       <tr key={t.id} className="hover:bg-slate-400/5">
                         <td className="py-2 pr-3 text-slate-400">{t.session_date}</td>
                         <td className="py-2 pr-3 text-slate-300">{t.mode}</td>
-                        <td className="py-2 pr-3 font-semibold text-emerald-300">{t.contract_symbol}</td>
+                        <td className="py-2 pr-3 font-semibold text-emerald-300">
+                          <span className="inline-flex items-center gap-1.5">
+                            {t.side === 'SELL' && (
+                              <span className="rounded border border-amber-400/35 bg-amber-400/12 px-1 py-0.5 text-[9px] font-bold text-amber-300">
+                                SELL
+                              </span>
+                            )}
+                            <span>{t.contract_symbol}</span>
+                          </span>
+                        </td>
                         <td className="py-2 pr-3 text-sky-300">
                           {t.entry_price.toFixed(2)} <span className="text-slate-500">{t.entry_time}</span>
                         </td>

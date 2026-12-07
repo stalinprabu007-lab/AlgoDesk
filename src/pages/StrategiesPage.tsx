@@ -14,7 +14,17 @@ import {
 import { apiRequest } from '../api/client';
 import { StrategyRecord } from '../types/trading';
 import { formatINR, formatSignedINR } from '../utils/formatting';
-import { getItmDepth, getStrategyDisplayMeta, ItmDepth, withItmDepth } from '../utils/strategyMeta';
+import {
+  CondorDelta,
+  formatStrikeLabel,
+  getCondorDelta,
+  getItmDepth,
+  getStrategyDisplayMeta,
+  isPlaybook5mSlug,
+  ItmDepth,
+  withCondorDelta,
+  withItmDepth,
+} from '../utils/strategyMeta';
 
 interface StrategiesPageProps {
   marketOpen?: boolean;
@@ -44,9 +54,9 @@ export const StrategiesPage: React.FC<StrategiesPageProps> = ({
   const [modeFilter, setModeFilter] = useState<'ALL' | 'LIVE' | 'PAPER'>('ALL');
   const [stateFilter, setStateFilter] = useState<'ANY' | 'ACTIVE' | 'PAUSED'>('ANY');
   const [indexFilter, setIndexFilter] = useState<'ANY' | 'NIFTY' | 'SENSEX'>('ANY');
-  const [tfFilter, setTfFilter] = useState<'ANY' | '5m' | '15m' | '1h'>('ANY');
+  const [tfFilter, setTfFilter] = useState<'ANY' | '3m' | '5m' | '15m' | '1h'>('ANY');
   const [applyFilter, setApplyFilter] = useState<'ANY' | 'BOTH' | 'CE' | 'PE'>('ANY');
-  const [setupFilter, setSetupFilter] = useState<'ANY' | 'ORB' | 'RENKO' | 'CUSTOM'>('ANY');
+  const [setupFilter, setSetupFilter] = useState<'ANY' | 'PLAYBOOK' | 'ORB' | 'VWAP' | 'RENKO' | 'CONDOR' | 'CUSTOM'>('ANY');
 
   const [editing, setEditing] = useState<StrategyRecord | null>(null);
   const [deletingTarget, setDeletingTarget] = useState<StrategyRecord | null>(null);
@@ -58,7 +68,7 @@ export const StrategiesPage: React.FC<StrategiesPageProps> = ({
   const [impName, setImpName] = useState('');
   const [impIndex, setImpIndex] = useState<'NIFTY' | 'SENSEX'>('NIFTY');
   const [impStrikeDepth, setImpStrikeDepth] = useState<ItmDepth>(1);
-  const [impTimeframe, setImpTimeframe] = useState<'5m' | '15m' | '1h'>('5m');
+  const [impTimeframe, setImpTimeframe] = useState<'3m' | '5m' | '15m' | '1h'>('5m');
   const [impApplyOn, setImpApplyOn] = useState<'BOTH' | 'CE' | 'PE'>('BOTH');
   const [impLots, setImpLots] = useState(2);
   const [impTargetPts, setImpTargetPts] = useState(20);
@@ -172,7 +182,7 @@ export const StrategiesPage: React.FC<StrategiesPageProps> = ({
       });
       setFeedback({
         type: 'ok',
-        text: `${st.name} strike set to ITM${nextDepth}.`,
+        text: `${st.name} strike set to ${formatStrikeLabel(nextDepth)}.`,
       });
       await loadStrategies();
       onRefreshParent();
@@ -181,18 +191,39 @@ export const StrategiesPage: React.FC<StrategiesPageProps> = ({
     }
   };
 
+  const handleCondorDeltaChange = async (st: StrategyRecord, nextDelta: CondorDelta) => {
+    setFeedback(null);
+    const nextStrikeMode = withCondorDelta(nextDelta);
+    try {
+      await apiRequest(`/api/strategies/${st.slug}`, {
+        method: 'PATCH',
+        body: JSON.stringify({ strike_mode: nextStrikeMode }),
+      });
+      setFeedback({
+        type: 'ok',
+        text: `${st.name} short delta set to ${nextDelta}Δ (${nextDelta === 10 ? '3Δ' : '5Δ'} protective wings).`,
+      });
+      await loadStrategies();
+      onRefreshParent();
+    } catch (err) {
+      setFeedback({ type: 'err', text: err instanceof Error ? err.message : 'Could not change short delta' });
+    }
+  };
+
   const handleRunScan = async (st: StrategyRecord, forceExecute: boolean) => {
     setFeedback(null);
     try {
-      const res = await apiRequest<{ triggered: boolean; signal?: string; message?: string }>(
+      const res = await apiRequest<{ triggered: boolean; signal?: string; contract?: string; message?: string }>(
         `/api/strategies/${st.slug}/scan`,
         { method: 'POST', body: JSON.stringify({ force_execute: forceExecute }) }
       );
+      const isCondor = st.slug === 'iron_condor_15d';
+      const legSummary = res.contract || (res.signal ? `BUY ${res.signal}` : isCondor ? '4-leg Iron Condor' : 'order');
       setFeedback({
         type: 'ok',
         text: res.triggered
-          ? `${st.name} placed a ${st.mode.toLowerCase()} BUY ${res.signal} order on live ${st.index_symbol} prices.`
-          : res.message || `${st.name}: No buy signal on the latest candle.`,
+          ? `${st.name} placed a ${st.mode.toLowerCase()} ${legSummary} on live ${st.index_symbol} prices.`
+          : res.message || `${st.name}: No entry signal on the latest candle.`,
       });
       await loadStrategies();
       onRefreshParent();
@@ -268,7 +299,7 @@ export const StrategiesPage: React.FC<StrategiesPageProps> = ({
           index_symbol: impIndex,
           timeframe: impTimeframe,
           apply_on: impApplyOn,
-          strike_mode: `ITM${impStrikeDepth}_915`,
+          strike_mode: withItmDepth(undefined, undefined, impStrikeDepth),
           lots: impLots,
           target_pts: impTargetPts,
           sl_pts: impSlPts,
@@ -320,9 +351,21 @@ export const StrategiesPage: React.FC<StrategiesPageProps> = ({
     if (indexFilter !== 'ANY' && st.index_symbol !== indexFilter) return false;
     if (tfFilter !== 'ANY' && (st.timeframe || '5m') !== tfFilter) return false;
     if (applyFilter !== 'ANY' && (st.apply_on || 'BOTH') !== applyFilter) return false;
+    if (setupFilter === 'PLAYBOOK' && !isPlaybook5mSlug(st.slug)) return false;
     if (setupFilter === 'RENKO' && !st.slug.includes('renko')) return false;
     if (setupFilter === 'ORB' && !st.slug.includes('orb') && !st.slug.includes('breakout')) return false;
-    if (setupFilter === 'CUSTOM' && (st.slug.includes('renko') || st.slug.includes('orb') || st.slug.includes('breakout'))) return false;
+    if (setupFilter === 'VWAP' && !st.slug.includes('vwap') && !st.slug.includes('ema')) return false;
+    if (setupFilter === 'CONDOR' && st.slug !== 'iron_condor_15d') return false;
+    if (
+      setupFilter === 'CUSTOM' &&
+      (st.slug.includes('renko') ||
+        st.slug.includes('orb') ||
+        st.slug.includes('breakout') ||
+        st.slug.includes('vwap') ||
+        st.slug === 'iron_condor_15d' ||
+        isPlaybook5mSlug(st.slug))
+    )
+      return false;
     return true;
   });
 
@@ -448,10 +491,11 @@ export const StrategiesPage: React.FC<StrategiesPageProps> = ({
             <select
               aria-label="Filter by timeframe"
               value={tfFilter}
-              onChange={(e) => setTfFilter(e.target.value as 'ANY' | '5m' | '15m' | '1h')}
+              onChange={(e) => setTfFilter(e.target.value as 'ANY' | '3m' | '5m' | '15m' | '1h')}
               className="bg-transparent font-mono font-medium text-slate-200 focus:outline-none cursor-pointer"
             >
               <option value="ANY" className="bg-[#070E20]">Any</option>
+              <option value="3m" className="bg-[#070E20]">3m</option>
               <option value="5m" className="bg-[#070E20]">5m</option>
               <option value="15m" className="bg-[#070E20]">15m</option>
               <option value="1h" className="bg-[#070E20]">1h</option>
@@ -482,12 +526,15 @@ export const StrategiesPage: React.FC<StrategiesPageProps> = ({
             <select
               aria-label="Filter by setup"
               value={setupFilter}
-              onChange={(e) => setSetupFilter(e.target.value as 'ANY' | 'ORB' | 'RENKO' | 'CUSTOM')}
+              onChange={(e) => setSetupFilter(e.target.value as 'ANY' | 'PLAYBOOK' | 'ORB' | 'VWAP' | 'RENKO' | 'CONDOR' | 'CUSTOM')}
               className="bg-transparent font-mono font-medium text-slate-200 focus:outline-none cursor-pointer"
             >
               <option value="ANY" className="bg-[#070E20]">Any</option>
+              <option value="PLAYBOOK" className="bg-[#070E20]">Playbook 5M</option>
               <option value="ORB" className="bg-[#070E20]">ORB</option>
+              <option value="VWAP" className="bg-[#070E20]">VWAP+EMA</option>
               <option value="RENKO" className="bg-[#070E20]">Renko</option>
+              <option value="CONDOR" className="bg-[#070E20]">Iron Condor</option>
               <option value="CUSTOM" className="bg-[#070E20]">Custom</option>
             </select>
           </label>
@@ -632,35 +679,71 @@ export const StrategiesPage: React.FC<StrategiesPageProps> = ({
                     </div>
                   </div>
 
-                  {/* Row 2: Strategy Title + Quiet Unboxed Config Strip with ITM1/2/3 Selector */}
+                  {/* Row 2: Strategy Title + Quiet Unboxed Config Strip with ITM1/2/3 or Delta Selector */}
                   <div className="mt-2">
                     <h2 className="truncate text-sm font-bold tracking-tight text-white">{st.name}</h2>
                     <div className="mt-1 flex flex-wrap items-center gap-x-1.5 gap-y-0.5 font-mono text-[10.5px] text-slate-400 tabular-nums">
-                      <select
-                        aria-label={`Strike depth for ${st.name}`}
-                        value={itmDepth}
-                        onChange={(e) => handleStrikeDepthChange(st, Number(e.target.value) as ItmDepth)}
-                        title="Select option strike depth (ITM1, ITM2, ITM3)"
-                        className="shrink-0 cursor-pointer rounded border border-slate-400/20 bg-slate-900/60 px-1 py-0.5 font-mono text-[10px] font-semibold text-sky-300 hover:border-sky-400/45 focus:border-emerald-400/50 focus:outline-none"
-                      >
-                        <option value={1} className="bg-[#070E20]">ITM1</option>
-                        <option value={2} className="bg-[#070E20]">ITM2</option>
-                        <option value={3} className="bg-[#070E20]">ITM3</option>
-                      </select>
-                      <span>
-                        {(st.timeframe || '5m').toUpperCase()} · {formatApplyShort(st.apply_on)} · {qty}q ·{' '}
-                        {meta.isRenko ? (
-                          <span className="text-emerald-300 whitespace-nowrap">{meta.renkoShortLabel}</span>
-                        ) : st.slug === 'orb_30m' && (st.sl_pts ?? 0) <= 0 ? (
-                          <span className="whitespace-nowrap">
-                            +{st.target_pts ?? 30}/B/O Low
+                      {meta.isIronCondor ? (
+                        <>
+                          <select
+                            aria-label={`Short delta for ${st.name}`}
+                            value={getCondorDelta(st.strike_mode)}
+                            onChange={(e) => handleCondorDeltaChange(st, Number(e.target.value) as CondorDelta)}
+                            title="Select short strangle delta tier (with outer protective wings)"
+                            className="shrink-0 cursor-pointer rounded border border-slate-400/20 bg-slate-900/60 px-1 py-0.5 font-mono text-[10px] font-semibold text-sky-300 hover:border-sky-400/45 focus:border-emerald-400/50 focus:outline-none"
+                          >
+                            <option value={10} className="bg-[#070E20]">10Δ</option>
+                            <option value={15} className="bg-[#070E20]">15Δ</option>
+                            <option value={20} className="bg-[#070E20]">20Δ</option>
+                          </select>
+                          <span>
+                            {(st.timeframe || '15m').toUpperCase()} · {qty}q ·{' '}
+                            <span className="text-emerald-300 whitespace-nowrap">+{st.target_pts ?? 45}% TGT</span> ·{' '}
+                            <span className="text-slate-300 whitespace-nowrap">
+                              {getCondorDelta(st.strike_mode) === 10 ? '3Δ' : '5Δ'} Wings
+                            </span>
                           </span>
-                        ) : (
-                          <span className="whitespace-nowrap">
-                            +{st.target_pts ?? 20}/-{st.sl_pts ?? 10}
+                        </>
+                      ) : (
+                        <>
+                          <select
+                            aria-label={`Strike depth for ${st.name}`}
+                            value={itmDepth}
+                            onChange={(e) => handleStrikeDepthChange(st, Number(e.target.value) as ItmDepth)}
+                            title="Select option strike depth (ATM, ITM1, ITM2, ITM3)"
+                            className="shrink-0 cursor-pointer rounded border border-slate-400/20 bg-slate-900/60 px-1 py-0.5 font-mono text-[10px] font-semibold text-sky-300 hover:border-sky-400/45 focus:border-emerald-400/50 focus:outline-none"
+                          >
+                            <option value={0} className="bg-[#070E20]">ATM</option>
+                            <option value={1} className="bg-[#070E20]">ITM1</option>
+                            <option value={2} className="bg-[#070E20]">ITM2</option>
+                            <option value={3} className="bg-[#070E20]">ITM3</option>
+                          </select>
+                          <span>
+                            {(st.timeframe || '5m').toUpperCase()} · {formatApplyShort(st.apply_on)} · {qty}q ·{' '}
+                            {meta.isRenko ? (
+                              <span className="text-emerald-300 whitespace-nowrap">{meta.renkoShortLabel}</span>
+                            ) : meta.isPlaybook5m ? (
+                              <span className="whitespace-nowrap">
+                                {(st.target_pts ?? 0) > 0 ? `+${st.target_pts}` : '1.5R'}/
+                                {(st.sl_pts ?? 0) > 0 ? `-${st.sl_pts}` : 'Swing'} ·{' '}
+                                <span className="text-emerald-300">Trail +1R</span>
+                              </span>
+                            ) : st.slug === 'orb_30m' && (st.sl_pts ?? 0) <= 0 ? (
+                              <span className="whitespace-nowrap">
+                                +{st.target_pts ?? 30}/B/O Low · <span className="text-emerald-300">Trail +24</span>
+                              </span>
+                            ) : meta.isVwapEma ? (
+                              <span className="whitespace-nowrap">
+                                +{st.target_pts ?? 11}/-{st.sl_pts ?? 12} · <span className="text-emerald-300">Trail BE</span>
+                              </span>
+                            ) : (
+                              <span className="whitespace-nowrap">
+                                +{st.target_pts ?? 20}/-{st.sl_pts ?? 10}
+                              </span>
+                            )}
                           </span>
-                        )}
-                      </span>
+                        </>
+                      )}
                     </div>
                   </div>
 
@@ -915,6 +998,7 @@ export const StrategiesPage: React.FC<StrategiesPageProps> = ({
                     onChange={(e) => setEditing({ ...editing, timeframe: e.target.value })}
                     className="glass-input w-full rounded-lg px-2.5 py-2 font-mono text-xs text-white"
                   >
+                    <option value="3m" className="bg-[#070E20]">3 min</option>
                     <option value="5m" className="bg-[#070E20]">5 min</option>
                     <option value="15m" className="bg-[#070E20]">15 min</option>
                     <option value="1h" className="bg-[#070E20]">1 hour</option>
@@ -934,13 +1018,16 @@ export const StrategiesPage: React.FC<StrategiesPageProps> = ({
                 </div>
                 <div>
                   <label htmlFor="edit-target-pts" className="mb-1 block text-xs text-slate-400">
-                    Profit Target (Pts{editing.slug.includes('renko') ? ', 0 = Red Close' : ''})
+                    {editing.slug === 'iron_condor_15d'
+                      ? 'Profit Target (% Credit)'
+                      : `Profit Target (Pts${editing.slug.includes('renko') ? ', 0 = Red Close' : isPlaybook5mSlug(editing.slug) ? ', 0 = 1.5R' : ''})`}
                   </label>
                   <input
                     id="edit-target-pts"
                     type="number"
-                    min={0}
-                    value={editing.target_pts ?? 20}
+                    min={editing.slug === 'iron_condor_15d' ? 15 : 0}
+                    max={editing.slug === 'iron_condor_15d' ? 90 : undefined}
+                    value={editing.target_pts ?? (editing.slug === 'iron_condor_15d' ? 45 : 20)}
                     onChange={(e) =>
                       setEditing({
                         ...editing,
@@ -952,21 +1039,32 @@ export const StrategiesPage: React.FC<StrategiesPageProps> = ({
                 </div>
                 <div>
                   <label htmlFor="edit-sl-pts" className="mb-1 block text-xs text-slate-400">
-                    Stop Loss (Pts{editing.slug.includes('renko') ? ', 0 = Red Close' : editing.slug === 'orb_30m' ? ', 0 = Breakout Low' : ''})
+                    {editing.slug === 'iron_condor_15d'
+                      ? 'Stop Loss Rule'
+                      : `Stop Loss (Pts${editing.slug.includes('renko') ? ', 0 = Red Close' : editing.slug === 'orb_30m' ? ', 0 = Breakout Low' : isPlaybook5mSlug(editing.slug) ? ', 0 = Swing Low' : ''})`}
                   </label>
-                  <input
-                    id="edit-sl-pts"
-                    type="number"
-                    min={0}
-                    value={editing.sl_pts ?? 10}
-                    onChange={(e) =>
-                      setEditing({
-                        ...editing,
-                        sl_pts: e.target.value === '' ? 0 : Math.max(0, Number(e.target.value)),
-                      })
-                    }
-                    className="glass-input w-full rounded-lg px-2.5 py-2 font-mono text-xs text-rose-400"
-                  />
+                  {editing.slug === 'iron_condor_15d' ? (
+                    <div
+                      id="edit-sl-pts"
+                      className="glass-input w-full rounded-lg px-2.5 py-2 font-mono text-xs text-rose-400"
+                    >
+                      Short Breach + Wings
+                    </div>
+                  ) : (
+                    <input
+                      id="edit-sl-pts"
+                      type="number"
+                      min={0}
+                      value={editing.sl_pts ?? 10}
+                      onChange={(e) =>
+                        setEditing({
+                          ...editing,
+                          sl_pts: e.target.value === '' ? 0 : Math.max(0, Number(e.target.value)),
+                        })
+                      }
+                      className="glass-input w-full rounded-lg px-2.5 py-2 font-mono text-xs text-rose-400"
+                    />
+                  )}
                 </div>
                 <div>
                   <label htmlFor="edit-force-exit" className="mb-1 block text-xs text-slate-400">Auto-Exit Time</label>
@@ -1018,22 +1116,43 @@ export const StrategiesPage: React.FC<StrategiesPageProps> = ({
                   />
                 </div>
                 <div>
-                  <label htmlFor="edit-strike-mode" className="mb-1 block text-xs text-slate-400">Strike Depth</label>
-                  <select
-                    id="edit-strike-mode"
-                    value={getItmDepth(editing.strike_mode)}
-                    onChange={(e) =>
-                      setEditing({
-                        ...editing,
-                        strike_mode: withItmDepth(editing.strike_mode, editing.slug, Number(e.target.value) as ItmDepth),
-                      })
-                    }
-                    className="glass-input w-full rounded-lg px-2.5 py-2 font-mono text-xs text-sky-300"
-                  >
-                    <option value={1} className="bg-[#070E20]">ITM1 (1st ITM)</option>
-                    <option value={2} className="bg-[#070E20]">ITM2 (2nd ITM)</option>
-                    <option value={3} className="bg-[#070E20]">ITM3 (3rd ITM)</option>
-                  </select>
+                  <label htmlFor="edit-strike-mode" className="mb-1 block text-xs text-slate-400">
+                    {editing.slug === 'iron_condor_15d' ? 'Short Strike Delta' : 'Strike Depth'}
+                  </label>
+                  {editing.slug === 'iron_condor_15d' ? (
+                    <select
+                      id="edit-strike-mode"
+                      value={getCondorDelta(editing.strike_mode)}
+                      onChange={(e) =>
+                        setEditing({
+                          ...editing,
+                          strike_mode: withCondorDelta(Number(e.target.value) as CondorDelta),
+                        })
+                      }
+                      className="glass-input w-full rounded-lg px-2.5 py-2 font-mono text-xs text-sky-300"
+                    >
+                      <option value={10} className="bg-[#070E20]">10Δ Short / 3Δ Wings</option>
+                      <option value={15} className="bg-[#070E20]">15Δ Short / 5Δ Wings</option>
+                      <option value={20} className="bg-[#070E20]">20Δ Short / 5Δ Wings</option>
+                    </select>
+                  ) : (
+                    <select
+                      id="edit-strike-mode"
+                      value={getItmDepth(editing.strike_mode)}
+                      onChange={(e) =>
+                        setEditing({
+                          ...editing,
+                          strike_mode: withItmDepth(editing.strike_mode, editing.slug, Number(e.target.value) as ItmDepth),
+                        })
+                      }
+                      className="glass-input w-full rounded-lg px-2.5 py-2 font-mono text-xs text-sky-300"
+                    >
+                      <option value={0} className="bg-[#070E20]">ATM (Spot Strike)</option>
+                      <option value={1} className="bg-[#070E20]">ITM1 (1st ITM)</option>
+                      <option value={2} className="bg-[#070E20]">ITM2 (2nd ITM)</option>
+                      <option value={3} className="bg-[#070E20]">ITM3 (3rd ITM)</option>
+                    </select>
+                  )}
                 </div>
                 <div>
                   <label htmlFor="edit-max-loss" className="mb-1 block text-xs text-slate-400">Daily Loss Limit (₹)</label>
@@ -1048,7 +1167,9 @@ export const StrategiesPage: React.FC<StrategiesPageProps> = ({
                   />
                 </div>
                 <div className="sm:col-span-4 rounded-lg border border-slate-400/12 bg-[#050C1B]/65 px-3 py-2 text-[11px] text-slate-400">
-                  Daily Rule: Max 2 trades/day. Stops after the 1st Target hit; allows a 2nd trade on a valid setup only if the 1st hits Stop-Loss, then stops for the day.
+                  {editing.slug === 'iron_condor_15d'
+                    ? 'Iron Condor Rule: Buys 5Δ outer protective wings BEFORE selling 15Δ short CE & PE when >= 1.5 DTE remain. Exits on +% credit target, spot short-strike breach, max loss cap, or expiry 15:10 IST.'
+                    : 'Daily Rule: Max 2 trades/day. Stops after the 1st Target hit; allows a 2nd trade on a valid setup only if the 1st hits Stop-Loss, then stops for the day.'}
                 </div>
               </div>
 
@@ -1169,6 +1290,7 @@ export const StrategiesPage: React.FC<StrategiesPageProps> = ({
                     onChange={(e) => setImpStrikeDepth(Number(e.target.value) as ItmDepth)}
                     className="glass-input w-full rounded-lg px-3 py-2 font-mono text-xs text-sky-300"
                   >
+                    <option value={0} className="bg-[#070E20]">ATM</option>
                     <option value={1} className="bg-[#070E20]">ITM1</option>
                     <option value={2} className="bg-[#070E20]">ITM2</option>
                     <option value={3} className="bg-[#070E20]">ITM3</option>
@@ -1181,9 +1303,10 @@ export const StrategiesPage: React.FC<StrategiesPageProps> = ({
                   <label className="mb-1 block text-xs text-slate-400">Candle Time</label>
                   <select
                     value={impTimeframe}
-                    onChange={(e) => setImpTimeframe(e.target.value as '5m' | '15m' | '1h')}
+                    onChange={(e) => setImpTimeframe(e.target.value as '3m' | '5m' | '15m' | '1h')}
                     className="glass-input w-full rounded-lg px-2.5 py-1.5 text-xs text-white"
                   >
+                    <option value="3m" className="bg-[#070E20]">3 min</option>
                     <option value="5m" className="bg-[#070E20]">5 min</option>
                     <option value="15m" className="bg-[#070E20]">15 min</option>
                     <option value="1h" className="bg-[#070E20]">1 hour</option>

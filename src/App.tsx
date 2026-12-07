@@ -8,6 +8,7 @@ import { OrderTicketModal } from './components/OrderTicketModal';
 import { DashboardPage } from './pages/DashboardPage';
 import { BrokersPage } from './pages/BrokersPage';
 import { StrategiesPage } from './pages/StrategiesPage';
+import { SchedulesPage } from './pages/SchedulesPage';
 import { BacktestPage } from './pages/BacktestPage';
 import { PnlPage } from './pages/PnlPage';
 import { LogsPage } from './pages/LogsPage';
@@ -265,6 +266,13 @@ export default function App() {
                     setPnlInitialSlug(slug);
                     setRoute('pnl');
                   }}
+                  onRefreshParent={loadWorkspace}
+                />
+              )}
+              {route === 'schedules' && (
+                <SchedulesPage
+                  strategies={dashboard.strategies}
+                  onNavigateStrategies={() => setRoute('strategies')}
                   onRefreshParent={loadWorkspace}
                 />
               )}

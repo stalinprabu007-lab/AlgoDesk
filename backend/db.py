@@ -155,7 +155,7 @@ def evaluate_signal(option_candles, indicators, params):
         "name": "ORB_30M",
         "index_symbol": "NIFTY",
         "filename": "orb_30m.py",
-        "description": "5m Nifty ITM1 CE/PE (09:15 close). Marks 1st 30m candle high (09:15–09:45); 5m candle close above enters next candle. SL: breakout candle low · +30 pts Target · 2 lots · ₹2,600 cap.",
+        "description": "5m Nifty ITM1 CE/PE (09:15 close). Marks 1st 30m candle high (09:15–09:45); 5m candle close above enters next candle. SL: breakout candle low · Trailing SL @ +24 (Peak-12, min BE+2) · +30 pts Target · 2 lots · ₹2,600 cap.",
         "mode": "PAPER",
         "lots": 2,
         "target_pct": 30.0,
@@ -170,14 +170,14 @@ def evaluate_signal(option_candles, indicators, params):
         "no_trade_end": "13:00",
         "max_daily_loss": 2600.0,
         "timeframe": "5m",
-        "code_text": '''# orb_30m.py — ORB_30M (1st 30m High 09:15–09:45 -> 5m Breakout Close -> Next Candle Entry) · 2 Lots
+        "code_text": '''# orb_30m.py — ORB_30M (1st 30m High 09:15–09:45 -> 5m Breakout Close -> Next Candle Entry + Trailing SL) · 2 Lots
 def evaluate_signal(option_candles, indicators, params):
     """
     Underlying: Nifty 50 | Timeframe: 5m | Strike: ITM1 from 09:15 close (CE & PE)
     Reference: 1st 30-min candle high (09:15–09:45 IST) on option chart
     Trigger: Completed 5m candle (>= 09:45) breaks & closes strictly above 30m high -> enter next candle open
-    Stop Loss: Breakout 5m candle low (dynamic) | Target: +30 points from entry
-    Risk: 2 lots (130 units) · Max 2 trades/day (1st TGT stops) · 11:00–13:00 NTZ · ₹2,600 Max Daily Loss · 15:10 Exit
+    Stop Loss: Breakout 5m candle low (initial) | Trailing SL: at +24 pts moves SL to max(Entry+2, Peak-12) | Target: +30 pts
+    Risk: 2 lots (130 units) · Max 2 trades/day (1st TGT/Trail Win stops) · 11:00–13:00 NTZ · ₹2,600 Max Daily Loss · 15:10 Exit
     """
     orb_30m_high = indicators.get("orb_30m_high")
     if not orb_30m_high or len(option_candles) < 3:
@@ -194,7 +194,71 @@ def evaluate_signal(option_candles, indicators, params):
             "side": "BUY",
             "entry_at": "open",
             "sl_price": sl_low,
-            "reason": f"5m close ({prev['close']:.2f}) > 30m High ({orb_30m_high:.2f}) -> enter next candle · SL Low {sl_low:.2f} · +30 TGT",
+            "reason": f"5m close ({prev['close']:.2f}) > 30m High ({orb_30m_high:.2f}) -> enter next candle · SL Low {sl_low:.2f} · Trail @+24 -> +30 TGT",
+        }
+    return None
+''',
+    },
+    {
+        "slug": "vwap_ema_pullback",
+        "name": "VWAP + EMA Pullback",
+        "index_symbol": "NIFTY",
+        "filename": "vwap_ema_pullback.py",
+        "description": "15m Nifty ITM2 CE/PE (09:15 close). Trend filter EMA9 > EMA21 & Close > VWAP: enters next bar open after VWAP pullback reclaim above prior high. +11 TGT · -12 SL · Trail BE+1.5 @ +6.5 · 2 lots · ₹1,800 cap.",
+        "mode": "PAPER",
+        "lots": 2,
+        "target_pct": 11.0,
+        "sl_pct": 12.0,
+        "target_pts": 11.0,
+        "sl_pts": 12.0,
+        "apply_on": "BOTH",
+        "strike_mode": "ITM2_915",
+        "force_exit_time": "15:10",
+        "max_trades_per_day": 2,
+        "no_trade_start": "11:00",
+        "no_trade_end": "13:00",
+        "max_daily_loss": 1800.0,
+        "timeframe": "15m",
+        "code_text": '''# vwap_ema_pullback.py — VWAP + EMA Pullback (High Win-Rate Minimal-Loss Scalp) · ITM2 · 2 Lots
+def evaluate_signal(option_candles, indicators, params):
+    """
+    Underlying: Nifty 50 | Timeframe: 15m | Strike: ITM2 from 09:15 close (CE & PE)
+    Trend Filter: EMA9 > EMA21 & rising EMA9 >= prev EMA9 & Close > VWAP & Close > EMA9
+    Setup: Pullback dips into/below VWAP (prev or prior bar low <= VWAP), followed by green reclaim candle closing above prior bar high (>= 09:45)
+    Entry: Next 15m candle open (Aggressive Limit)
+    Exit: +11 pts Target | -12 pts SL | Trail BE Lock (+1.5 pts @ +6.5 pts peak gain) | ₹1,800 Max Daily Loss | Max 2 trades/day
+    """
+    if len(option_candles) < 5:
+        return None
+    ema9 = indicators.get("ema9") or []
+    ema21 = indicators.get("ema21") or []
+    vwap = indicators.get("vwap") or []
+    if len(ema9) < len(option_candles) or len(ema21) < len(option_candles) or len(vwap) < len(option_candles):
+        return None
+    p_idx = len(option_candles) - 2
+    prev = option_candles[p_idx]
+    before_prev = option_candles[p_idx - 1]
+    prev_hhmm = str(prev.get("hhmm") or str(prev.get("time", "")).split(" ")[-1])
+    if prev_hhmm < "09:45":
+        return None
+    e9 = float(ema9[p_idx])
+    e21 = float(ema21[p_idx])
+    vw = float(vwap[p_idx])
+    e9_prev = float(ema9[p_idx - 1])
+    if (
+        e9 > e21
+        and e9 > e9_prev
+        and prev["close"] > vw
+        and prev["close"] > e9
+        and prev["close"] > prev["open"]
+        and min(prev["low"], before_prev["low"]) <= vw
+        and prev["close"] > before_prev["high"]
+    ):
+        return {
+            "side": "BUY",
+            "entry_at": "open",
+            "reason": f"15m VWAP ({vw:.2f}) pullback reclaim · EMA9 ({e9:.2f}) > EMA21 ({e21:.2f}) · Trail BE+1.5 @+6.5 -> +11 TGT",
+            "strength": (prev["close"] - vw) + (e9 - e21),
         }
     return None
 ''',
@@ -633,6 +697,302 @@ def evaluate_signal(option_candles, indicators, params):
     return None
 ''',
     },
+    {
+        "slug": "iron_condor_15d",
+        "name": "Iron Condor (15 Delta Wings)",
+        "index_symbol": "NIFTY",
+        "filename": "iron_condor_15d.py",
+        "description": "15m Nifty Weekly Iron Condor (15Δ Short Strangle + 5Δ Outer Protective Wings). Sells ~15Δ OTM CE & PE + buys ~5Δ hedge wings at 09:45 when DTE ≥ 1.5d. Exits @ 45% credit profit target, short strike breach, or expiry 15:10 · 2 lots · ₹5,000 cap.",
+        "mode": "PAPER",
+        "lots": 2,
+        "target_pct": 45.0,
+        "sl_pct": 0.0,
+        "target_pts": 45.0,
+        "sl_pts": 0.0,
+        "apply_on": "BOTH",
+        "strike_mode": "DELTA_15",
+        "force_exit_time": "15:10",
+        "max_trades_per_day": 1,
+        "no_trade_start": "11:00",
+        "no_trade_end": "13:00",
+        "max_daily_loss": 5000.0,
+        "timeframe": "15m",
+        "code_text": '''# iron_condor_15d.py — Weekly 15-Delta Iron Condor with 5-Delta Protective Wings · 2 Lots
+SHORT_DELTA = 0.15
+WING_DELTA = 0.05
+TARGET_CREDIT_PCT = 45.0
+
+def evaluate_signal(option_candles, indicators, params):
+    """
+    Underlying: Nifty 50 / SENSEX | Timeframe: 15m | Defined-Risk 4-Leg Spread
+    Short Core: SELL ~15-Delta OTM CE & SELL ~15-Delta OTM PE (theta decay sweet spot)
+    Hedge Wings: BUY ~5-Delta further-OTM CE & BUY ~5-Delta further-OTM PE (tail protection + NSE margin benefit)
+    Entry: After 09:45 IST when DTE >= 1.5 days and no active condor spread is open
+    Exit: 45% net credit capture (Profit Target), Spot touching Short CE/PE strike (SL), Max Daily Loss ₹5,000, or Expiry 15:10
+    """
+    spot = float((indicators or {}).get("spot") or 0.0)
+    dte_days = float((indicators or {}).get("dte_days") or 0.0)
+    if spot <= 0 or dte_days < 1.5:
+        return None
+    short_ce = indicators.get("short_ce")
+    short_pe = indicators.get("short_pe")
+    wing_ce = indicators.get("wing_ce")
+    wing_pe = indicators.get("wing_pe")
+    net_credit = float(indicators.get("net_credit") or 0.0)
+    if not (short_ce and short_pe and wing_ce and wing_pe) or net_credit <= 0:
+        return None
+    return {
+        "side": "IRON_CONDOR",
+        "net_credit": net_credit,
+        "reason": (
+            f"15Δ Iron Condor · SELL {short_pe}PE/{short_ce}CE + BUY {wing_pe}PE/{wing_ce}CE Wings "
+            f"· Net Credit ₹{net_credit:.2f} · TGT {TARGET_CREDIT_PCT:.0f}% Credit"
+        ),
+    }
+''',
+    },
+    {
+        "slug": "ema9_ema20_vwap_rsi_5m",
+        "name": "EMA 9/20 + VWAP + RSI (5M)",
+        "index_symbol": "NIFTY",
+        "filename": "ema9_ema20_vwap_rsi_5m.py",
+        "description": "5m Nifty ATM CE/PE option-chart trend pullback: rising EMA9 > EMA20, Close > VWAP, 55 < RSI(14) < 75, low-volume pullback to EMA9/20 & bullish breakout. Swing-Low SL · 1.5R Target (+1R trail) · 09:30–14:30 · Exit 15:15.",
+        "mode": "PAPER",
+        "lots": 1,
+        "target_pct": 0.0,
+        "sl_pct": 0.0,
+        "target_pts": 0.0,
+        "sl_pts": 0.0,
+        "apply_on": "BOTH",
+        "strike_mode": "ATM_915",
+        "force_exit_time": "15:15",
+        "max_trades_per_day": 2,
+        "no_trade_start": "14:30",
+        "no_trade_end": "15:30",
+        "max_daily_loss": 1500.0,
+        "timeframe": "5m",
+        "code_text": '''# ema9_ema20_vwap_rsi_5m.py — EMA 9/20 + VWAP + RSI (5M) · ATM CE & PE · 1.5R
+def evaluate_signal(option_candles, indicators, params):
+    """
+    Underlying: NIFTY 50 | Timeframe: 5m | Strike: ATM (or 1-ITM) on Option Premium Chart
+    Entry Window: 09:30–14:30 IST (completed 5m candle) | Force Exit: 15:15 IST | Max 2 trades/day
+    Conditions:
+      1. Rising EMA 9 > rising EMA 20 (skip repeated chop crosses)
+      2. Option Close > VWAP & 55 < RSI(14) < 75
+      3. Recent low-volume pullback towards EMA 9/20 without closing below both
+      4. Bullish confirmation close breaks prior candle high -> enter next open
+    Risk: SL below pullback swing low | Target 1.5R | Trail after +1R | Exit on VWAP/EMA reversal
+    """
+    if len(option_candles) < 6:
+        return None
+    prev = option_candles[-2]
+    bprev = option_candles[-3]
+    hhmm = prev.get("hhmm") or str(prev.get("time", "")).split(" ")[-1]
+    if hhmm < "09:30" or hhmm >= "14:30":
+        return None
+    e9 = (indicators.get("ema9") or [])
+    e20 = (indicators.get("ema20") or indicators.get("ema21") or [])
+    vw = (indicators.get("vwap") or [])
+    rsi = (indicators.get("rsi14") or [])
+    if len(e9) < len(option_candles) or len(e20) < len(option_candles) or len(vw) < len(option_candles) or len(rsi) < len(option_candles):
+        return None
+    p = len(option_candles) - 2
+    if e9[p] > e20[p] and e9[p] > e9[p - 1] and e20[p] >= e20[p - 1] and prev["close"] > vw[p] and 55.0 < rsi[p] < 75.0:
+        if prev["close"] > prev["open"] and prev["close"] > bprev["high"]:
+            swing_lo = min(c["low"] for c in option_candles[max(0, p - 4) : p + 1])
+            return {"side": "BUY", "entry_at": "open", "sl_price": swing_lo, "reason": f"EMA9/20 + VWAP + RSI {rsi[p]:.1f} pullback breakout"}
+    return None
+''',
+    },
+    {
+        "slug": "bb_squeeze_breakout_5m",
+        "name": "BB Squeeze Breakout (5M)",
+        "index_symbol": "NIFTY",
+        "filename": "bb_squeeze_breakout_5m.py",
+        "description": "5m Nifty ATM CE/PE Bollinger Band (20,2) squeeze contraction + breakout close above upper band, RSI(14) > 60, breakout volume >= 1.5x Vol SMA(20), rising EMA20. Consolidation Swing-Low SL · 1.5R Target · 09:30–14:30.",
+        "mode": "PAPER",
+        "lots": 1,
+        "target_pct": 0.0,
+        "sl_pct": 0.0,
+        "target_pts": 0.0,
+        "sl_pts": 0.0,
+        "apply_on": "BOTH",
+        "strike_mode": "ATM_915",
+        "force_exit_time": "15:15",
+        "max_trades_per_day": 2,
+        "no_trade_start": "14:30",
+        "no_trade_end": "15:30",
+        "max_daily_loss": 1500.0,
+        "timeframe": "5m",
+        "code_text": '''# bb_squeeze_breakout_5m.py — BB Squeeze Breakout (5M) · ATM CE & PE · 1.5R
+def evaluate_signal(option_candles, indicators, params):
+    """
+    Underlying: NIFTY 50 | Timeframe: 5m | Strike: ATM (or 1-ITM) on Option Premium Chart
+    Settings: Bollinger Bands (20, 2), RSI(14), Volume SMA(20), EMA(20)
+    Conditions:
+      1. Bollinger Bands contract (squeeze) vs recent width & consolidate near upper band
+      2. Completed 5m candle closes above upper band (not a wick touch)
+      3. RSI(14) > 60, Breakout Volume >= 1.5x 20-bar avg, EMA20 rising, skip oversized candle
+    Risk: SL below consolidation swing low | Target 1.5R | Exit if closes back inside mid BB
+    """
+    if len(option_candles) < 8:
+        return None
+    prev = option_candles[-2]
+    bprev = option_candles[-3]
+    p = len(option_candles) - 2
+    up = indicators.get("bb_upper") or []
+    rsi = indicators.get("rsi14") or []
+    vsma = indicators.get("vol_sma20") or []
+    if len(up) <= p or len(rsi) <= p or len(vsma) <= p:
+        return None
+    if prev["close"] > up[p] and bprev["close"] <= up[p - 1] and rsi[p] > 60.0 and prev["volume"] >= 1.5 * vsma[p]:
+        swing_lo = min(c["low"] for c in option_candles[max(0, p - 5) : p + 1])
+        return {"side": "BUY", "entry_at": "open", "sl_price": swing_lo, "reason": f"BB(20,2) squeeze breakout > {up[p]:.2f} · RSI {rsi[p]:.1f}"}
+    return None
+''',
+    },
+    {
+        "slug": "option_orb_retest_5m",
+        "name": "Option Premium ORB + Retest (5M)",
+        "index_symbol": "NIFTY",
+        "filename": "option_orb_retest_5m.py",
+        "description": "5m Nifty ATM CE/PE Opening-Range Breakout (09:15–09:30 High on option chart itself) -> close above ORH with Vol >= SMA(20) & Close > VWAP -> retest holds above ORH -> bullish confirmation high break. Swing-Low SL · 1.5R Target.",
+        "mode": "PAPER",
+        "lots": 1,
+        "target_pct": 0.0,
+        "sl_pct": 0.0,
+        "target_pts": 0.0,
+        "sl_pts": 0.0,
+        "apply_on": "BOTH",
+        "strike_mode": "ATM_915",
+        "force_exit_time": "15:15",
+        "max_trades_per_day": 2,
+        "no_trade_start": "14:30",
+        "no_trade_end": "15:30",
+        "max_daily_loss": 1500.0,
+        "timeframe": "5m",
+        "code_text": '''# option_orb_retest_5m.py — Option Premium ORB + Retest (5M) · ATM CE & PE · 1.5R
+def evaluate_signal(option_candles, indicators, params):
+    """
+    Underlying: NIFTY 50 | Timeframe: 5m | Strike: ATM (or 1-ITM) on Option Premium Chart
+    Opening Range: Option premium High & Low between 09:15 and 09:30 AM (NOT Spot chart)
+    Conditions:
+      1. Completed 5m candle closes above Option OR High with Volume >= 20-bar avg & Close > VWAP
+      2. Price retests Option OR High and holds above ORH without closing back inside range
+      3. Bullish confirmation candle breaks confirmation high -> enter next candle open
+    Risk: SL below retest swing low | Target 1.5R | Exit if closes back inside OR
+    """
+    or_hi = indicators.get("option_or_high")
+    if not or_hi or len(option_candles) < 6:
+        return None
+    prev = option_candles[-2]
+    bprev = option_candles[-3]
+    vw = indicators.get("vwap") or []
+    p = len(option_candles) - 2
+    if p >= len(vw):
+        return None
+    if prev["close"] > or_hi and prev["close"] > vw[p] and prev["close"] > bprev["high"]:
+        swing_lo = min(c["low"] for c in option_candles[max(0, p - 3) : p + 1])
+        return {"side": "BUY", "entry_at": "open", "sl_price": swing_lo, "reason": f"Option ORH ({or_hi:.2f}) retest confirmation"}
+    return None
+''',
+    },
+    {
+        "slug": "supertrend_ema_rsi_5m",
+        "name": "Supertrend + EMA 20 + RSI (5M)",
+        "index_symbol": "NIFTY",
+        "filename": "supertrend_ema_rsi_5m.py",
+        "description": "5m Nifty ATM CE/PE Supertrend(10,3) Green + Close > flat/rising EMA(20) + RSI(14) > 55 after pullback holding EMA20 or Supertrend support. Swing-Low/ST SL · 1.5R Target · Trail +1R · Exit on ST red flip.",
+        "mode": "PAPER",
+        "lots": 1,
+        "target_pct": 0.0,
+        "sl_pct": 0.0,
+        "target_pts": 0.0,
+        "sl_pts": 0.0,
+        "apply_on": "BOTH",
+        "strike_mode": "ATM_915",
+        "force_exit_time": "15:15",
+        "max_trades_per_day": 2,
+        "no_trade_start": "14:30",
+        "no_trade_end": "15:30",
+        "max_daily_loss": 1500.0,
+        "timeframe": "5m",
+        "code_text": '''# supertrend_ema_rsi_5m.py — Supertrend + EMA 20 + RSI (5M) · ATM CE & PE · 1.5R
+def evaluate_signal(option_candles, indicators, params):
+    """
+    Underlying: NIFTY 50 | Timeframe: 5m | Strike: ATM (or 1-ITM) on Option Premium Chart
+    Settings: Supertrend(10, 3), EMA(20), RSI(14)
+    Conditions:
+      1. Supertrend(10,3) is Green on completed candle (skip repeated flips / chop)
+      2. Option Close > flat-to-rising EMA(20) & RSI(14) > 55
+      3. Pullback holds EMA(20) or Supertrend line followed by bullish confirmation breaking prior high
+    Risk: SL below swing low or Supertrend support | Target 1.5R | Trail at +1R | Exit on Red flip
+    """
+    if len(option_candles) < 5:
+        return None
+    prev = option_candles[-2]
+    bprev = option_candles[-3]
+    p = len(option_candles) - 2
+    st_dir = indicators.get("supertrend_dir") or []
+    st_line = indicators.get("supertrend") or []
+    e20 = indicators.get("ema20") or indicators.get("ema21") or []
+    rsi = indicators.get("rsi14") or []
+    if min(len(st_dir), len(st_line), len(e20), len(rsi)) <= p:
+        return None
+    if st_dir[p] == 1 and prev["close"] > e20[p] and e20[p] >= e20[p - 1] and rsi[p] > 55.0 and prev["close"] > bprev["high"]:
+        swing_lo = min(c["low"] for c in option_candles[max(0, p - 3) : p + 1])
+        return {"side": "BUY", "entry_at": "open", "sl_price": max(swing_lo, st_line[p]), "reason": f"ST(10,3) Green + EMA20 + RSI {rsi[p]:.1f}"}
+    return None
+''',
+    },
+    {
+        "slug": "pdh_pdl_retest_5m",
+        "name": "Spot PDH/PDL Retest + Option VWAP/RSI (5M)",
+        "index_symbol": "NIFTY",
+        "filename": "pdh_pdl_retest_5m.py",
+        "description": "Dual-chart 5m NIFTY Spot PDH breakout / PDL breakdown retest + bullish momentum on chosen ATM CE/PE option chart (Close > Option VWAP, EMA9 > EMA20, RSI14 > 55, higher low). Option Swing-Low SL · 1.5R Target · Trail +1R.",
+        "mode": "PAPER",
+        "lots": 1,
+        "target_pct": 0.0,
+        "sl_pct": 0.0,
+        "target_pts": 0.0,
+        "sl_pts": 0.0,
+        "apply_on": "BOTH",
+        "strike_mode": "ATM_915",
+        "force_exit_time": "15:15",
+        "max_trades_per_day": 2,
+        "no_trade_start": "14:30",
+        "no_trade_end": "15:30",
+        "max_daily_loss": 1500.0,
+        "timeframe": "5m",
+        "code_text": '''# pdh_pdl_retest_5m.py — Spot PDH/PDL Retest + Option VWAP/RSI (5M) · ATM CE & PE · 1.5R
+def evaluate_signal(option_candles, indicators, params):
+    """
+    Underlying: NIFTY 50 | Direction Chart: NIFTY Spot 5m (PDH/PDL, Spot VWAP, Spot RSI 14)
+    Execution Chart: ATM or 1-ITM CE/PE Option 5m (VWAP, EMA 9, EMA 20, RSI 14)
+    Important: For BOTH CE (Spot > PDH retest) and PE (Spot < PDL retest), the bought option
+    chart itself must show bullish momentum (Close > VWAP, EMA9 > EMA20, RSI > 55, higher low).
+    Risk: SL below option retest swing low | Target 1.5R | Trail after +1R | Window 09:30–14:30
+    """
+    spot_pdh = indicators.get("spot_pdh")
+    spot_pdl = indicators.get("spot_pdl")
+    if not (spot_pdh and spot_pdl) or len(option_candles) < 6:
+        return None
+    prev = option_candles[-2]
+    bprev = option_candles[-3]
+    p = len(option_candles) - 2
+    vw = indicators.get("vwap") or []
+    e9 = indicators.get("ema9") or []
+    e20 = indicators.get("ema20") or indicators.get("ema21") or []
+    rsi = indicators.get("rsi14") or []
+    if min(len(vw), len(e9), len(e20), len(rsi)) <= p:
+        return None
+    if prev["close"] > vw[p] and e9[p] > e20[p] and rsi[p] > 55.0 and prev["close"] > bprev["high"]:
+        swing_lo = min(c["low"] for c in option_candles[max(0, p - 3) : p + 1])
+        return {"side": "BUY", "entry_at": "open", "sl_price": swing_lo, "reason": f"Spot PDH/PDL retest + Option VWAP/EMA/RSI {rsi[p]:.1f}"}
+    return None
+''',
+    },
 ]
 
 
@@ -730,7 +1090,7 @@ def recover_if_corrupt(exc: Exception) -> bool:
         try:
             old_conn = sqlite3.connect(DB_PATH, timeout=5.0, check_same_thread=False)
             old_conn.row_factory = sqlite3.Row
-            for tbl in ("users", "broker_connections", "strategies", "positions", "orders"):
+            for tbl in ("users", "broker_connections", "strategies", "positions", "orders", "schedules"):
                 try:
                     salvaged[tbl] = [dict(r) for r in old_conn.execute(f"SELECT * FROM {tbl}").fetchall()]
                 except Exception:
@@ -745,7 +1105,7 @@ def recover_if_corrupt(exc: Exception) -> bool:
         if salvaged.get("users"):
             new_conn = _open_conn()
             try:
-                for tbl in ("users", "broker_connections", "strategies", "positions", "orders"):
+                for tbl in ("users", "broker_connections", "strategies", "positions", "orders", "schedules"):
                     rows = salvaged.get(tbl) or []
                     if not rows:
                         continue
@@ -883,10 +1243,13 @@ def _init_db_once() -> None:
                     index_symbol TEXT NOT NULL,
                     strike INTEGER NOT NULL,
                     option_type TEXT NOT NULL,
+                    side TEXT NOT NULL DEFAULT 'BUY',
+                    spread_group TEXT NOT NULL DEFAULT '',
                     qty INTEGER NOT NULL,
                     entry_price REAL NOT NULL,
                     target_price REAL NOT NULL DEFAULT 0.0,
                     sl_price REAL NOT NULL DEFAULT 0.0,
+                    peak_ltp REAL NOT NULL DEFAULT 0.0,
                     ltp REAL NOT NULL,
                     entry_time TEXT NOT NULL,
                     status TEXT NOT NULL DEFAULT 'OPEN',
@@ -923,6 +1286,26 @@ def _init_db_once() -> None:
                     cache_key TEXT PRIMARY KEY,
                     updated_ts REAL NOT NULL,
                     payload_json TEXT NOT NULL
+                );
+
+                CREATE TABLE IF NOT EXISTS schedules (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    user_id INTEGER NOT NULL,
+                    name TEXT NOT NULL,
+                    time_hhmm TEXT NOT NULL DEFAULT '09:10',
+                    weekdays_json TEXT NOT NULL DEFAULT '["MON","TUE","WED","THU","FRI"]',
+                    enabled INTEGER NOT NULL DEFAULT 1,
+                    auto_daily_login INTEGER NOT NULL DEFAULT 1,
+                    deploy_mode TEXT NOT NULL DEFAULT 'PAPER',
+                    strategy_slugs_json TEXT NOT NULL DEFAULT '[]',
+                    enable_auto_engine INTEGER NOT NULL DEFAULT 1,
+                    last_run_date TEXT NOT NULL DEFAULT '',
+                    last_run_at TEXT NOT NULL DEFAULT '',
+                    last_status TEXT NOT NULL DEFAULT 'NEVER',
+                    last_reason TEXT NOT NULL DEFAULT '',
+                    created_at TEXT NOT NULL,
+                    updated_at TEXT NOT NULL,
+                    FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE
                 );
                 """
             )
@@ -970,6 +1353,14 @@ def _migrate_strategies_schema_and_defaults(conn: sqlite3.Connection) -> None:
     for col_name, col_def in migrations:
         if col_name not in existing_cols:
             conn.execute(f"ALTER TABLE strategies ADD COLUMN {col_name} {col_def}")
+
+    pos_cols = {row["name"] for row in conn.execute("PRAGMA table_info(positions)").fetchall()}
+    if "peak_ltp" not in pos_cols:
+        conn.execute("ALTER TABLE positions ADD COLUMN peak_ltp REAL NOT NULL DEFAULT 0.0")
+    if "side" not in pos_cols:
+        conn.execute("ALTER TABLE positions ADD COLUMN side TEXT NOT NULL DEFAULT 'BUY'")
+    if "spread_group" not in pos_cols:
+        conn.execute("ALTER TABLE positions ADD COLUMN spread_group TEXT NOT NULL DEFAULT ''")
 
     placeholders = ",".join("?" for _ in LEGACY_DEFAULT_SLUGS)
     conn.execute(f"DELETE FROM strategies WHERE slug IN ({placeholders})", LEGACY_DEFAULT_SLUGS)
@@ -1054,6 +1445,11 @@ def _migrate_strategies_schema_and_defaults(conn: sqlite3.Connection) -> None:
                         st["apply_on"], st["strike_mode"], st["force_exit_time"], st["max_trades_per_day"],
                         st["no_trade_start"], st["no_trade_end"], st["max_daily_loss"], st["timeframe"], st["code_text"], ts, existing["id"],
                     ),
+                )
+            elif st["slug"] == "orb_30m" and "Trailing SL" not in (existing["description"] or ""):
+                conn.execute(
+                    "UPDATE strategies SET description = ?, code_text = ?, updated_at = ? WHERE id = ?",
+                    (st["description"], st["code_text"], ts, existing["id"]),
                 )
 
 

@@ -11,6 +11,7 @@ import {
   X,
   PanelLeftClose,
   PanelLeftOpen,
+  CalendarClock,
 } from 'lucide-react';
 import { NavRoute, UserProfile } from '../types/trading';
 import { formatCompactINR } from '../utils/formatting';
@@ -42,6 +43,7 @@ const NAV_ITEMS: Array<{
 }> = [
   { id: 'dashboard', label: 'Dashboard', icon: LayoutGrid },
   { id: 'strategies', label: 'Strategies', icon: Cpu },
+  { id: 'schedules', label: 'Schedules', icon: CalendarClock },
   { id: 'backtest', label: 'Backtest', icon: FlaskConical },
   { id: 'brokers', label: 'Brokers & API', compactLabel: 'Brokers', icon: PlugZap },
   { id: 'pnl', label: 'P&L', icon: TrendingUp },

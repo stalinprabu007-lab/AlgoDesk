@@ -4,6 +4,7 @@ import sys
 import tempfile
 import threading
 import unittest
+from unittest import mock
 import urllib.error
 import urllib.request
 
@@ -116,7 +117,7 @@ class TestGammaDeskPythonEngine(unittest.TestCase):
             conn = db.get_conn()
             try:
                 rows = conn.execute(
-                    "SELECT slug, name, timeframe, lots, target_pts, sl_pts, apply_on, strike_mode, max_trades_per_day, max_daily_loss, force_exit_time FROM strategies WHERE user_id = ? ORDER BY id ASC",
+                    "SELECT slug, name, timeframe, lots, target_pts, sl_pts, apply_on, strike_mode, max_trades_per_day, max_daily_loss, force_exit_time, no_trade_start, no_trade_end FROM strategies WHERE user_id = ? ORDER BY id ASC",
                     (created["user"]["id"],),
                 ).fetchall()
                 slugs = [r["slug"] for r in rows]
@@ -127,6 +128,7 @@ class TestGammaDeskPythonEngine(unittest.TestCase):
                         "orm_breakout_15m",
                         "nifty_breakout_bot",
                         "orb_30m",
+                        "vwap_ema_pullback",
                         "renko_3_blocks_15m",
                         "renko_2_blocks_15m",
                         "renko_3_10_block_size",
@@ -135,9 +137,27 @@ class TestGammaDeskPythonEngine(unittest.TestCase):
                         "pdc_renko_atr_5m",
                         "sensex_renko_5_10_block_size",
                         "sensex_pdc_renko_atr_5m",
+                        "iron_condor_15d",
+                        "ema9_ema20_vwap_rsi_5m",
+                        "bb_squeeze_breakout_5m",
+                        "option_orb_retest_5m",
+                        "supertrend_ema_rsi_5m",
+                        "pdh_pdl_retest_5m",
                     ],
                 )
                 by_slug = {r["slug"]: dict(r) for r in rows}
+                for pb_slug in market_data.PLAYBOOK_5M_SLUGS:
+                    self.assertIn(pb_slug, by_slug)
+                    self.assertEqual(by_slug[pb_slug]["timeframe"], "5m")
+                    self.assertEqual(by_slug[pb_slug]["strike_mode"], "ATM_915")
+                    self.assertEqual(by_slug[pb_slug]["force_exit_time"], "15:15")
+                    self.assertEqual(by_slug[pb_slug]["max_trades_per_day"], 2)
+                    self.assertEqual(by_slug[pb_slug]["max_daily_loss"], 1500.0)
+                    self.assertEqual(by_slug[pb_slug]["lots"], 1)
+                    self.assertEqual(by_slug[pb_slug]["target_pts"], 0.0)
+                    self.assertEqual(by_slug[pb_slug]["sl_pts"], 0.0)
+                    self.assertEqual(by_slug[pb_slug]["no_trade_start"], "14:30")
+                    self.assertEqual(by_slug[pb_slug]["no_trade_end"], "15:30")
                 # Locked ORB Breakout 5M & ORB Breakout 15M parameters
                 self.assertEqual(by_slug["orb_breakout"]["name"], "ORB Breakout 5M")
                 self.assertEqual(by_slug["orb_breakout"]["timeframe"], "5m")
@@ -176,6 +196,12 @@ class TestGammaDeskPythonEngine(unittest.TestCase):
                 self.assertEqual(by_slug["orb_30m"]["max_daily_loss"], 2600.0)
                 self.assertEqual(by_slug["orb_30m"]["max_trades_per_day"], 2)
                 self.assertEqual(by_slug["orb_30m"]["force_exit_time"], "15:10")
+                self.assertEqual(by_slug["vwap_ema_pullback"]["name"], "VWAP + EMA Pullback")
+                self.assertEqual(by_slug["vwap_ema_pullback"]["timeframe"], "15m")
+                self.assertEqual(by_slug["vwap_ema_pullback"]["strike_mode"], "ITM2_915")
+                self.assertEqual(by_slug["vwap_ema_pullback"]["target_pts"], 11.0)
+                self.assertEqual(by_slug["vwap_ema_pullback"]["sl_pts"], 12.0)
+                self.assertEqual(by_slug["vwap_ema_pullback"]["max_daily_loss"], 1800.0)
 
                 # Renko strategies: 09:15 ITM1 CE & PE, target_pts=0 / sl_pts=0 (duplicates renko_3_blocks/renko_2_blocks removed)
                 for r_slug, r_name, r_tf in (
@@ -199,6 +225,18 @@ class TestGammaDeskPythonEngine(unittest.TestCase):
                     self.assertEqual(by_slug[r_slug]["force_exit_time"], "15:10")
                 self.assertIn("renko_3_blocks", db.LEGACY_DEFAULT_SLUGS)
                 self.assertIn("renko_2_blocks", db.LEGACY_DEFAULT_SLUGS)
+
+                ic_row = by_slug["iron_condor_15d"]
+                self.assertEqual(ic_row["name"], "Iron Condor (15 Delta Wings)")
+                self.assertEqual(ic_row["timeframe"], "15m")
+                self.assertEqual(ic_row["apply_on"], "BOTH")
+                self.assertEqual(ic_row["strike_mode"], "DELTA_15")
+                self.assertEqual(ic_row["lots"], 2)
+                self.assertEqual(ic_row["target_pts"], 45.0)
+                self.assertEqual(ic_row["sl_pts"], 0.0)
+                self.assertEqual(ic_row["max_trades_per_day"], 1)
+                self.assertEqual(ic_row["max_daily_loss"], 5000.0)
+                self.assertEqual(ic_row["force_exit_time"], "15:10")
 
                 prim = conn.execute(
                     "SELECT broker_code FROM broker_connections WHERE user_id = ? AND is_primary = 1",
@@ -3072,6 +3110,1094 @@ def evaluate_signal(option_candles, indicators, params):
         ]
         inds_stale = market_data.compute_option_indicators(flat_today, prev_green)
         self.assertIsNone(market_data.evaluate_option_strategy("renko_2_10_block_size", flat_today, 0, inds_stale, params={"allow_active_streak": True}))
+
+    def test_backtest_timeframe_and_monthly_consistency_across_periods(self) -> None:
+        from datetime import datetime, timedelta
+        from unittest import mock
+
+        # Build ~110 weekday sessions across Aug..Nov 2026 at 5m intervals
+        candles_5m = []
+        base_dt = datetime(2026, 8, 10, 9, 15, tzinfo=market_data.IST)
+        price = 25000.0
+        for d_off in range(116):
+            cur_d = base_dt + timedelta(days=d_off)
+            if cur_d.weekday() >= 5:
+                continue
+            d_str = cur_d.strftime("%Y-%m-%d")
+            day_open = price
+            # 09:15..09:40 mild consolidation (ORB 30m high around day_open + 12)
+            # 09:45..09:55 crisp breakout so ORB_30M fires deterministically on every session
+            bar_specs = [
+                (9, 15, day_open, day_open + 8.0, day_open - 6.0, day_open + 3.0),
+                (9, 20, day_open + 3.0, day_open + 10.0, day_open - 4.0, day_open + 5.0),
+                (9, 25, day_open + 5.0, day_open + 11.0, day_open - 2.0, day_open + 6.0),
+                (9, 30, day_open + 6.0, day_open + 12.0, day_open, day_open + 7.0),
+                (9, 35, day_open + 7.0, day_open + 11.0, day_open + 2.0, day_open + 8.0),
+                (9, 40, day_open + 8.0, day_open + 12.0, day_open + 4.0, day_open + 9.0),
+                (9, 45, day_open + 9.0, day_open + 60.0, day_open + 7.0, day_open + 55.0),
+                (9, 50, day_open + 55.0, day_open + 120.0, day_open + 50.0, day_open + 115.0),
+                (9, 55, day_open + 115.0, day_open + 140.0, day_open + 95.0, day_open + 105.0),
+            ]
+            for hh, mm, o, h, l, c in bar_specs:
+                b_dt = cur_d.replace(hour=hh, minute=mm, second=0, microsecond=0)
+                candles_5m.append(
+                    {
+                        "ts": int(b_dt.timestamp()),
+                        "time": f"{d_str} {hh:02d}:{mm:02d}",
+                        "hhmm": f"{hh:02d}:{mm:02d}",
+                        "date": d_str,
+                        "open": o,
+                        "high": h,
+                        "low": l,
+                        "close": c,
+                        "volume": 5000,
+                    }
+                )
+            price += 10.0
+
+        vix_bars = [{"ts": c["ts"], "time": c["date"], "date": c["date"], "open": 14.0, "high": 14.0, "low": 14.0, "close": 14.0, "volume": 0} for c in candles_5m[::9]]
+
+        # 1. Verify fetch_angelone_candles splits 6mo intraday request into <=55d chunks aligned to 09:15..15:30
+        chunk_calls = []
+
+        class MockAOClient:
+            def get_candle_data(self, exchange, token, interval, from_s, to_s):
+                chunk_calls.append((exchange, token, interval, from_s, to_s))
+                f_dt = datetime.strptime(from_s, "%Y-%m-%d %H:%M").replace(tzinfo=market_data.IST)
+                t_dt = datetime.strptime(to_s, "%Y-%m-%d %H:%M").replace(tzinfo=market_data.IST)
+                self.assert_span = (t_dt - f_dt).days
+                assert self.assert_span <= 56, f"Chunk too wide: {self.assert_span}d"
+                return {
+                    "candles": [
+                        [
+                            c["time"].replace(" ", "T") + ":00+05:30",
+                            c["open"],
+                            c["high"],
+                            c["low"],
+                            c["close"],
+                            c["volume"],
+                        ]
+                        for c in candles_5m
+                        if f_dt.timestamp() <= c["ts"] <= t_dt.timestamp()
+                    ],
+                    "latency_ms": 12,
+                }
+
+        market_data._CACHE.clear()
+        with tempfile.TemporaryDirectory() as tmp:
+            orig_db = db.DB_PATH
+            db.DB_PATH = os.path.join(tmp, "bt_ao.db")
+            try:
+                db.init_db()
+                ao_res = market_data.fetch_angelone_candles(
+                    MockAOClient(),
+                    "NSE",
+                    "99926000",
+                    interval="5m",
+                    range_str="6mo",
+                    ttl_seconds=0,
+                    now_dt=datetime(2026, 12, 4, 15, 30, tzinfo=market_data.IST),
+                )
+            finally:
+                db.DB_PATH = orig_db
+        self.assertGreaterEqual(len(chunk_calls), 3)
+        self.assertEqual(len(ao_res["candles"]), len(candles_5m))
+
+        # 2. Compare run_backtest across 1M, 3M, 6M, 1Y with Angel One connected:
+        # timeframe stays 5m and shared full months (2026-10, 2026-11) match identically!
+        ao_spot_payload = {"price": candles_5m[-1]["close"], "candles": candles_5m}
+        ao_vix_payload = {"price": 14.0, "candles": vix_bars}
+        with mock.patch.object(market_data, "_get_connected_angelone_client", return_value=MockAOClient()), mock.patch.object(
+            market_data,
+            "fetch_angelone_candles",
+            side_effect=lambda client, exch, tok, interval="5m", range_str="60d", ttl_seconds=300: (
+                ao_vix_payload if tok == "99926017" else ao_spot_payload
+            ),
+        ):
+            bt_1m = market_data.run_backtest("orb_30m", "NIFTY", period="1M", target_pts=30.0, sl_pts=0.0, lots=2, timeframe="5m")
+            bt_3m = market_data.run_backtest("orb_30m", "NIFTY", period="3M", target_pts=30.0, sl_pts=0.0, lots=2, timeframe="5m")
+            bt_6m = market_data.run_backtest("orb_30m", "NIFTY", period="6M", target_pts=30.0, sl_pts=0.0, lots=2, timeframe="5m")
+            bt_1y = market_data.run_backtest("orb_30m", "NIFTY", period="1Y", target_pts=30.0, sl_pts=0.0, lots=2, timeframe="5m")
+
+        for res in (bt_1m, bt_3m, bt_6m, bt_1y):
+            self.assertEqual(res["timeframe"], "5m")
+            self.assertEqual(res["data_source"], "angelone_historical")
+            self.assertEqual(res["coverage_note"], "")
+
+        m3 = {m["month"]: m for m in bt_3m["monthly_returns"]}
+        m6 = {m["month"]: m for m in bt_6m["monthly_returns"]}
+        m1y = {m["month"]: m for m in bt_1y["monthly_returns"]}
+        self.assertIn("2026-10", m3)
+        self.assertIn("2026-11", m3)
+        self.assertAlmostEqual(m3["2026-10"]["pnl"], m6["2026-10"]["pnl"], places=2)
+        self.assertAlmostEqual(m6["2026-10"]["pnl"], m1y["2026-10"]["pnl"], places=2)
+        self.assertAlmostEqual(m3["2026-11"]["pnl"], m6["2026-11"]["pnl"], places=2)
+        self.assertAlmostEqual(m6["2026-11"]["pnl"], m1y["2026-11"]["pnl"], places=2)
+
+        # 3. Without Angel One, Yahoo 60d fallback on 6M surfaces a clear coverage_note
+        short_60d = [c for c in candles_5m if c["date"] >= "2026-10-15"]
+        with mock.patch.object(market_data, "_get_connected_angelone_client", return_value=None), mock.patch.object(
+            market_data,
+            "fetch_yahoo_chart",
+            side_effect=lambda sym, interval="5m", range_str="60d", ttl_seconds=300: (
+                ao_vix_payload if sym == "^INDIAVIX" else {"price": short_60d[-1]["close"], "candles": short_60d}
+            ),
+        ):
+            bt_yahoo_6m = market_data.run_backtest("orb_30m", "NIFTY", period="6M", target_pts=30.0, sl_pts=0.0, lots=2, timeframe="5m")
+        self.assertEqual(bt_yahoo_6m["timeframe"], "5m")
+        self.assertEqual(bt_yahoo_6m["data_source"], "yahoo_60d_intraday")
+        self.assertIn("caps 5m history at 60 days", bt_yahoo_6m["coverage_note"])
+
+    def test_schedules_crud_once_per_day_and_refusal_flow(self) -> None:
+        from datetime import datetime
+        from http.server import ThreadingHTTPServer
+        from unittest import mock
+
+        with tempfile.TemporaryDirectory() as tmp:
+            orig_db = db.DB_PATH
+            db.DB_PATH = os.path.join(tmp, "schedules.db")
+            try:
+                db.init_db()
+                created_user = db.create_user("sched@gammadesk.in", "Sched User", "Secret123!")
+                uid = created_user["user"]["id"]
+                token = created_user["token"]
+
+                srv = ThreadingHTTPServer(("127.0.0.1", 0), engine.RequestHandler)
+                port = srv.server_address[1]
+                th = threading.Thread(target=srv.serve_forever, daemon=True)
+                th.start()
+                try:
+                    def api_call(method: str, path: str, body=None):
+                        data = json.dumps(body).encode("utf-8") if body is not None else None
+                        req = urllib.request.Request(
+                            f"http://127.0.0.1:{port}{path}",
+                            data=data,
+                            method=method,
+                            headers={
+                                "Authorization": f"Bearer {token}",
+                                "Content-Type": "application/json",
+                            },
+                        )
+                        with urllib.request.urlopen(req, timeout=5) as resp:
+                            return resp.status, json.loads(resp.read().decode("utf-8"))
+
+                    # 1. Validation rejects bad time or empty weekdays
+                    with self.assertRaises(urllib.error.HTTPError) as ctx_err:
+                        api_call("POST", "/api/schedules", {
+                            "name": "Bad",
+                            "time_hhmm": "25:99",
+                            "weekdays": ["MON"],
+                            "deploy_mode": "PAPER",
+                        })
+                    self.assertEqual(ctx_err.exception.code, 400)
+
+                    # 2. Create PAPER morning schedule via POST /api/schedules
+                    st_post, post_res = api_call("POST", "/api/schedules", {
+                        "name": "Morning Paper",
+                        "time_hhmm": "09:10",
+                        "weekdays": ["MON", "TUE", "WED", "THU", "FRI"],
+                        "enabled": True,
+                        "auto_daily_login": True,
+                        "deploy_mode": "PAPER",
+                        "strategy_slugs": ["orb_30m", "renko_atr_5m"],
+                        "enable_auto_engine": True,
+                    })
+                    self.assertEqual(st_post, 201)
+                    paper_id = post_res["schedule"]["id"]
+                    self.assertEqual(post_res["summary"]["switched_on"], 1)
+
+                    # 3. Automatic due runner fires once on matching Friday 09:12 IST, never twice on same day
+                    fri_0912 = datetime(2026, 12, 4, 9, 12, tzinfo=db.IST)
+                    conn = db.get_conn()
+                    try:
+                        with mock.patch.object(engine, "_ensure_daily_broker_sessions", return_value=None):
+                            ran_1 = engine._process_due_schedules(conn, uid, now_dt=fri_0912)
+                            ran_2 = engine._process_due_schedules(conn, uid, now_dt=datetime(2026, 12, 4, 9, 13, tzinfo=db.IST))
+                        self.assertEqual(ran_1, 1)
+                        self.assertEqual(ran_2, 0)
+
+                        # Strategies updated to PAPER and Auto-Engine turned ON
+                        s_rows = {
+                            r["slug"]: r["mode"]
+                            for r in conn.execute("SELECT slug, mode FROM strategies WHERE user_id = ?", (uid,)).fetchall()
+                        }
+                        self.assertEqual(s_rows["orb_30m"], "PAPER")
+                        self.assertEqual(s_rows["renko_atr_5m"], "PAPER")
+                        u_row = conn.execute("SELECT auto_engine_enabled FROM users WHERE id = ?", (uid,)).fetchone()
+                        self.assertEqual(u_row["auto_engine_enabled"], 1)
+                    finally:
+                        conn.close()
+
+                    # 4. LIVE schedule without connected broker records REFUSED + explicit reason
+                    _, live_created = api_call("POST", "/api/schedules", {
+                        "name": "Morning Live",
+                        "time_hhmm": "09:15",
+                        "weekdays": ["MON", "FRI"],
+                        "enabled": True,
+                        "auto_daily_login": True,
+                        "deploy_mode": "LIVE",
+                        "strategy_slugs": [],
+                        "enable_auto_engine": True,
+                    })
+                    live_id = live_created["schedule"]["id"]
+                    with mock.patch.object(engine, "_ensure_daily_broker_sessions", return_value=None):
+                        st_run, run_res = api_call("POST", f"/api/schedules/{live_id}/run", {})
+                    self.assertEqual(st_run, 200)
+                    self.assertEqual(run_res["run_status"], "REFUSED")
+                    self.assertEqual(run_res["schedule"]["last_status"], "REFUSED")
+                    self.assertTrue(len(run_res["schedule"]["last_reason"]) > 10)
+                    self.assertEqual(run_res["summary"]["refused_last_time"], 1)
+
+                    # 5. Toggle OFF via PATCH and DELETE
+                    _, patch_res = api_call("PATCH", f"/api/schedules/{paper_id}", {"enabled": False})
+                    self.assertEqual(patch_res["schedule"]["enabled"], False)
+                    self.assertEqual(patch_res["summary"]["switched_on"], 1)
+
+                    _, del_res = api_call("DELETE", f"/api/schedules/{live_id}")
+                    self.assertEqual(del_res["summary"]["total"], 1)
+                    self.assertEqual(del_res["summary"]["refused_last_time"], 0)
+                finally:
+                    srv.shutdown()
+                    srv.server_close()
+            finally:
+                db.DB_PATH = orig_db
+
+    def test_vwap_ema_pullback_strategy_signals_and_backtest(self) -> None:
+        from datetime import datetime
+        from unittest import mock
+
+        today_str = "2026-12-03"
+        # Construct realistic 15m session bars (09:15..13:45, >=10 bars so session EMA9 & EMA21 diverge cleanly):
+        # Morning drift keeps VWAP/EMAs well-defined; 13:15 dips low <= VWAP;
+        # 13:30 green candle reclaims above VWAP & EMA9 & closes > 13:15 high -> enters 13:45 open -> hits +11 Target
+        raw_bars = [
+            ("09:15", 192.0, 195.0, 190.0, 193.0, 900),
+            ("09:30", 193.0, 196.0, 191.0, 194.5, 950),
+            ("09:45", 194.5, 197.0, 192.5, 196.0, 1000),
+            ("10:00", 196.0, 198.5, 194.0, 197.0, 950),
+            ("10:15", 197.0, 199.0, 195.0, 198.0, 900),
+            ("10:30", 198.0, 200.0, 196.0, 199.0, 900),
+            ("10:45", 199.0, 201.0, 197.0, 200.0, 950),
+            ("11:00", 200.0, 202.0, 198.0, 201.0, 800),
+            ("12:30", 201.0, 204.0, 199.5, 203.0, 1000),
+            ("12:45", 203.0, 207.0, 202.0, 206.0, 1100),
+            ("13:00", 206.0, 209.0, 204.5, 208.0, 1200),
+            # 13:15 pullback dips below VWAP (~200) to 198.0
+            ("13:15", 208.0, 208.0, 197.0, 200.5, 900),
+            # 13:30 green reclaim closes 211.0 > VWAP, > EMA9, > 13:15 high (208.0) with rising EMA9 > EMA21
+            ("13:30", 200.5, 212.0, 200.0, 211.0, 1600),
+            # 13:45 entry at open 211.5 (+0.5 slip = 212.0), target 223.0 -> hits high 225.0
+            ("13:45", 211.5, 225.0, 209.0, 223.5, 1700),
+            # 14:00 follow-through bar so 13:45 is not skipped as the final session candle
+            ("14:00", 223.5, 224.0, 221.0, 222.0, 1000),
+        ]
+        bars = [
+            {
+                "ts": int(datetime.strptime(f"{today_str} {hm}", "%Y-%m-%d %H:%M").replace(tzinfo=market_data.IST).timestamp()),
+                "time": f"{today_str} {hm}",
+                "hhmm": hm,
+                "date": today_str,
+                "open": o,
+                "high": h,
+                "low": l,
+                "close": c,
+                "volume": v,
+            }
+            for hm, o, h, l, c, v in raw_bars
+        ]
+        inds = market_data.compute_option_indicators(bars, None)
+        p_idx = 12  # 13:30 completed candle
+        self.assertGreater(inds["ema9"][p_idx], inds["ema21"][p_idx])
+        self.assertGreater(inds["ema9"][p_idx], inds["ema9"][p_idx - 1])
+        self.assertGreater(bars[p_idx]["close"], inds["vwap"][p_idx])
+        self.assertLessEqual(bars[p_idx - 1]["low"], inds["vwap"][p_idx])
+
+        sig = market_data.evaluate_option_strategy("vwap_ema_pullback", bars, 13, inds)
+        self.assertIsNotNone(sig)
+        self.assertEqual(sig["side"], "BUY")
+        self.assertEqual(sig["entry_at"], "open")
+        self.assertIn("VWAP", sig["reason"])
+
+        spot_bars = [
+            {"ts": b["ts"], "time": b["time"], "hhmm": b["hhmm"], "date": today_str, "open": 25000.0 + i * 25.0, "high": 25040.0 + i * 25.0, "low": 24990.0 + i * 25.0, "close": 25020.0 + i * 25.0, "volume": 1000}
+            for i, b in enumerate(bars)
+        ]
+        vix_bars = [{"ts": 1, "time": today_str, "date": today_str, "open": 14.0, "high": 14.0, "low": 14.0, "close": 14.0, "volume": 0}]
+        with mock.patch.object(
+            market_data,
+            "fetch_yahoo_chart",
+            side_effect=lambda sym, interval="15m", range_str="60d", ttl_seconds=60: (
+                {"price": 14.0, "candles": vix_bars} if sym == "^INDIAVIX" else {"price": spot_bars[-1]["close"], "candles": spot_bars}
+            ),
+        ), mock.patch.object(
+            market_data,
+            "_spot_to_option_candles",
+            return_value=bars,
+        ):
+            bt = market_data.run_backtest(
+                strategy_slug="vwap_ema_pullback",
+                index_symbol="NIFTY",
+                period="1M",
+                target_pts=11.0,
+                sl_pts=12.0,
+                lots=2,
+                slippage_pts=0.5,
+                max_daily_loss=1800.0,
+                apply_on="CE",
+                timeframe="15m",
+                strike_mode="ITM2_915",
+            )
+        self.assertEqual(len(bt["trades"]), 1)
+        tr = bt["trades"][0]
+        self.assertEqual(tr["entry_time"], "13:45")
+        self.assertEqual(tr["entry"], 212.0)
+        self.assertEqual(tr["target"], 223.0)
+        self.assertEqual(tr["sl"], 200.0)
+        self.assertEqual(tr["reason"], "TARGET")
+        self.assertGreater(tr["pnl"], 1200.0)
+
+    def test_orb_30m_trailing_sl_backtest_and_live_mtm_lock(self) -> None:
+        from datetime import datetime
+        from unittest import mock
+        import engine
+
+        # 1. Pure helper checks: does not move below current SL; triggers at +24 on +30 TGT; never lowers on dip
+        self.assertEqual(market_data.compute_trailing_sl("orb_30m", 210.0, 198.25, 228.0, target_pts=30.0), 198.25)
+        trailed_1 = market_data.compute_trailing_sl("orb_30m", 210.0, 198.25, 237.5, target_pts=30.0)
+        self.assertEqual(trailed_1, 225.5)  # max(212.0, 237.5 - 12.0) = 225.5
+        self.assertEqual(market_data.compute_trailing_sl("orb_30m", 210.0, trailed_1, 229.0, target_pts=30.0), 225.5)
+
+        # 2. Backtest checks: ORB_30M surges +27 (high 237.5) without hitting +30 (240.5), then retraces to 224 -> TRAIL_SL @ 225.5!
+        today_str = "2026-12-03"
+        bars = [
+            {"ts": int(datetime(2026, 12, 3, 9, 15, tzinfo=market_data.IST).timestamp()), "time": f"{today_str} 09:15", "hhmm": "09:15", "date": today_str, "open": 185.0, "high": 195.0, "low": 182.0, "close": 190.0, "volume": 1000},
+            {"ts": int(datetime(2026, 12, 3, 9, 25, tzinfo=market_data.IST).timestamp()), "time": f"{today_str} 09:25", "hhmm": "09:25", "date": today_str, "open": 190.0, "high": 204.5, "low": 188.0, "close": 198.0, "volume": 1000},
+            {"ts": int(datetime(2026, 12, 3, 9, 45, tzinfo=market_data.IST).timestamp()), "time": f"{today_str} 09:45", "hhmm": "09:45", "date": today_str, "open": 198.0, "high": 211.0, "low": 198.25, "close": 209.5, "volume": 1500},
+            # Entry 09:50 @ open 210 + 0.5 = 210.5 (SL=198.25, TGT=240.5). Peaks 237.5 -> SL trails to 225.5!
+            {"ts": int(datetime(2026, 12, 3, 9, 50, tzinfo=market_data.IST).timestamp()), "time": f"{today_str} 09:50", "hhmm": "09:50", "date": today_str, "open": 210.0, "high": 237.5, "low": 206.0, "close": 234.0, "volume": 1800},
+            # Next bar pulls back below 225.5 -> exits cleanly with TRAIL_SL at +15 pts profit!
+            {"ts": int(datetime(2026, 12, 3, 9, 55, tzinfo=market_data.IST).timestamp()), "time": f"{today_str} 09:55", "hhmm": "09:55", "date": today_str, "open": 233.0, "high": 234.0, "low": 223.0, "close": 224.0, "volume": 1200},
+        ]
+        spot_bars = [
+            {"ts": b["ts"], "time": b["time"], "hhmm": b["hhmm"], "date": today_str, "open": 25000.0 + i * 20.0, "high": 25030.0 + i * 20.0, "low": 24990.0 + i * 20.0, "close": 25020.0 + i * 20.0, "volume": 1000}
+            for i, b in enumerate(bars)
+        ]
+        vix_bars = [{"ts": 1, "time": today_str, "date": today_str, "open": 14.0, "high": 14.0, "low": 14.0, "close": 14.0, "volume": 0}]
+        with mock.patch.object(
+            market_data,
+            "fetch_yahoo_chart",
+            side_effect=lambda sym, interval="5m", range_str="60d", ttl_seconds=60: (
+                {"price": 14.0, "candles": vix_bars} if sym == "^INDIAVIX" else {"price": spot_bars[-1]["close"], "candles": spot_bars}
+            ),
+        ), mock.patch.object(
+            market_data,
+            "_spot_to_option_candles",
+            return_value=bars,
+        ):
+            bt = market_data.run_backtest(
+                strategy_slug="orb_30m",
+                index_symbol="NIFTY",
+                period="1M",
+                target_pts=30.0,
+                sl_pts=0.0,
+                lots=2,
+                slippage_pts=0.5,
+                apply_on="CE",
+            )
+        self.assertEqual(len(bt["trades"]), 1)
+        tr = bt["trades"][0]
+        self.assertEqual(tr["reason"], "TRAIL_SL")
+        self.assertEqual(tr["exit"], 225.5)
+        self.assertGreater(tr["pnl"], 1500.0)
+
+        # 3. Live/Paper MTM Engine checks: SL updates monotonically in DB and closes with TRAIL_SL when pulled back
+        orig_db = db.DB_PATH
+        with tempfile.TemporaryDirectory() as td:
+            db.DB_PATH = os.path.join(td, "trail_mtm.db")
+            db.init_db()
+            created = db.create_user("trail@gammadesk.in", "Trail User", "Secret123!")
+            uid = created["user"]["id"]
+            conn = db.get_conn()
+            try:
+                fixed_now = datetime(2026, 12, 3, 11, 30, tzinfo=market_data.IST)
+                with mock.patch.object(db, "now_ist", return_value=fixed_now):
+                    engine._place_order_core(
+                        conn,
+                        uid,
+                        {
+                            "mode": "PAPER",
+                            "broker_code": "paper",
+                            "strategy_slug": "orb_30m",
+                            "index_symbol": "NIFTY",
+                            "strike": 25000,
+                            "option_type": "CE",
+                            "side": "BUY",
+                            "order_type": "LIMIT",
+                            "price": 210.0,
+                            "lots": 2,
+                            "target_pts": 30.0,
+                            "sl_price": 198.25,
+                        },
+                    )
+                    conn.commit()
+                    with mock.patch.object(market_data, "is_indian_market_open", return_value=(True, "Open")), mock.patch.object(
+                        live_feed.live_stream, "get_option_ltp", return_value=(237.5, "angelone_ws")
+                    ):
+                        engine._mark_to_market_paper_positions(conn, uid)
+                        conn.commit()
+                    p1 = conn.execute("SELECT sl_price, peak_ltp, status FROM positions WHERE user_id = ?", (uid,)).fetchone()
+                    self.assertEqual(p1["status"], "OPEN")
+                    self.assertEqual(p1["peak_ltp"], 237.5)
+                    self.assertEqual(p1["sl_price"], 225.5)
+
+                    # Dip to 230.0 -> peak remains 237.5 and SL stays 225.5
+                    with mock.patch.object(market_data, "is_indian_market_open", return_value=(True, "Open")), mock.patch.object(
+                        live_feed.live_stream, "get_option_ltp", return_value=(230.0, "angelone_ws")
+                    ):
+                        engine._mark_to_market_paper_positions(conn, uid)
+                        conn.commit()
+                    p2 = conn.execute("SELECT sl_price, peak_ltp, status FROM positions WHERE user_id = ?", (uid,)).fetchone()
+                    self.assertEqual(p2["status"], "OPEN")
+                    self.assertEqual(p2["peak_ltp"], 237.5)
+                    self.assertEqual(p2["sl_price"], 225.5)
+
+                    # Retrace to 224.0 -> closes cleanly with TRAIL_SL at 225.5
+                    with mock.patch.object(market_data, "is_indian_market_open", return_value=(True, "Open")), mock.patch.object(
+                        live_feed.live_stream, "get_option_ltp", return_value=(224.0, "angelone_ws")
+                    ):
+                        engine._mark_to_market_paper_positions(conn, uid)
+                        conn.commit()
+                p3 = conn.execute(
+                    "SELECT status, exit_reason, exit_price, realized_pnl FROM positions WHERE user_id = ?",
+                    (uid,),
+                ).fetchone()
+                self.assertEqual(p3["status"], "CLOSED")
+                self.assertEqual(p3["exit_reason"], "TRAIL_SL")
+                self.assertEqual(p3["exit_price"], 225.5)
+                self.assertGreater(p3["realized_pnl"], 1500.0)
+                trail_logs = conn.execute(
+                    "SELECT message FROM logs WHERE user_id = ? AND source = 'orb_30m' ORDER BY id ASC",
+                    (uid,),
+                ).fetchall()
+                self.assertTrue(any("[TRAIL-SL]" in r["message"] for r in trail_logs))
+            finally:
+                conn.close()
+                db.DB_PATH = orig_db
+
+    def test_three_minute_option_resampling_backtest_and_angelone_mapping(self) -> None:
+        from datetime import datetime
+        from unittest import mock
+
+        # 1. Angel One SmartAPI interval map supports THREE_MINUTE
+        ao = brokers.AngelOneClient("k", "tok")
+        with mock.patch.object(brokers, "_http_json", return_value=(200, {"status": True, "data": []}, 8)) as m_http:
+            ao.get_candle_data("NFO", "12345", "3m", "2026-12-03 09:15", "2026-12-03 15:30")
+            self.assertEqual(m_http.call_args.kwargs["body"]["interval"], "THREE_MINUTE")
+
+        # 2. Pure 1m -> 3m IST bucketing aligns strictly on 09:15, 09:18, 09:21...
+        today_str = "2026-12-03"
+        bars_1m = [
+            {"ts": int(datetime(2026, 12, 3, 9, 15, tzinfo=market_data.IST).timestamp()), "date": today_str, "open": 100.0, "high": 103.0, "low": 99.0, "close": 102.0, "volume": 10},
+            {"ts": int(datetime(2026, 12, 3, 9, 16, tzinfo=market_data.IST).timestamp()), "date": today_str, "open": 102.0, "high": 106.0, "low": 101.0, "close": 104.0, "volume": 15},
+            {"ts": int(datetime(2026, 12, 3, 9, 17, tzinfo=market_data.IST).timestamp()), "date": today_str, "open": 104.0, "high": 105.0, "low": 98.5, "close": 103.5, "volume": 20},
+            {"ts": int(datetime(2026, 12, 3, 9, 18, tzinfo=market_data.IST).timestamp()), "date": today_str, "open": 103.5, "high": 109.0, "low": 103.0, "close": 108.0, "volume": 25},
+            {"ts": int(datetime(2026, 12, 3, 9, 19, tzinfo=market_data.IST).timestamp()), "date": today_str, "open": 108.0, "high": 112.0, "low": 107.0, "close": 111.0, "volume": 30},
+        ]
+        bars_3m = market_data.resample_candles_interval(bars_1m, target_interval="3m", range_str="1d")
+        self.assertEqual(len(bars_3m), 2)
+        self.assertEqual(bars_3m[0]["hhmm"], "09:15")
+        self.assertEqual(bars_3m[0]["open"], 100.0)
+        self.assertEqual(bars_3m[0]["high"], 106.0)
+        self.assertEqual(bars_3m[0]["low"], 98.5)
+        self.assertEqual(bars_3m[0]["close"], 103.5)
+        self.assertEqual(bars_3m[0]["volume"], 45)
+        self.assertEqual(bars_3m[1]["hhmm"], "09:18")
+        self.assertEqual(bars_3m[1]["open"], 103.5)
+        self.assertEqual(bars_3m[1]["high"], 112.0)
+        self.assertEqual(bars_3m[1]["close"], 111.0)
+        self.assertEqual(bars_3m[1]["volume"], 55)
+
+        # 3. 3m candle closed guard advances strictly on 3-minute boundaries (09:18 IST closes 09:15 bar)
+        self.assertFalse(market_data._is_candle_closed(bars_3m[0], 3, datetime(2026, 12, 3, 9, 17, 59, tzinfo=market_data.IST)))
+        self.assertTrue(market_data._is_candle_closed(bars_3m[0], 3, datetime(2026, 12, 3, 9, 18, 0, tzinfo=market_data.IST)))
+
+        # 4. 3m option chart + backtest execution preserves 3m timeframe and triggers clean breakout
+        spot_3m = [
+            {"ts": int(datetime(2026, 12, 3, 9, 15, tzinfo=market_data.IST).timestamp()), "time": f"{today_str} 09:15", "hhmm": "09:15", "date": today_str, "open": 25000.0, "high": 25020.0, "low": 24990.0, "close": 25010.0, "volume": 1000},
+            {"ts": int(datetime(2026, 12, 3, 9, 18, tzinfo=market_data.IST).timestamp()), "time": f"{today_str} 09:18", "hhmm": "09:18", "date": today_str, "open": 25010.0, "high": 25060.0, "low": 25005.0, "close": 25055.0, "volume": 1400},
+            {"ts": int(datetime(2026, 12, 3, 9, 21, tzinfo=market_data.IST).timestamp()), "time": f"{today_str} 09:21", "hhmm": "09:21", "date": today_str, "open": 25055.0, "high": 25120.0, "low": 25050.0, "close": 25115.0, "volume": 1800},
+            {"ts": int(datetime(2026, 12, 3, 9, 24, tzinfo=market_data.IST).timestamp()), "time": f"{today_str} 09:24", "hhmm": "09:24", "date": today_str, "open": 25115.0, "high": 25125.0, "low": 25105.0, "close": 25110.0, "volume": 900},
+        ]
+        opt_3m = [
+            {"ts": spot_3m[0]["ts"], "time": spot_3m[0]["time"], "hhmm": "09:15", "date": today_str, "open": 195.0, "high": 205.0, "low": 190.0, "close": 200.0, "volume": 1000},
+            {"ts": spot_3m[1]["ts"], "time": spot_3m[1]["time"], "hhmm": "09:18", "date": today_str, "open": 200.0, "high": 212.0, "low": 198.0, "close": 210.0, "volume": 1400},
+            {"ts": spot_3m[2]["ts"], "time": spot_3m[2]["time"], "hhmm": "09:21", "date": today_str, "open": 211.0, "high": 236.0, "low": 208.0, "close": 234.0, "volume": 1800},
+            {"ts": spot_3m[3]["ts"], "time": spot_3m[3]["time"], "hhmm": "09:24", "date": today_str, "open": 234.0, "high": 237.0, "low": 231.0, "close": 235.0, "volume": 900},
+        ]
+        vix_bars = [{"ts": 1, "time": today_str, "date": today_str, "open": 14.0, "high": 14.0, "low": 14.0, "close": 14.0, "volume": 0}]
+        with mock.patch.object(
+            market_data,
+            "fetch_yahoo_chart",
+            side_effect=lambda sym, interval="5m", range_str="1d", ttl_seconds=60: (
+                {"price": 14.0, "candles": vix_bars} if sym == "^INDIAVIX" else {"price": 25110.0, "candles": spot_3m, "fetched_at": f"{today_str}T09:27:00+05:30"}
+            ),
+        ), mock.patch.object(
+            market_data,
+            "_spot_to_option_candles",
+            return_value=opt_3m,
+        ):
+            ch_3m = market_data.get_option_ohlc_candles("NIFTY", None, "CE", interval="3m", range_str="1d")
+            self.assertEqual(ch_3m["interval"], "3m")
+            bt_3m = market_data.run_backtest(
+                strategy_slug="orb_breakout",
+                index_symbol="NIFTY",
+                period="1M",
+                target_pts=20.0,
+                sl_pts=10.0,
+                lots=2,
+                slippage_pts=0.5,
+                apply_on="CE",
+                timeframe="3m",
+            )
+            self.assertEqual(bt_3m["timeframe"], "3m")
+            self.assertEqual(len(bt_3m["trades"]), 1)
+            self.assertEqual(bt_3m["trades"][0]["entry_time"], "09:21")
+            self.assertEqual(bt_3m["trades"][0]["reason"], "TARGET")
+
+        # 5. fetch_yahoo_chart(interval="3m", range_str="1d") builds 3m IST buckets from Yahoo 1m JSON
+        import io
+        import urllib.request
+
+        t0 = int(datetime(2026, 12, 3, 9, 15, tzinfo=market_data.IST).timestamp())
+        sample_1m_json = json.dumps(
+            {
+                "chart": {
+                    "result": [
+                        {
+                            "meta": {"regularMarketPrice": 25055.0, "chartPreviousClose": 24980.0},
+                            "timestamp": [t0, t0 + 60, t0 + 120, t0 + 180],
+                            "indicators": {
+                                "quote": [
+                                    {
+                                        "open": [25000.0, 25010.0, 25020.0, 25030.0],
+                                        "high": [25015.0, 25035.0, 25028.0, 25060.0],
+                                        "low": [24995.0, 25005.0, 25012.0, 25025.0],
+                                        "close": [25010.0, 25020.0, 25025.0, 25055.0],
+                                        "volume": [100, 120, 140, 200],
+                                    }
+                                ]
+                            },
+                        }
+                    ]
+                }
+            }
+        ).encode("utf-8")
+
+        class _DummyResp:
+            def __init__(self, payload_bytes: bytes) -> None:
+                self._buf = io.BytesIO(payload_bytes)
+
+            def read(self) -> bytes:
+                return self._buf.getvalue()
+
+            def __enter__(self) -> "_DummyResp":
+                return self
+
+            def __exit__(self, *args) -> None:
+                return None
+
+        market_data._CACHE.clear()
+        with mock.patch.object(urllib.request, "urlopen", return_value=_DummyResp(sample_1m_json)):
+            y_3m = market_data.fetch_yahoo_chart("^NSEI", interval="3m", range_str="1d", ttl_seconds=60)
+        self.assertEqual(len(y_3m["candles"]), 2)
+        self.assertEqual(y_3m["candles"][0]["time"], "09:15")
+        self.assertEqual(y_3m["candles"][0]["high"], 25035.0)
+        self.assertEqual(y_3m["candles"][0]["close"], 25025.0)
+        self.assertEqual(y_3m["candles"][1]["time"], "09:18")
+        self.assertEqual(y_3m["candles"][1]["close"], 25055.0)
+        market_data._CACHE.clear()
+
+        # 6. Strategy settings update persists 3m timeframe in SQLite
+        with tempfile.TemporaryDirectory() as tmpdir:
+            orig_db = db.DB_PATH
+            db.DB_PATH = os.path.join(tmpdir, "test_3m.db")
+            try:
+                db.init_db()
+                created = db.create_user("tf3m@gammadesk.in", "Three Min User", "Secret123!")
+                uid = created["user"]["id"]
+                conn = db.get_conn()
+                try:
+                    conn.execute(
+                        "UPDATE strategies SET timeframe = ? WHERE user_id = ? AND slug = ?",
+                        ("3m", uid, "orb_breakout"),
+                    )
+                    conn.commit()
+                    row = conn.execute(
+                        "SELECT timeframe FROM strategies WHERE user_id = ? AND slug = ?",
+                        (uid, "orb_breakout"),
+                    ).fetchone()
+                    self.assertEqual(row["timeframe"], "3m")
+                finally:
+                    conn.close()
+            finally:
+                db.DB_PATH = orig_db
+
+    def test_iron_condor_15d_strike_selection_backtest_and_hedged_execution(self) -> None:
+        from datetime import datetime, timedelta
+        from unittest import mock
+
+        # 1. Strike selection on NIFTY and SENSEX orders strikes and hits ~15Δ short / ~5Δ wings
+        for idx, spot in (("NIFTY", 25000.0), ("SENSEX", 82000.0)):
+            ic = market_data.select_iron_condor_strikes(spot, idx, iv=0.145, t_years=3.0 / 365.0)
+            self.assertLess(ic["wing_pe"], ic["short_pe"])
+            self.assertLess(ic["short_pe"], ic["atm"])
+            self.assertLess(ic["atm"], ic["short_ce"])
+            self.assertLess(ic["short_ce"], ic["wing_ce"])
+            self.assertAlmostEqual(ic["short_ce_delta"], 0.15, delta=0.06)
+            self.assertAlmostEqual(ic["short_pe_delta"], 0.15, delta=0.06)
+            self.assertAlmostEqual(ic["wing_ce_delta"], 0.05, delta=0.04)
+            self.assertAlmostEqual(ic["wing_pe_delta"], 0.05, delta=0.04)
+            self.assertGreater(ic["net_credit"], 2.0)
+
+        # 2. 4-leg statutory charges calculation
+        chg = market_data.calculate_iron_condor_charges(
+            {"short_ce": 42.0, "short_pe": 38.0, "wing_ce": 11.0, "wing_pe": 10.0},
+            {"short_ce": 18.0, "short_pe": 16.0, "wing_ce": 3.0, "wing_pe": 2.5},
+            qty=130,
+            brokerage_per_order=20.0,
+        )
+        self.assertGreater(chg["brokerage"], 150.0)
+        self.assertGreater(chg["stt"], 0.0)
+        self.assertGreater(chg["total"], chg["brokerage"])
+
+        # 3. Synthetic multi-day backtest covering both TARGET (theta decay) & SL (short strike breach)
+        # Week 1: Wed Dec 9 -> Tue Dec 15 (NIFTY Tuesday expiry) flat spot captures 45% credit TARGET
+        # Week 2: Wed Dec 16 -> Thu Dec 17 spot spike above short_ce triggers SL
+        d_w1_wed = datetime(2026, 12, 9, 9, 15, tzinfo=market_data.IST)
+        d_w1_fri = datetime(2026, 12, 11, 9, 15, tzinfo=market_data.IST)
+        d_w1_mon = datetime(2026, 12, 14, 9, 15, tzinfo=market_data.IST)
+        d_w1_tue = datetime(2026, 12, 15, 9, 15, tzinfo=market_data.IST)
+        d_w2_wed = datetime(2026, 12, 16, 9, 15, tzinfo=market_data.IST)
+        d_w2_thu = datetime(2026, 12, 17, 9, 15, tzinfo=market_data.IST)
+
+        def _make_day(day_dt: datetime, prices: list[float]) -> list[dict]:
+            out = []
+            times = ["09:15", "09:45", "11:00", "13:30", "15:00"]
+            for hhmm, p in zip(times, prices):
+                hh, mm = map(int, hhmm.split(":"))
+                ts_dt = day_dt.replace(hour=hh, minute=mm)
+                out.append(
+                    {
+                        "ts": int(ts_dt.timestamp()),
+                        "time": f"{day_dt.strftime('%Y-%m-%d')} {hhmm}",
+                        "hhmm": hhmm,
+                        "date": day_dt.strftime("%Y-%m-%d"),
+                        "open": p,
+                        "high": p + 12.0,
+                        "low": p - 12.0,
+                        "close": p,
+                        "volume": 1000,
+                    }
+                )
+            return out
+
+        sessions = {
+            d_w1_wed.strftime("%Y-%m-%d"): _make_day(d_w1_wed, [25000.0, 25000.0, 25005.0, 24998.0, 25002.0]),
+            d_w1_fri.strftime("%Y-%m-%d"): _make_day(d_w1_fri, [25002.0, 25000.0, 25004.0, 24999.0, 25000.0]),
+            d_w1_mon.strftime("%Y-%m-%d"): _make_day(d_w1_mon, [25000.0, 25000.0, 25002.0, 24998.0, 25000.0]),
+            d_w1_tue.strftime("%Y-%m-%d"): _make_day(d_w1_tue, [25000.0, 25000.0, 25000.0, 25000.0, 25000.0]),
+            d_w2_wed.strftime("%Y-%m-%d"): _make_day(d_w2_wed, [25000.0, 25000.0, 25005.0, 25002.0, 25000.0]),
+            d_w2_thu.strftime("%Y-%m-%d"): _make_day(d_w2_thu, [25000.0, 25020.0, 25950.0, 25980.0, 25990.0]),
+        }
+        vix_map = {k: 14.5 for k in sessions}
+        bt_res = market_data._run_iron_condor_backtest(
+            strategy_slug="iron_condor_15d",
+            idx="NIFTY",
+            norm_period="1M",
+            intraday_tf="15m",
+            strike_mode="DELTA_15",
+            data_source="unit_test",
+            coverage_note="unit test",
+            all_sessions=sessions,
+            session_dates=sorted(sessions.keys()),
+            vix_by_date=vix_map,
+            default_vix=14.5,
+            target_pts=45.0,
+            slippage_pts=0.2,
+            brokerage_per_order=20.0,
+            force_exit_time="15:10",
+            max_daily_loss=5000.0,
+            qty=130,
+        )
+        reasons = [t["reason"] for t in bt_res["trades"]]
+        self.assertIn("TARGET", reasons)
+        self.assertIn("SL", reasons)
+        self.assertGreater(len(bt_res["replay_candles"]), 0)
+
+        # 4. Engine 4-leg execution order (BUY wings first, SELL short second) & atomic MTM exit
+        with tempfile.TemporaryDirectory() as tmpdir:
+            orig_db = db.DB_PATH
+            db.DB_PATH = os.path.join(tmpdir, "ic_exec.db")
+            try:
+                db.init_db()
+                created = db.create_user("ic@gammadesk.in", "Condor User", "Secret123!")
+                uid = created["user"]["id"]
+                conn = db.get_conn()
+                try:
+                    st = conn.execute(
+                        "SELECT * FROM strategies WHERE user_id = ? AND slug = 'iron_condor_15d'",
+                        (uid,),
+                    ).fetchone()
+                    init_cap = float(conn.execute("SELECT paper_capital FROM users WHERE id = ?", (uid,)).fetchone()["paper_capital"])
+
+                    scan_res = {
+                        "condor": {
+                            "short_ce": 25450,
+                            "short_pe": 24550,
+                            "wing_ce": 25750,
+                            "wing_pe": 24250,
+                            "wing_width_ce": 300,
+                            "wing_width_pe": 300,
+                            "legs": [
+                                {"side": "SELL", "strike": 25450, "option_type": "CE", "ltp": 45.0},
+                                {"side": "SELL", "strike": 24550, "option_type": "PE", "ltp": 43.0},
+                                {"side": "BUY", "strike": 25750, "option_type": "CE", "ltp": 12.0},
+                                {"side": "BUY", "strike": 24250, "option_type": "PE", "ltp": 11.0},
+                            ],
+                        }
+                    }
+
+                    ltp_entry_map = {
+                        (25450, "CE"): 45.0,
+                        (24550, "PE"): 43.0,
+                        (25750, "CE"): 12.0,
+                        (24250, "PE"): 11.0,
+                    }
+
+                    def _mock_ltp(idx, strike, opt_type, **kwargs):
+                        return ltp_entry_map.get((int(strike), str(opt_type)), 10.0), "unit"
+
+                    fixed_ic_now = datetime(2026, 12, 7, 11, 30, tzinfo=market_data.IST)
+                    with mock.patch.object(db, "now_ist", return_value=fixed_ic_now), mock.patch.object(
+                        market_data, "is_indian_market_open", return_value=(True, "Open")
+                    ), mock.patch.object(
+                        live_feed.live_stream, "get_option_ltp", side_effect=_mock_ltp
+                    ), mock.patch.object(
+                        live_feed.live_stream, "get_snapshot", return_value={"tickers": {"NIFTY": {"price": 25000.0}, "SENSEX": {"price": 82000.0}}}
+                    ):
+                        placed = engine._place_iron_condor_order_group(conn, uid, st, scan_res, "angelone", enforce_market_hours=False)
+                        conn.commit()
+
+                    rows = conn.execute(
+                        "SELECT id, side, strike, option_type, spread_group, status, target_price, sl_price FROM positions WHERE user_id = ? ORDER BY id ASC",
+                        (uid,),
+                    ).fetchall()
+                    self.assertEqual(len(rows), 4)
+                    # First two placed legs must be BUY protective wings before SELL short core
+                    self.assertEqual([r["side"] for r in rows], ["BUY", "BUY", "SELL", "SELL"])
+                    sg_set = {r["spread_group"] for r in rows}
+                    self.assertEqual(len(sg_set), 1)
+                    self.assertEqual(list(sg_set)[0], placed["spread_group"])
+
+                    # Check logical trade count = 1 across 4 legs
+                    pos_dicts = [dict(r) for r in conn.execute("SELECT * FROM positions WHERE user_id = ?", (uid,)).fetchall()]
+                    self.assertEqual(len(engine._group_positions_for_stats(pos_dicts)), 1)
+                    with mock.patch.object(db, "now_ist", return_value=fixed_ic_now):
+                        can_open, reason_msg = market_data.can_open_strategy_trade_today(pos_dicts, 1)
+                    self.assertFalse(can_open)
+                    self.assertIn("open", reason_msg.lower())
+
+                    # Manual unhedged SELL remains blocked
+                    with self.assertRaises(ValueError):
+                        engine._place_order_core(
+                            conn,
+                            uid,
+                            {
+                                "mode": "PAPER",
+                                "strategy_slug": "manual",
+                                "index_symbol": "NIFTY",
+                                "strike": 25000,
+                                "option_type": "CE",
+                                "side": "SELL",
+                                "lots": 1,
+                            },
+                            enforce_market_hours=False,
+                        )
+
+                    # Simulate spread decay hitting <= 45% credit target (net debit <= target_debit)
+                    ltp_decay_map = {
+                        (25450, "CE"): 18.0,
+                        (24550, "PE"): 17.0,
+                        (25750, "CE"): 4.0,
+                        (24250, "PE"): 3.0,
+                    }
+
+                    def _mock_ltp_decay(idx, strike, opt_type, **kwargs):
+                        return ltp_decay_map.get((int(strike), str(opt_type)), 5.0), "unit"
+
+                    with mock.patch.object(db, "now_ist", return_value=fixed_ic_now), mock.patch.object(
+                        market_data, "is_indian_market_open", return_value=(True, "Open")
+                    ), mock.patch.object(
+                        live_feed.live_stream, "get_option_ltp", side_effect=_mock_ltp_decay
+                    ), mock.patch.object(
+                        live_feed.live_stream, "get_snapshot", return_value={"tickers": {"NIFTY": {"price": 25010.0}, "SENSEX": {"price": 82000.0}}}
+                    ):
+                        engine._mark_to_market_paper_positions(conn, uid)
+                        conn.commit()
+
+                    closed_rows = conn.execute(
+                        "SELECT status, exit_reason, realized_pnl, charges FROM positions WHERE user_id = ? ORDER BY id ASC",
+                        (uid,),
+                    ).fetchall()
+                    self.assertTrue(all(r["status"] == "CLOSED" for r in closed_rows))
+                    self.assertTrue(all(r["exit_reason"] == "TARGET" for r in closed_rows))
+                    total_net_pnl = sum(float(r["realized_pnl"]) for r in closed_rows)
+                    self.assertGreater(total_net_pnl, 3000.0)
+                    final_cap = float(conn.execute("SELECT paper_capital FROM users WHERE id = ?", (uid,)).fetchone()["paper_capital"])
+                    self.assertAlmostEqual(final_cap - init_cap, total_net_pnl, delta=1.0)
+                finally:
+                    conn.close()
+            finally:
+                db.DB_PATH = orig_db
+
+    def test_playbook_5m_strategies_atm_indicators_signals_and_backtest(self):
+        # 1. ATM strike mode & strike selection helpers
+        self.assertEqual(market_data.parse_strike_mode("ATM_915", "ema9_ema20_vwap_rsi_5m"), (0, "09:15"))
+        self.assertEqual(market_data.format_strike_mode(0, "09:15"), "ATM_915")
+        self.assertEqual(market_data.format_strike_mode(0, "09:30"), "ATM_930")
+        atm_sel = market_data.select_itm_strikes(25015.0, "NIFTY", depth=0)
+        self.assertEqual(atm_sel["CE"], 25000)
+        self.assertEqual(atm_sel["PE"], 25000)
+
+        # 2. Pure indicator accuracy (RSI, SMA, Bollinger Bands, Supertrend)
+        rising = [100.0 + i * 1.5 for i in range(30)]
+        rsi_vals = market_data.compute_rsi_series(rising, 14)
+        self.assertGreater(rsi_vals[-1], 70.0)
+        sma_vals = market_data.compute_sma_series([float(x) for x in range(1, 25)], 20)
+        self.assertAlmostEqual(sma_vals[-1], sum(range(5, 25)) / 20.0, places=3)
+
+        bb_candles = [
+            {
+                "open": 100.0 + (0.2 if i % 2 == 0 else -0.2),
+                "high": 101.0,
+                "low": 99.0,
+                "close": 100.0 + (0.15 if i % 2 == 0 else -0.15),
+                "volume": 1000,
+                "hhmm": f"10:{i % 60:02d}",
+                "date": "2026-12-04",
+            }
+            for i in range(25)
+        ]
+        bb_res = market_data.compute_bollinger_bands([c["close"] for c in bb_candles], period=20, std_mult=2.0)
+        self.assertGreater(bb_res["upper"][-1], bb_res["mid"][-1])
+        self.assertGreater(bb_res["mid"][-1], bb_res["lower"][-1])
+        self.assertGreater(bb_res["width"][-1], 0.0)
+
+        st_candles = [
+            {
+                "open": 100.0 + i * 2.0,
+                "high": 102.0 + i * 2.0,
+                "low": 99.0 + i * 2.0,
+                "close": 101.5 + i * 2.0,
+                "volume": 1200,
+                "hhmm": "10:00",
+                "date": "2026-12-04",
+            }
+            for i in range(25)
+        ]
+        st_res = market_data.compute_supertrend_series(st_candles, period=10, multiplier=3.0)
+        self.assertEqual(st_res["dir"][-1], 1)
+        self.assertLess(st_res["line"][-1], st_candles[-1]["close"])
+
+        # 3. Trailing SL +1R progression for PLAYBOOK_5M_SLUGS
+        for pb_slug in market_data.PLAYBOOK_5M_SLUGS:
+            self.assertEqual(market_data.compute_trailing_sl(pb_slug, 100.0, 90.0, 105.0, risk_pts=10.0), 90.0)
+            self.assertEqual(market_data.compute_trailing_sl(pb_slug, 100.0, 90.0, 111.0, risk_pts=10.0), 101.5)
+
+        def _make_bars(specs, start_min=9 * 60 + 15, date_str="2026-12-04"):
+            out = []
+            for k, (o, h, l, c, v) in enumerate(specs):
+                tot = start_min + k * 5
+                out.append(
+                    {
+                        "ts": 1764820000 + k * 300,
+                        "date": date_str,
+                        "hhmm": f"{tot // 60:02d}:{tot % 60:02d}",
+                        "time": f"{date_str} {tot // 60:02d}:{tot % 60:02d}",
+                        "open": float(o),
+                        "high": float(h),
+                        "low": float(l),
+                        "close": float(c),
+                        "volume": int(v),
+                    }
+                )
+            return out
+
+        # Strategy 1: EMA 9/20 + VWAP + RSI > 55 (with prior pullback bar into EMA9)
+        s1_prev = _make_bars([(104, 106, 102, 105, 900), (105, 106, 102, 103, 900)] * 9, start_min=14 * 60, date_str="2026-12-03")
+        s1_specs = [
+            (104, 107, 103, 106, 1000),  # 09:15
+            (106, 108, 103, 104, 1000),  # 09:20
+            (104, 109, 103, 108, 1100),  # 09:25
+            (108, 110, 105, 106, 1050),  # 09:30
+            (106, 112, 105, 111, 1300),  # 09:35
+            (111, 113, 108, 109, 1200),  # 09:40
+            (109, 115, 108, 114, 1500),  # 09:45
+            (114, 116, 111, 112, 1300),  # 09:50
+            (112, 115, 108, 111, 1400),  # 09:55 pullback low 108 touches EMA9
+            (111, 118, 110, 117, 2200),  # 10:00 reclaim close > prior high 115 -> entry at 10:05 open
+            (117, 119, 116, 118, 1100),  # 10:05 entry bar
+        ]
+        s1_bars = _make_bars(s1_specs)
+        s1_inds = market_data.compute_option_indicators(s1_bars, s1_prev)
+        sig1 = market_data.evaluate_option_strategy("ema9_ema20_vwap_rsi_5m", s1_bars, len(s1_bars) - 1, s1_inds)
+        self.assertIsNotNone(sig1)
+        self.assertEqual(sig1["entry_at"], "open")
+        self.assertGreater(sig1["target_price"], s1_bars[-1]["open"])
+        self.assertLess(sig1["sl_price"], s1_bars[-1]["open"])
+
+        # Strategy 2: BB Squeeze Breakout
+        s2_prev = _make_bars([(109, 112, 108, 111, 1000), (111, 112, 108, 109, 1000)] * 13, start_min=13 * 60, date_str="2026-12-03")
+        s2_specs = [(110, 110.8, 109.5, 110.2, 900) for _ in range(18)]
+        s2_specs.append((110.2, 117.5, 110.0, 117.0, 3200))  # breakout bar >= 09:30 with > 1.5x vol
+        s2_specs.append((117.0, 119.0, 116.5, 118.5, 1500))  # next open entry bar
+        s2_bars = _make_bars(s2_specs)
+        s2_inds = market_data.compute_option_indicators(s2_bars, s2_prev)
+        sig2 = market_data.evaluate_option_strategy("bb_squeeze_breakout_5m", s2_bars, len(s2_bars) - 1, s2_inds)
+        self.assertIsNotNone(sig2)
+        self.assertEqual(sig2["entry_at"], "open")
+
+        # Strategy 3: Option Premium ORB + Retest (09:15-09:30 OR high 120, breakout, retest & reclaim)
+        s3_prev = _make_bars([(100, 104, 98, 102, 1000) for _ in range(20)], start_min=13 * 60, date_str="2026-12-03")
+        s3_specs = [
+            (110, 118, 109, 116, 1200),  # 09:15 OR1
+            (116, 120, 114, 117, 1300),  # 09:20 OR2 (ORH = 120)
+            (117, 119, 115, 118, 1100),  # 09:25 OR3
+            (118, 125, 117, 124, 2100),  # 09:30 breakout close 124 > 120
+            (124, 125, 119.5, 121.5, 1500),  # 09:35 retest touches near 120 (low 119.5), closes > ORH*0.995
+            (121.5, 128, 121, 127, 2300),  # 09:40 reclaim close > prior high 125 -> entry 09:45
+            (127, 129, 126, 128, 1200),  # 09:45 entry bar
+        ]
+        s3_bars = _make_bars(s3_specs)
+        s3_inds = market_data.compute_option_indicators(s3_bars, s3_prev)
+        self.assertAlmostEqual(s3_inds["option_or_high"], 120.0, places=2)
+        sig3 = market_data.evaluate_option_strategy("option_orb_retest_5m", s3_bars, len(s3_bars) - 1, s3_inds)
+        self.assertIsNotNone(sig3)
+        self.assertEqual(sig3["entry_at"], "open")
+
+        # Strategy 4: Supertrend + EMA20 + RSI > 55
+        s4_prev = _make_bars([(125 - i * 0.8, 127 - i * 0.8, 122 - i * 0.8, 123 - i * 0.8, 1000) for i in range(25)], start_min=13 * 60, date_str="2026-12-03")
+        s4_specs = [
+            (108, 110, 106, 109, 900),   # 09:15
+            (109, 111, 107, 110, 950),   # 09:20
+            (110, 112, 108, 111, 1100),  # 09:25
+            (111, 114, 109, 113, 1500),  # 09:30
+            (113, 117, 111, 116, 1800),  # 09:35
+            (116, 121, 114, 120, 2200),  # 09:40
+            (117, 118, 111, 114, 1500),  # 09:45 pullback touches EMA20
+            (114, 123, 113, 122, 2500),  # 09:50 green confirmation (> 118 high, flips Supertrend +1)
+            (122, 125, 121, 124, 1400),  # 09:55 entry bar (122 - 109 = 13 <= 15)
+        ]
+        s4_bars = _make_bars(s4_specs)
+        s4_inds = market_data.compute_option_indicators(s4_bars, s4_prev)
+        sig4 = market_data.evaluate_option_strategy("supertrend_ema_rsi_5m", s4_bars, len(s4_bars) - 1, s4_inds)
+        self.assertIsNotNone(sig4)
+        self.assertEqual(sig4["entry_at"], "open")
+
+        # Strategy 5: Spot PDH/PDL Retest + Option VWAP/RSI (test Page 12 correction: Spot PDL breakdown + PE chart bullish)
+        spot_prev = _make_bars([(25050, 25100, 25000, 25040, 5000) for _ in range(15)], start_min=14 * 60, date_str="2026-12-03")
+        # Spot PDL = 25000; spot breaks below 25000, retests 25000 from underside, stays < Spot VWAP & Spot RSI < 45
+        spot_specs = [
+            (25030, 25040, 25010, 25020, 4000),  # 09:15
+            (25020, 25030, 25005, 25015, 4100),  # 09:20
+            (25015, 25025, 25002, 25010, 4200),  # 09:25
+            (25010, 25015, 24970, 24975, 5500),  # 09:30 breakdown close < 25000
+            (24975, 25002, 24965, 24970, 5000),  # 09:35 retests PDL 25000 (high 25002), closes 24970 <= PDL
+            (24970, 24980, 24940, 24945, 5200),  # 09:40 continues down (< Spot VWAP, Spot RSI < 45)
+            (24945, 24950, 24930, 24935, 3000),  # 09:45 next bar open
+        ]
+        spot_bars = _make_bars(spot_specs)
+        # Meanwhile PE option premium chart ITSELF is bullish (EMA9 > EMA20, Close > VWAP, RSI > 55, breakout)
+        pe_prev = _make_bars([(100, 102, 98, 99, 1000) for _ in range(15)], start_min=14 * 60, date_str="2026-12-03")
+        pe_specs = [
+            (103, 105, 102, 104, 1100),  # 09:15
+            (104, 108, 103, 107, 1200),  # 09:20
+            (107, 111, 106, 110, 1300),  # 09:25
+            (110, 116, 109, 115, 1600),  # 09:30
+            (115, 118, 113, 116, 1700),  # 09:35
+            (116, 123, 115, 122, 2300),  # 09:40 bullish close > prior high 118
+            (122, 125, 121, 124, 1400),  # 09:45 entry bar
+        ]
+        pe_bars = _make_bars(pe_specs)
+        s5_inds = market_data.compute_option_indicators(pe_bars, pe_prev, spot_candles=spot_bars, prev_spot_candles=spot_prev)
+        sig5 = market_data.evaluate_option_strategy(
+            "pdh_pdl_retest_5m",
+            pe_bars,
+            len(pe_bars) - 1,
+            s5_inds,
+            params={"option_type": "PE"},
+        )
+        self.assertIsNotNone(sig5)
+        self.assertEqual(sig5["option_type"], "PE")
+        self.assertGreater(sig5["target_price"], pe_bars[-1]["open"])
+
+        # Cutoff enforcement (>= 14:30 IST blocked)
+        late_bars = _make_bars(s1_specs, start_min=13 * 60 + 50)  # last bar is 14:40
+        late_inds = market_data.compute_option_indicators(late_bars, s1_prev)
+        self.assertIsNone(
+            market_data.evaluate_option_strategy("ema9_ema20_vwap_rsi_5m", late_bars, len(late_bars) - 1, late_inds)
+        )
+
+        # 4. End-to-end synthetic run_backtest smoke check on option_orb_retest_5m with ATM_915
+        sess1_spot = _make_bars(
+            [(25000 + i * 3, 25015 + i * 3, 24995 + i * 3, 25010 + i * 3, 4000) for i in range(40)],
+            start_min=9 * 60 + 15,
+            date_str="2026-12-03",
+        )
+        for bar in sess1_spot:
+            bar["ts"] -= 86400
+        sess2_spot = _make_bars(
+            [
+                (25120, 25135, 25115, 25130, 4200),  # 09:15
+                (25130, 25140, 25122, 25132, 4300),  # 09:20
+                (25132, 25138, 25124, 25134, 4100),  # 09:25
+                (25134, 25180, 25132, 25175, 5500),  # 09:30 spot rally
+                (25175, 25178, 25136, 25150, 4800),  # 09:35 pullback
+                (25150, 25210, 25148, 25205, 6200),  # 09:40 reclaim
+                (25205, 25250, 25200, 25245, 5000),  # 09:45 follow-through
+                (25245, 25285, 25240, 25280, 4800),  # 09:50
+                (25280, 25310, 25275, 25305, 4600),  # 09:55
+            ],
+            start_min=9 * 60 + 15,
+            date_str="2026-12-04",
+        )
+        vix_bars = [{"ts": 1764733600, "time": "2026-12-03", "date": "2026-12-03", "open": 14.5, "high": 14.5, "low": 14.5, "close": 14.5, "volume": 0}]
+        spot_all = sess1_spot + sess2_spot
+        with mock.patch.object(
+            market_data,
+            "fetch_yahoo_chart",
+            side_effect=lambda sym, interval="5m", range_str="1mo", ttl_seconds=60: (
+                {"price": 14.5, "candles": vix_bars} if sym == "^INDIAVIX" else {"price": spot_all[-1]["close"], "candles": spot_all}
+            ),
+        ):
+            bt = market_data.run_backtest(
+                strategy_slug="option_orb_retest_5m",
+                index_symbol="NIFTY",
+                period="1M",
+                target_pts=0.0,
+                sl_pts=0.0,
+                lots=1,
+                timeframe="5m",
+                strike_mode="ATM_915",
+                no_trade_start="14:30",
+                no_trade_end="15:30",
+                force_exit_time="15:15",
+            )
+        self.assertEqual(bt["strategy_slug"], "option_orb_retest_5m")
+        self.assertEqual(bt["itm_depth"], 0)
+        self.assertEqual(bt["strike_mode"], "ATM_915")
+        self.assertEqual(bt["timeframe"], "5m")
+        self.assertIn("option_or_high", bt["replay_indicators"])
 
 
 if __name__ == "__main__":

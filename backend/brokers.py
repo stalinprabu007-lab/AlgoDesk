@@ -574,7 +574,14 @@ class AngelOneClient:
         return {"data": data.get("data") or {}, "latency_ms": latency}
 
     def get_candle_data(self, exchange: str, symboltoken: str, interval: str, fromdate: str, todate: str) -> dict:
-        tf_map = {"1m": "ONE_MINUTE", "5m": "FIVE_MINUTE", "15m": "FIFTEEN_MINUTE", "1h": "ONE_HOUR", "1d": "ONE_DAY"}
+        tf_map = {
+            "1m": "ONE_MINUTE",
+            "3m": "THREE_MINUTE",
+            "5m": "FIVE_MINUTE",
+            "15m": "FIFTEEN_MINUTE",
+            "1h": "ONE_HOUR",
+            "1d": "ONE_DAY",
+        }
         status, data, latency = _http_json(
             f"{self.BASE}/rest/secure/angelbroking/historical/v1/getCandleData",
             method="POST",

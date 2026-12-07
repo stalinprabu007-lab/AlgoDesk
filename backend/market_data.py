@@ -49,8 +49,23 @@ def _get_fetch_lock(cache_key: str) -> threading.Lock:
         return lock
 
 
+def _interval_to_minutes(interval: str) -> int:
+    norm = str(interval or "5m").strip().lower()
+    if norm == "1m":
+        return 1
+    if norm == "2m":
+        return 2
+    if norm == "3m":
+        return 3
+    if norm == "15m":
+        return 15
+    if norm == "1h":
+        return 60
+    return 5
+
+
 def _intraday_bar_bucket(dt_ist: datetime, interval: str) -> int:
-    bar_mins = 15 if interval == "15m" else (60 if interval == "1h" else 5)
+    bar_mins = _interval_to_minutes(interval)
     session_start = dt_ist.replace(hour=9, minute=15, second=0, microsecond=0)
     return int((dt_ist - session_start).total_seconds() // (bar_mins * 60))
 
@@ -66,7 +81,7 @@ def _is_intraday_cache_valid(
 ) -> bool:
     if (now_ts - cached_ts) >= ttl_seconds:
         return False
-    if interval in ("5m", "15m", "1h") and range_str in ("1d", "5d"):
+    if interval in ("1m", "2m", "3m", "5m", "15m", "1h") and range_str in ("1d", "5d"):
         cur_bucket = (cur_now.strftime("%Y-%m-%d"), _intraday_bar_bucket(cur_now, interval))
         cached_bucket = _CACHE_BUCKETS.get(cache_key)
         if cached_bucket != cur_bucket:
@@ -140,8 +155,8 @@ def _mark_angelone_cooldown(client: _brokers.AngelOneClient) -> None:
 
 
 def parse_angelone_candles(raw_candles: list, interval: str = "5m", range_str: str = "1d") -> list[dict]:
-    is_intraday_bar = interval in ("5m", "15m", "1h") and range_str in ("1d", "5d")
-    bar_mins = 15 if interval == "15m" else (60 if interval == "1h" else 5)
+    is_intraday_bar = interval in ("3m", "5m", "15m", "1h") and range_str in ("1d", "5d", "1mo", "60d", "90d", "6mo", "1y")
+    bar_mins = _interval_to_minutes(interval)
     candles: list[dict] = []
     for row in raw_candles or []:
         if not isinstance(row, (list, tuple)) or len(row) < 5:
@@ -222,7 +237,7 @@ def fetch_angelone_candles(
         if cached and _is_intraday_cache_valid(cache_key, cached[0], now_ts, ttl_seconds, interval, range_str, cur_now):
             return cached[1]  # type: ignore
 
-        is_hist = range_str in ("1mo", "60d", "6mo", "1y")
+        is_hist = range_str in ("1mo", "60d", "90d", "6mo", "1y")
         if is_hist:
             disk_ttl = 21600 if range_str in ("6mo", "1y") else 900
             disk_cached = _db.get_cached_candles(cache_key, disk_ttl)
@@ -235,23 +250,46 @@ def fetch_angelone_candles(
             "5d": 5,
             "1mo": 30,
             "60d": 60,
+            "90d": 90,
             "6mo": 180,
             "1y": 365,
         }.get(range_str, 5)
-        from_dt = (cur_now - timedelta(days=lookback_days)).replace(hour=9, minute=15, second=0, microsecond=0)
+        start_anchor = (cur_now - timedelta(days=lookback_days)).replace(hour=9, minute=15, second=0, microsecond=0)
+        chunk_days = 55 if interval in ("1m", "3m", "5m", "15m", "1h") else lookback_days
+        windows: list[tuple[datetime, datetime]] = []
+        w_end = cur_now
+        while w_end >= start_anchor:
+            w_start = max(
+                start_anchor,
+                (w_end - timedelta(days=chunk_days)).replace(hour=9, minute=15, second=0, microsecond=0),
+            )
+            windows.append((w_start, w_end))
+            if w_start <= start_anchor:
+                break
+            w_end = (w_start - timedelta(days=1)).replace(hour=15, minute=30, second=0, microsecond=0)
+        windows.reverse()
+
+        combined_raw: list = []
+        last_latency_ms = 0
         try:
-            with _AO_HIST_LOCK:
-                elapsed = time.time() - _AO_LAST_HIST_CALL_TS
-                if elapsed < _AO_HIST_MIN_GAP_SEC:
-                    time.sleep(_AO_HIST_MIN_GAP_SEC - elapsed)
-                res = client.get_candle_data(
-                    exchange,
-                    symbol_token,
-                    interval,
-                    from_dt.strftime("%Y-%m-%d %H:%M"),
-                    cur_now.strftime("%Y-%m-%d %H:%M"),
-                )
-                _AO_LAST_HIST_CALL_TS = time.time()
+            for w_start, w_end in windows:
+                with _AO_HIST_LOCK:
+                    elapsed = time.time() - _AO_LAST_HIST_CALL_TS
+                    if elapsed < _AO_HIST_MIN_GAP_SEC:
+                        time.sleep(_AO_HIST_MIN_GAP_SEC - elapsed)
+                    res_chunk = client.get_candle_data(
+                        exchange,
+                        symbol_token,
+                        interval,
+                        w_start.strftime("%Y-%m-%d %H:%M"),
+                        w_end.strftime("%Y-%m-%d %H:%M"),
+                    )
+                    _AO_LAST_HIST_CALL_TS = time.time()
+                last_latency_ms = int(res_chunk.get("latency_ms", last_latency_ms))
+                chunk_rows = res_chunk.get("candles") or []
+                if chunk_rows:
+                    combined_raw.extend(chunk_rows)
+            res = {"candles": combined_raw, "latency_ms": last_latency_ms}
         except Exception:
             _AO_LAST_HIST_CALL_TS = time.time()
             stale = _LAST_GOOD_AO_CANDLES.get(cache_key)
@@ -382,6 +420,57 @@ def time_to_expiry_years(index_symbol: str, ref_dt: datetime | None = None) -> f
     return seconds / (365.0 * 24.0 * 3600.0)
 
 
+def resample_candles_interval(
+    candles: list[dict],
+    target_interval: str = "3m",
+    range_str: str = "1d",
+) -> list[dict]:
+    """
+    Aggregates finer intraday OHLCV bars (e.g. 1m or 2m) into IST market-aligned buckets
+    anchored at 09:15 IST (09:15, 09:18, 09:21, ... for 3m).
+    """
+    bar_mins = _interval_to_minutes(target_interval)
+    buckets: dict[int, dict] = {}
+    for c in sorted(candles or [], key=lambda x: int(x.get("ts") or 0)):
+        ts_val = int(c.get("ts") or 0)
+        if ts_val <= 0:
+            continue
+        dt_ist = datetime.fromtimestamp(ts_val, tz=IST)
+        session_start = dt_ist.replace(hour=9, minute=15, second=0, microsecond=0)
+        offset_sec = (dt_ist - session_start).total_seconds()
+        if 0 <= offset_sec <= 375 * 60:
+            bucket = int(offset_sec // (bar_mins * 60))
+            dt_bar = session_start + timedelta(minutes=bucket * bar_mins)
+        else:
+            dt_bar = dt_ist.replace(second=0, microsecond=0)
+        bar_ts = int(dt_bar.timestamp())
+        hhmm = dt_bar.strftime("%H:%M")
+        o_v = round(float(c["open"]), 2)
+        h_v = round(float(c["high"]), 2)
+        l_v = round(float(c["low"]), 2)
+        c_v = round(float(c["close"]), 2)
+        v_v = int(c.get("volume") or 0)
+        existing = buckets.get(bar_ts)
+        if existing is None:
+            buckets[bar_ts] = {
+                "ts": bar_ts,
+                "time": hhmm if range_str == "1d" else dt_bar.strftime("%Y-%m-%d %H:%M"),
+                "hhmm": hhmm,
+                "date": dt_bar.strftime("%Y-%m-%d"),
+                "open": o_v,
+                "high": h_v,
+                "low": l_v,
+                "close": c_v,
+                "volume": v_v,
+            }
+        else:
+            existing["high"] = round(max(existing["high"], h_v), 2)
+            existing["low"] = round(min(existing["low"], l_v), 2)
+            existing["close"] = c_v
+            existing["volume"] += v_v
+    return [buckets[k] for k in sorted(buckets.keys())]
+
+
 def fetch_yahoo_chart(
     symbol: str,
     interval: str = "5m",
@@ -403,13 +492,72 @@ def fetch_yahoo_chart(
         if cached and _is_intraday_cache_valid(cache_key, cached[0], now_ts, ttl_seconds, interval, range_str, cur_now):
             return cached[1]  # type: ignore
 
-        is_hist = range_str in ("1mo", "60d", "6mo", "1y")
+        is_hist = range_str in ("1mo", "60d", "90d", "6mo", "1y")
         if is_hist:
             disk_ttl = 21600 if range_str in ("6mo", "1y") else 900
             disk_cached = _db.get_cached_candles(cache_key, disk_ttl)
             if disk_cached:
                 _CACHE[cache_key] = (now_ts, disk_cached)
                 return disk_cached
+
+        # Yahoo Finance does not serve native 3m bars; build authentic 3m IST buckets from 1m (latest 8d) and 2m (60d).
+        if interval == "3m":
+            if range_str in ("1d", "5d"):
+                base_1m = fetch_yahoo_chart(symbol, interval="1m", range_str="5d", ttl_seconds=ttl_seconds, now_dt=cur_now)
+                candles_all = resample_candles_interval(base_1m.get("candles") or [], target_interval="3m", range_str=range_str)
+                if range_str == "1d" and candles_all:
+                    latest_d = candles_all[-1]["date"]
+                    candles = [dict(c, time=c["hhmm"]) for c in candles_all if c["date"] == latest_d]
+                else:
+                    candles = candles_all
+                price = float(base_1m.get("price") or (candles[-1]["close"] if candles else 0.0))
+                prev_close = float(base_1m.get("prev_close") or price)
+                latency_ms = int(base_1m.get("latency_ms") or 0)
+            else:
+                base_2m = fetch_yahoo_chart(symbol, interval="2m", range_str="60d", ttl_seconds=ttl_seconds, now_dt=cur_now)
+                merged_by_date: dict[str, list[dict]] = {}
+                for bar in base_2m.get("candles") or []:
+                    merged_by_date.setdefault(bar["date"], []).append(bar)
+                try:
+                    base_1m = fetch_yahoo_chart(symbol, interval="1m", range_str="8d", ttl_seconds=ttl_seconds, now_dt=cur_now)
+                    bars_1m_by_date: dict[str, list[dict]] = {}
+                    for bar in base_1m.get("candles") or []:
+                        bars_1m_by_date.setdefault(bar["date"], []).append(bar)
+                    for d_1m, b_list in bars_1m_by_date.items():
+                        if b_list:
+                            merged_by_date[d_1m] = b_list
+                    price = float(base_1m.get("price") or base_2m.get("price") or 0.0)
+                    prev_close = float(base_2m.get("prev_close") or base_1m.get("prev_close") or price)
+                    latency_ms = int(base_2m.get("latency_ms") or 0) + int(base_1m.get("latency_ms") or 0)
+                except Exception:
+                    price = float(base_2m.get("price") or 0.0)
+                    prev_close = float(base_2m.get("prev_close") or price)
+                    latency_ms = int(base_2m.get("latency_ms") or 0)
+                flat_src: list[dict] = []
+                for d_k in sorted(merged_by_date.keys()):
+                    flat_src.extend(merged_by_date[d_k])
+                candles = resample_candles_interval(flat_src, target_interval="3m", range_str=range_str)
+                if not price and candles:
+                    price = float(candles[-1]["close"])
+            change_abs = round(price - prev_close, 2)
+            change_pct = round(((price - prev_close) / prev_close) * 100.0, 2) if prev_close else 0.0
+            payload = {
+                "symbol": symbol,
+                "price": round(price, 2),
+                "prev_close": round(prev_close, 2),
+                "change": change_abs,
+                "change_pct": change_pct,
+                "candles": candles,
+                "latency_ms": latency_ms,
+                "fetched_at": datetime.now(IST).isoformat(),
+            }
+            _CACHE[cache_key] = (now_ts, payload)
+            _CACHE_BUCKETS[cache_key] = (cur_now.strftime("%Y-%m-%d"), _intraday_bar_bucket(cur_now, interval))
+            if candles:
+                _LAST_GOOD_YAHOO[cache_key] = payload
+            if is_hist and candles:
+                _db.set_cached_candles(cache_key, payload)
+            return payload
 
         url = f"https://query1.finance.yahoo.com/v8/finance/chart/{urllib.parse.quote(symbol)}?interval={interval}&range={range_str}"
         req = urllib.request.Request(
@@ -440,8 +588,8 @@ def fetch_yahoo_chart(
         closes = quote.get("close") or []
         volumes = quote.get("volume") or []
 
-        is_intraday_bar = interval in ("5m", "15m", "1h") and range_str in ("1d", "5d")
-        bar_mins = 15 if interval == "15m" else (60 if interval == "1h" else 5)
+        is_intraday_bar = interval in ("1m", "2m", "5m", "15m", "1h") and range_str in ("1d", "5d", "8d", "1mo", "60d", "90d", "6mo", "1y")
+        bar_mins = _interval_to_minutes(interval)
         candles = []
         for i, ts in enumerate(timestamps):
             o, h, l, c = opens[i], highs[i], lows[i], closes[i]
@@ -623,11 +771,14 @@ def get_atm_strike(spot: float, index_symbol: str) -> int:
 
 def parse_strike_mode(strike_mode: str | None = None, slug: str = "") -> tuple[int, str]:
     """
-    Parses a strike_mode like 'ITM1_915', 'ITM2_915', 'ITM3_930', or 'ITM2' into (depth, anchor_hhmm).
+    Parses a strike_mode like 'ATM_915', 'ITM1_915', 'ITM2_915', 'ITM3_930', or 'ITM2' into (depth, anchor_hhmm).
+    depth=0 selects ATM strike; depth=1..3 selects ITM1..ITM3.
     """
     s = str(strike_mode or "").strip().upper()
     depth = 1
-    if "ITM3" in s or s == "3":
+    if "ATM" in s or "ITM0" in s or s == "0":
+        depth = 0
+    elif "ITM3" in s or s == "3":
         depth = 3
     elif "ITM2" in s or s == "2":
         depth = 2
@@ -641,15 +792,95 @@ def parse_strike_mode(strike_mode: str | None = None, slug: str = "") -> tuple[i
 
 
 def format_strike_mode(depth: int = 1, anchor_hhmm: str = "09:15") -> str:
-    safe_depth = min(3, max(1, int(depth or 1)))
     suffix = "930" if anchor_hhmm == "09:30" else "915"
+    if depth is not None and int(depth) == 0:
+        return f"ATM_{suffix}"
+    safe_depth = min(3, max(1, int(depth if depth is not None else 1)))
     return f"ITM{safe_depth}_{suffix}"
+
+
+def parse_iron_condor_delta(strike_mode: str = "DELTA_15") -> float:
+    s = str(strike_mode or "").strip().upper()
+    if "20" in s:
+        return 0.20
+    if "10" in s:
+        return 0.10
+    return 0.15
+
+
+def select_iron_condor_strikes(
+    spot: float,
+    index_symbol: str,
+    iv: float,
+    t_years: float,
+    short_delta: float = 0.15,
+    wing_delta: float = 0.05,
+    rate: float = 0.065,
+) -> dict:
+    """
+    Selects balanced OTM Iron Condor strikes by Black-Scholes absolute delta:
+      - Short Core: SELL ~15Δ CE & SELL ~15Δ PE
+      - Protective Wings: BUY ~5Δ CE & BUY ~5Δ PE (guaranteed at least 2 strike steps beyond short core)
+    """
+    idx = index_symbol.upper() if index_symbol.upper() in INDEX_CONFIG else "NIFTY"
+    cfg = INDEX_CONFIG[idx]
+    step = int(cfg["step"])
+    atm = get_atm_strike(spot, idx)
+    safe_iv = max(0.09, float(iv or 0.145))
+    safe_t = max(1.0 / (365.0 * 24.0), float(t_years or (3.0 / 365.0)))
+
+    ce_candidates = [atm + i * step for i in range(1, 36)]
+    pe_candidates = [atm - i * step for i in range(1, 36) if (atm - i * step) > step]
+
+    def _ce_delta(k: int) -> float:
+        return abs(float(black_scholes(spot, k, safe_t, rate, safe_iv, "CE")["delta"]))
+
+    def _pe_delta(k: int) -> float:
+        return abs(float(black_scholes(spot, k, safe_t, rate, safe_iv, "PE")["delta"]))
+
+    short_ce = min(ce_candidates, key=lambda k: abs(_ce_delta(k) - short_delta))
+    short_pe = min(pe_candidates, key=lambda k: abs(_pe_delta(k) - short_delta))
+
+    wing_ce_pool = [k for k in ce_candidates if k >= short_ce + 2 * step] or [short_ce + 2 * step]
+    wing_pe_pool = [k for k in pe_candidates if k <= short_pe - 2 * step] or [max(step, short_pe - 2 * step)]
+
+    wing_ce = min(wing_ce_pool, key=lambda k: abs(_ce_delta(k) - wing_delta))
+    wing_pe = min(wing_pe_pool, key=lambda k: abs(_pe_delta(k) - wing_delta))
+
+    bs_sce = black_scholes(spot, short_ce, safe_t, rate, safe_iv, "CE")
+    bs_wce = black_scholes(spot, wing_ce, safe_t, rate, safe_iv, "CE")
+    bs_spe = black_scholes(spot, short_pe, safe_t, rate, safe_iv, "PE")
+    bs_wpe = black_scholes(spot, wing_pe, safe_t, rate, safe_iv, "PE")
+
+    net_credit = round(max(0.25, (bs_sce["price"] + bs_spe["price"]) - (bs_wce["price"] + bs_wpe["price"])), 2)
+    return {
+        "index_symbol": idx,
+        "spot": round(spot, 2),
+        "atm": atm,
+        "step": step,
+        "short_ce": short_ce,
+        "wing_ce": wing_ce,
+        "short_pe": short_pe,
+        "wing_pe": wing_pe,
+        "short_ce_delta": round(abs(bs_sce["delta"]), 3),
+        "short_pe_delta": round(abs(bs_spe["delta"]), 3),
+        "wing_ce_delta": round(abs(bs_wce["delta"]), 3),
+        "wing_pe_delta": round(abs(bs_wpe["delta"]), 3),
+        "short_ce_price": bs_sce["price"],
+        "wing_ce_price": bs_wce["price"],
+        "short_pe_price": bs_spe["price"],
+        "wing_pe_price": bs_wpe["price"],
+        "wing_width_ce": wing_ce - short_ce,
+        "wing_width_pe": short_pe - wing_pe,
+        "net_credit": net_credit,
+    }
 
 
 def select_itm_strikes(spot_anchor: float, index_symbol: str, depth: int = 1) -> dict[str, int]:
     """
-    Selects Nth In-The-Money (ITM1, ITM2, ITM3) Call and Put strikes based on anchor spot close.
+    Selects ATM (depth=0) or Nth In-The-Money (ITM1..ITM3) Call and Put strikes based on anchor spot close.
     Example (NIFTY step 50, spot 24356.15):
+      ATM (depth=0): CE = 24350, PE = 24350
       ITM1: CE = 24350, PE = 24400
       ITM2: CE = 24300, PE = 24450
       ITM3: CE = 24250, PE = 24500
@@ -657,7 +888,10 @@ def select_itm_strikes(spot_anchor: float, index_symbol: str, depth: int = 1) ->
     step = INDEX_CONFIG[index_symbol.upper()]["step"]
     if spot_anchor <= 0:
         return {"CE": 0, "PE": 0}
-    safe_depth = min(3, max(1, int(depth or 1)))
+    if depth is not None and int(depth) == 0:
+        atm = get_atm_strike(spot_anchor, index_symbol)
+        return {"CE": atm, "PE": atm}
+    safe_depth = min(3, max(1, int(depth if depth is not None else 1)))
     shift = (safe_depth - 1) * step
 
     ce_floor = int(math.floor(spot_anchor / step) * step)
@@ -800,9 +1034,133 @@ def compute_atr_series(candles: list[dict], period: int = 14) -> list[float]:
     return atrs
 
 
+def compute_rsi_series(values: list[float], period: int = 14) -> list[float]:
+    """
+    Computes Wilder's Relative Strength Index (RSI) matching TradingView/Dhan.
+    """
+    if not values:
+        return []
+    p = max(1, int(period))
+    out: list[float] = [50.0]
+    avg_gain = 0.0
+    avg_loss = 0.0
+    gains: list[float] = []
+    losses: list[float] = []
+    for i in range(1, len(values)):
+        diff = float(values[i]) - float(values[i - 1])
+        gain = max(0.0, diff)
+        loss = max(0.0, -diff)
+        if i <= p:
+            gains.append(gain)
+            losses.append(loss)
+            avg_gain = sum(gains) / float(len(gains))
+            avg_loss = sum(losses) / float(len(losses))
+        else:
+            avg_gain = ((avg_gain * (p - 1)) + gain) / float(p)
+            avg_loss = ((avg_loss * (p - 1)) + loss) / float(p)
+        if avg_loss <= 1e-12:
+            rsi = 100.0 if avg_gain > 1e-12 else 50.0
+        else:
+            rs = avg_gain / avg_loss
+            rsi = 100.0 - (100.0 / (1.0 + rs))
+        out.append(round(rsi, 2))
+    return out
+
+
+def compute_sma_series(values: list[float], period: int = 20) -> list[float]:
+    if not values:
+        return []
+    p = max(1, int(period))
+    out: list[float] = []
+    running = 0.0
+    for i, val in enumerate(values):
+        v = float(val)
+        running += v
+        if i >= p:
+            running -= float(values[i - p])
+            out.append(round(running / float(p), 2))
+        else:
+            out.append(round(running / float(i + 1), 2))
+    return out
+
+
+def compute_bollinger_bands(
+    values: list[float],
+    period: int = 20,
+    std_mult: float = 2.0,
+) -> dict[str, list[float]]:
+    if not values:
+        return {"mid": [], "upper": [], "lower": [], "width": []}
+    p = max(2, int(period))
+    mid: list[float] = []
+    upper: list[float] = []
+    lower: list[float] = []
+    width: list[float] = []
+    for i in range(len(values)):
+        win = [float(x) for x in values[max(0, i - p + 1) : i + 1]]
+        m = sum(win) / float(len(win))
+        var = sum((x - m) ** 2 for x in win) / float(len(win))
+        sd = math.sqrt(max(0.0, var))
+        u = m + std_mult * sd
+        l = max(0.05, m - std_mult * sd)
+        mid.append(round(m, 2))
+        upper.append(round(u, 2))
+        lower.append(round(l, 2))
+        width.append(round((u - l) / max(0.05, m), 4))
+    return {"mid": mid, "upper": upper, "lower": lower, "width": width}
+
+
+def compute_supertrend_series(
+    candles: list[dict],
+    period: int = 10,
+    multiplier: float = 3.0,
+) -> dict[str, list]:
+    """
+    Computes Supertrend(period, multiplier) direction (1=green/bullish, -1=red/bearish) and stop line.
+    """
+    if not candles:
+        return {"line": [], "dir": []}
+    atrs = compute_atr_series(candles, period)
+    n = len(candles)
+    final_upper = [0.0] * n
+    final_lower = [0.0] * n
+    st_line: list[float] = [0.0] * n
+    st_dir: list[int] = [1] * n
+
+    for i, c in enumerate(candles):
+        hl2 = (float(c["high"]) + float(c["low"])) / 2.0
+        atr_i = float(atrs[i] or 0.0)
+        b_upper = hl2 + multiplier * atr_i
+        b_lower = hl2 - multiplier * atr_i
+        if i == 0:
+            final_upper[i] = b_upper
+            final_lower[i] = b_lower
+            st_dir[i] = 1 if float(c["close"]) >= hl2 else -1
+            st_line[i] = round(final_lower[i] if st_dir[i] == 1 else final_upper[i], 2)
+            continue
+
+        prev_c = float(candles[i - 1]["close"])
+        final_upper[i] = b_upper if (b_upper < final_upper[i - 1] or prev_c > final_upper[i - 1]) else final_upper[i - 1]
+        final_lower[i] = b_lower if (b_lower > final_lower[i - 1] or prev_c < final_lower[i - 1]) else final_lower[i - 1]
+
+        cur_c = float(c["close"])
+        prev_dir = st_dir[i - 1]
+        if prev_dir == -1 and cur_c > final_upper[i]:
+            st_dir[i] = 1
+        elif prev_dir == 1 and cur_c < final_lower[i]:
+            st_dir[i] = -1
+        else:
+            st_dir[i] = prev_dir
+        st_line[i] = round(final_lower[i] if st_dir[i] == 1 else final_upper[i], 2)
+
+    return {"line": st_line, "dir": st_dir}
+
+
 def compute_option_indicators(
     session_opt_candles: list[dict],
     prev_session_opt_candles: list[dict] | None = None,
+    spot_candles: list[dict] | None = None,
+    prev_spot_candles: list[dict] | None = None,
 ) -> dict:
     closes = [c["close"] for c in session_opt_candles]
     ema9 = compute_ema_series(closes, 9)
@@ -811,15 +1169,39 @@ def compute_option_indicators(
 
     prev_list = list(prev_session_opt_candles or [])
     combined_for_atr = prev_list + list(session_opt_candles)
+    combined_closes = [c["close"] for c in combined_for_atr]
+    combined_vols = [float(max(1, c.get("volume", 1))) for c in combined_for_atr]
     combined_atr = compute_atr_series(combined_for_atr, 14)
+    combined_ema20 = compute_ema_series(combined_closes, 20)
+    combined_rsi14 = compute_rsi_series(combined_closes, 14)
+    combined_bb = compute_bollinger_bands(combined_closes, 20, 2.0)
+    combined_vol_sma20 = compute_sma_series(combined_vols, 20)
+    combined_st = compute_supertrend_series(combined_for_atr, 10, 3.0)
+
     prev_len = len(prev_list)
     atr14_series = combined_atr[prev_len:] if session_opt_candles else []
+    ema20_series = combined_ema20[prev_len:] if session_opt_candles else []
+    rsi14_series = combined_rsi14[prev_len:] if session_opt_candles else []
+    bb_upper_series = combined_bb["upper"][prev_len:] if session_opt_candles else []
+    bb_mid_series = combined_bb["mid"][prev_len:] if session_opt_candles else []
+    bb_lower_series = combined_bb["lower"][prev_len:] if session_opt_candles else []
+    bb_width_series = combined_bb["width"][prev_len:] if session_opt_candles else []
+    vol_sma20_series = combined_vol_sma20[prev_len:] if session_opt_candles else []
+    supertrend_line_series = combined_st["line"][prev_len:] if session_opt_candles else []
+    supertrend_dir_series = combined_st["dir"][prev_len:] if session_opt_candles else []
 
     for i, c in enumerate(session_opt_candles):
         c["ema9"] = ema9[i]
+        c["ema20"] = ema20_series[i]
         c["ema21"] = ema21[i]
         c["vwap"] = vwap[i]
         c["atr14"] = atr14_series[i]
+        c["rsi14"] = rsi14_series[i]
+        c["bb_upper"] = bb_upper_series[i]
+        c["bb_mid"] = bb_mid_series[i]
+        c["bb_lower"] = bb_lower_series[i]
+        c["supertrend"] = supertrend_line_series[i]
+        c["supertrend_dir"] = supertrend_dir_series[i]
 
     pdh: float | None = None
     pdl: float | None = None
@@ -867,6 +1249,14 @@ def compute_option_indicators(
             orb_930_high = round(session_opt_candles[3]["high"], 2)
             orb_930_idx = 3
 
+    option_or_bars = [
+        c
+        for c in session_opt_candles
+        if "09:15" <= str(c.get("hhmm") or str(c.get("time", "")).split(" ")[-1]) < "09:30"
+    ]
+    option_or_high: float | None = round(max(float(c["high"]) for c in option_or_bars), 2) if option_or_bars else None
+    option_or_low: float | None = round(min(float(c["low"]) for c in option_or_bars), 2) if option_or_bars else None
+
     orb_30m_bars = [
         c
         for c in session_opt_candles
@@ -874,10 +1264,40 @@ def compute_option_indicators(
     ]
     orb_30m_high: float | None = round(max(float(c["high"]) for c in orb_30m_bars), 2) if orb_30m_bars else None
 
+    spot_pdh: float | None = None
+    spot_pdl: float | None = None
+    spot_pdc: float | None = None
+    spot_vwap: list[float] = []
+    spot_rsi14: list[float] = []
+    spot_vol_sma20: list[float] = []
+    cur_spot_list = list(spot_candles or [])
+    prev_spot_list = list(prev_spot_candles or [])
+    if prev_spot_list:
+        spot_pdh = round(max(float(c["high"]) for c in prev_spot_list), 2)
+        spot_pdl = round(min(float(c["low"]) for c in prev_spot_list), 2)
+        spot_pdc = round(float(prev_spot_list[-1]["close"]), 2)
+    if cur_spot_list:
+        spot_vwap = compute_session_vwap(cur_spot_list)
+        comb_spot = prev_spot_list + cur_spot_list
+        comb_spot_closes = [float(c["close"]) for c in comb_spot]
+        comb_spot_vols = [float(max(1, c.get("volume", 1))) for c in comb_spot]
+        p_sp_len = len(prev_spot_list)
+        spot_rsi14 = compute_rsi_series(comb_spot_closes, 14)[p_sp_len:]
+        spot_vol_sma20 = compute_sma_series(comb_spot_vols, 20)[p_sp_len:]
+
     return {
         "ema9": ema9,
+        "ema20": ema20_series,
         "ema21": ema21,
         "vwap": vwap,
+        "rsi14": rsi14_series,
+        "vol_sma20": vol_sma20_series,
+        "bb_upper": bb_upper_series,
+        "bb_mid": bb_mid_series,
+        "bb_lower": bb_lower_series,
+        "bb_width": bb_width_series,
+        "supertrend": supertrend_line_series,
+        "supertrend_dir": supertrend_dir_series,
         "atr14_series": atr14_series,
         "atr14": latest_atr14,
         "renko_atr_brick_size": renko_atr_brick_size,
@@ -889,7 +1309,16 @@ def compute_option_indicators(
         "orb_915_high": orb_915_high,
         "orb_930_high": orb_930_high,
         "orb_930_idx": orb_930_idx,
+        "option_or_high": option_or_high,
+        "option_or_low": option_or_low,
         "orb_30m_high": orb_30m_high,
+        "spot_candles": cur_spot_list,
+        "spot_pdh": spot_pdh,
+        "spot_pdl": spot_pdl,
+        "spot_pdc": spot_pdc,
+        "spot_vwap": spot_vwap,
+        "spot_rsi14": spot_rsi14,
+        "spot_vol_sma20": spot_vol_sma20,
         "renko_bricks": compute_renko_bricks(session_opt_candles, 10.0, prev_candles=prev_list),
         "renko_atr_bricks": compute_renko_bricks(session_opt_candles, renko_atr_brick_size, prev_candles=prev_list),
     }
@@ -1085,11 +1514,11 @@ def get_option_ohlc_candles(
     if idx not in ("NIFTY", "SENSEX"):
         idx = "NIFTY"
     cfg = INDEX_CONFIG[idx]
-    safe_interval = interval if interval in ("5m", "15m", "1h", "1d") else "5m"
+    safe_interval = interval if interval in ("3m", "5m", "15m", "1h", "1d") else "5m"
     safe_range = range_str if range_str in ("1d", "5d", "1mo") else "1d"
     safe_anchor = "09:30" if anchor_hhmm == "09:30" else "09:15"
-    safe_depth = min(3, max(1, int(itm_depth or 1)))
-    fetch_range = "5d" if safe_range == "1d" and safe_interval in ("5m", "15m") else safe_range
+    safe_depth = 0 if (itm_depth is not None and int(itm_depth) == 0) else min(3, max(1, int(itm_depth if itm_depth is not None else 1)))
+    fetch_range = "5d" if safe_range == "1d" and safe_interval in ("3m", "5m", "15m") else safe_range
     if safe_interval == "1h" and safe_range == "1d":
         fetch_range = "5d"
 
@@ -1143,7 +1572,7 @@ def get_option_ohlc_candles(
     opt_up = option_type.upper() if option_type.upper() in ("CE", "PE") else "CE"
     resolved_strike = strike if strike else itm_selected[opt_up]
     t_base = time_to_expiry_years(idx)
-    bar_mins = 15 if safe_interval == "15m" else (60 if safe_interval == "1h" else 5)
+    bar_mins = _interval_to_minutes(safe_interval)
 
     data_source = "angelone_spot_bs" if used_angelone_spot else "yahoo_bs"
     real_opt_sessions: dict[str, list[dict]] = {}
@@ -1228,7 +1657,12 @@ def get_option_ohlc_candles(
                         }
                     )
 
-    cur_indicators = compute_option_indicators(cur_opt, prev_opt)
+    cur_indicators = compute_option_indicators(
+        cur_opt,
+        prev_opt,
+        spot_candles=cur_spot_candles,
+        prev_spot_candles=prev_spot_candles,
+    )
 
     if safe_range in ("5d", "1mo"):
         if use_real_opt:
@@ -1297,7 +1731,11 @@ def get_option_ohlc_candles(
             "pdl": cur_indicators["pdl"],
             "orb_915_high": cur_indicators["orb_915_high"],
             "orb_930_high": cur_indicators["orb_930_high"],
+            "option_or_high": cur_indicators["option_or_high"],
+            "option_or_low": cur_indicators["option_or_low"],
             "orb_30m_high": cur_indicators["orb_30m_high"],
+            "spot_pdh": cur_indicators["spot_pdh"],
+            "spot_pdl": cur_indicators["spot_pdl"],
             "atr14": cur_indicators["atr14"],
             "renko_atr_brick_size": cur_indicators["renko_atr_brick_size"],
             "prev_day_open": cur_indicators["prev_day_open"],
@@ -1306,6 +1744,8 @@ def get_option_ohlc_candles(
         },
         "candles": out_candles,
         "prev_candles": prev_opt,
+        "spot_candles": cur_spot_candles,
+        "prev_spot_candles": prev_spot_candles,
     }
 
 
@@ -1399,6 +1839,7 @@ _BUILTIN_HEADERS = {
     "orm_breakout_15m": "# orm_breakout_15m.py — 15m ORM Breakout",
     "nifty_breakout_bot": "# nifty_breakout_bot.py — 5m Nifty 9:30 Breakout",
     "orb_30m": "# orb_30m.py — ORB_30M",
+    "vwap_ema_pullback": "# vwap_ema_pullback.py — VWAP + EMA Pullback",
     "renko_3_blocks_15m": "# renko_3_blocks_15m.py — 15m Nifty ITM1 Renko 3 Green Blocks",
     "renko_2_blocks_15m": "# renko_2_blocks_15m.py — 15m Nifty ITM1 Renko 2 Green Blocks",
     "renko_3_10_block_size": "# renko_3_10_block_size.py — Renko_3_10-Block Size",
@@ -1407,7 +1848,139 @@ _BUILTIN_HEADERS = {
     "pdc_renko_atr_5m": "# pdc_renko_atr_5m.py — PDC_Renko_ATR_5M",
     "sensex_renko_5_10_block_size": "# sensex_renko_5_10_block_size.py — SENSEX_Renko_5_10-Block Size",
     "sensex_pdc_renko_atr_5m": "# sensex_pdc_renko_atr_5m.py — SENSEX_PDC_Renko_ATR_5M",
+    "iron_condor_15d": "# iron_condor_15d.py — Weekly 15-Delta Iron Condor with 5-Delta Protective Wings",
+    "ema9_ema20_vwap_rsi_5m": "# ema9_ema20_vwap_rsi_5m.py — EMA 9/20 + VWAP + RSI (5M)",
+    "bb_squeeze_breakout_5m": "# bb_squeeze_breakout_5m.py — BB Squeeze Breakout (5M)",
+    "option_orb_retest_5m": "# option_orb_retest_5m.py — Option Premium ORB + Retest (5M)",
+    "supertrend_ema_rsi_5m": "# supertrend_ema_rsi_5m.py — Supertrend + EMA 20 + RSI (5M)",
+    "pdh_pdl_retest_5m": "# pdh_pdl_retest_5m.py — Spot PDH/PDL Retest + Option VWAP/RSI (5M)",
 }
+
+IRON_CONDOR_SLUGS = ("iron_condor_15d",)
+
+PLAYBOOK_5M_SLUGS = (
+    "ema9_ema20_vwap_rsi_5m",
+    "bb_squeeze_breakout_5m",
+    "option_orb_retest_5m",
+    "supertrend_ema_rsi_5m",
+    "pdh_pdl_retest_5m",
+)
+
+TRAILING_SL_SLUGS = ("orb_30m", "vwap_ema_pullback") + PLAYBOOK_5M_SLUGS
+
+
+def resolve_playbook_risk_targets(
+    entry_price: float,
+    raw_sl_price: float,
+    atr14: float = 10.0,
+    target_pts: float = 0.0,
+    sl_pts: float = 0.0,
+    r_multiple: float = 1.5,
+) -> tuple[float, float, float]:
+    """
+    Computes structural Swing-Low Stop-Loss and 1.5R Target for the 5 playbook strategies.
+    Returns (target_price, sl_price, risk_pts).
+    """
+    safe_atr = max(4.0, float(atr14 or 10.0))
+    if sl_pts is not None and float(sl_pts) > 0:
+        sl_price = round(max(0.05, entry_price - float(sl_pts)), 2)
+    else:
+        raw_risk = entry_price - float(raw_sl_price or (entry_price - safe_atr))
+        min_risk = max(3.0, round(0.45 * safe_atr, 2))
+        max_risk = max(12.0, round(min(entry_price * 0.25, 2.2 * safe_atr), 2))
+        clamped_risk = min(max_risk, max(min_risk, raw_risk))
+        sl_price = round(max(0.05, entry_price - clamped_risk), 2)
+    risk_pts = round(max(1.0, entry_price - sl_price), 2)
+    if target_pts is not None and float(target_pts) > 0:
+        target_price = round(entry_price + float(target_pts), 2)
+    else:
+        target_price = round(entry_price + float(r_multiple) * risk_pts, 2)
+    return target_price, sl_price, risk_pts
+
+
+def calculate_iron_condor_charges(
+    entry_legs: dict[str, float],
+    exit_legs: dict[str, float],
+    qty: int,
+    brokerage_per_order: float = 20.0,
+) -> dict:
+    """
+    Sums statutory F&O charges across all 4 Iron Condor legs:
+      - Short legs (short_ce, short_pe): entered via SELL, exited via BUY
+      - Hedge wing legs (wing_ce, wing_pe): entered via BUY, exited via SELL
+    """
+    short_ce_c = calculate_charges(exit_legs["short_ce"], entry_legs["short_ce"], qty, brokerage_per_order)
+    short_pe_c = calculate_charges(exit_legs["short_pe"], entry_legs["short_pe"], qty, brokerage_per_order)
+    wing_ce_c = calculate_charges(entry_legs["wing_ce"], exit_legs["wing_ce"], qty, brokerage_per_order)
+    wing_pe_c = calculate_charges(entry_legs["wing_pe"], exit_legs["wing_pe"], qty, brokerage_per_order)
+    legs_c = (short_ce_c, short_pe_c, wing_ce_c, wing_pe_c)
+    return {
+        "brokerage": round(sum(c["brokerage"] for c in legs_c), 2),
+        "stt": round(sum(c["stt"] for c in legs_c), 2),
+        "exchange_txn": round(sum(c["exchange_txn"] for c in legs_c), 2),
+        "sebi": round(sum(c["sebi"] for c in legs_c), 2),
+        "stamp": round(sum(c["stamp"] for c in legs_c), 2),
+        "gst": round(sum(c["gst"] for c in legs_c), 2),
+        "total": round(sum(c["total"] for c in legs_c), 2),
+    }
+
+
+def compute_trailing_sl(
+    strategy_slug: str,
+    entry_price: float,
+    current_sl: float,
+    peak_price: float,
+    target_pts: float = 0.0,
+    index_symbol: str = "NIFTY",
+    risk_pts: float = 0.0,
+) -> float:
+    """
+    Monotonically raises stop-loss to protect favorable moves without premature whipsaw:
+    - orb_30m: once peak gain >= max(14.0, 0.80 * target_pts) (i.e. +24 on +30 TGT),
+      trails SL to max(current_sl, entry + 2.0, peak - max(8.0, 0.40 * target_pts)) (i.e. Peak - 12, min BE+2).
+    - vwap_ema_pullback: once peak gain >= round(0.59 * eff_tgt, 1) (i.e. +6.5 on +11 TGT),
+      locks SL at breakeven + profit cushion (entry + 1.5 NIFTY / +3.0 SENSEX).
+    - playbook 5m strategies: once trade reaches +1R, locks BE+cushion and trails behind swing/peak after +1.25R.
+    Always monotonic: never lowers an existing stop-loss.
+    """
+    if entry_price <= 0 or peak_price <= entry_price:
+        return round(float(current_sl or 0.0), 2)
+    slug = str(strategy_slug or "").strip()
+    gain = float(peak_price) - float(entry_price)
+    new_sl = float(current_sl or 0.0)
+    idx_up = str(index_symbol or "NIFTY").upper()
+
+    if slug == "orb_30m":
+        eff_tgt = float(target_pts) if float(target_pts or 0.0) > 0 else 30.0
+        trig = max(14.0, round(eff_tgt * 0.80, 1))
+        trail_dist = max(8.0, round(eff_tgt * 0.40, 1))
+        if gain >= trig:
+            candidate = max(float(entry_price) + 2.0, float(peak_price) - trail_dist)
+            if float(target_pts or 0.0) > 0:
+                candidate = min(candidate, float(entry_price) + float(target_pts) - 0.5)
+            new_sl = max(new_sl, round(candidate, 2))
+    elif slug == "vwap_ema_pullback":
+        default_tgt = 25.0 if idx_up == "SENSEX" else 11.0
+        eff_tgt = float(target_pts) if float(target_pts or 0.0) > 0 else default_tgt
+        be_trig = max(3.5, round(eff_tgt * 0.59, 1))
+        be_lock = 3.0 if idx_up == "SENSEX" else 1.5
+        if gain >= be_trig:
+            candidate = float(entry_price) + be_lock
+            new_sl = max(new_sl, round(candidate, 2))
+    elif slug in PLAYBOOK_5M_SLUGS:
+        eff_risk = float(risk_pts) if float(risk_pts or 0.0) > 0 else (
+            round(float(target_pts) / 1.5, 2) if float(target_pts or 0.0) > 0 else 0.0
+        )
+        if eff_risk > 0 and gain >= eff_risk:
+            be_lock = round(max(1.0, 0.15 * eff_risk), 2)
+            candidate = float(entry_price) + be_lock
+            if gain >= 1.25 * eff_risk:
+                candidate = max(candidate, round(float(peak_price) - 0.5 * eff_risk, 2))
+            if float(target_pts or 0.0) > 0:
+                candidate = min(candidate, float(entry_price) + float(target_pts) - 0.5)
+            new_sl = max(new_sl, round(candidate, 2))
+
+    return round(new_sl, 2)
 
 
 def run_custom_code_signal(
@@ -1430,8 +2003,17 @@ def run_custom_code_signal(
     sliced_candles = option_candles[: idx_bar + 1]
     sliced_ind = {
         "ema9": indicators.get("ema9", [])[: idx_bar + 1],
+        "ema20": indicators.get("ema20", [])[: idx_bar + 1],
         "ema21": indicators.get("ema21", [])[: idx_bar + 1],
         "vwap": indicators.get("vwap", [])[: idx_bar + 1],
+        "rsi14": indicators.get("rsi14", [])[: idx_bar + 1],
+        "vol_sma20": indicators.get("vol_sma20", [])[: idx_bar + 1],
+        "bb_upper": indicators.get("bb_upper", [])[: idx_bar + 1],
+        "bb_mid": indicators.get("bb_mid", [])[: idx_bar + 1],
+        "bb_lower": indicators.get("bb_lower", [])[: idx_bar + 1],
+        "bb_width": indicators.get("bb_width", [])[: idx_bar + 1],
+        "supertrend": indicators.get("supertrend", [])[: idx_bar + 1],
+        "supertrend_dir": indicators.get("supertrend_dir", [])[: idx_bar + 1],
         "atr14": indicators.get("atr14"),
         "renko_atr_brick_size": indicators.get("renko_atr_brick_size"),
         "pdh": indicators.get("pdh"),
@@ -1442,7 +2024,13 @@ def run_custom_code_signal(
         "orb_915_high": indicators.get("orb_915_high"),
         "orb_930_high": indicators.get("orb_930_high"),
         "orb_930_idx": indicators.get("orb_930_idx", 3),
+        "option_or_high": indicators.get("option_or_high"),
+        "option_or_low": indicators.get("option_or_low"),
         "orb_30m_high": indicators.get("orb_30m_high"),
+        "spot_pdh": indicators.get("spot_pdh"),
+        "spot_pdl": indicators.get("spot_pdl"),
+        "spot_vwap": indicators.get("spot_vwap", [])[: idx_bar + 1],
+        "spot_rsi14": indicators.get("spot_rsi14", [])[: idx_bar + 1],
         "renko_bricks": [b for b in (indicators.get("renko_bricks") or []) if b["bar_idx"] <= idx_bar],
         "renko_atr_bricks": [b for b in (indicators.get("renko_atr_bricks") or []) if b["bar_idx"] <= idx_bar],
     }
@@ -1464,6 +2052,8 @@ def run_custom_code_signal(
             "option_type": res.get("option_type"),
             "entry_at": res.get("entry_at"),
             "sl_price": res.get("sl_price"),
+            "target_price": res.get("target_price"),
+            "risk_pts": res.get("risk_pts"),
         }
     return None
 
@@ -1559,7 +2149,7 @@ def evaluate_option_strategy(
             return None
         before_prev = option_candles[idx_bar - 2]
         if prev["close"] > orb_915_high and (idx_bar == 2 or before_prev["close"] <= orb_915_high):
-            tf_label = "15m" if slug == "orm_breakout_15m" else "5m"
+            tf_label = str((params or {}).get("timeframe") or ("15m" if slug == "orm_breakout_15m" else "5m"))
             return {
                 "side": "BUY",
                 "entry_at": "open",
@@ -1575,10 +2165,11 @@ def evaluate_option_strategy(
             return None
         before_prev = option_candles[idx_bar - 2]
         if prev["close"] > orb_high and ((idx_bar - 1) == orb_idx + 1 or before_prev["close"] <= orb_high):
+            tf_label = str((params or {}).get("timeframe") or "5m")
             return {
                 "side": "BUY",
                 "entry_at": "open",
-                "reason": f"5m close ({prev['close']:.2f}) > 09:30 High ({orb_high:.2f}) -> enter following candle",
+                "reason": f"{tf_label} close ({prev['close']:.2f}) > 09:30 High ({orb_high:.2f}) -> enter following candle",
                 "strength": prev["close"] - orb_high,
             }
         return None
@@ -1590,18 +2181,378 @@ def evaluate_option_strategy(
         before_prev = option_candles[idx_bar - 2]
         prev_hhmm = str(prev.get("hhmm") or str(prev.get("time", "")).split(" ")[-1])
         before_hhmm = str(before_prev.get("hhmm") or str(before_prev.get("time", "")).split(" ")[-1])
-        # Wait until the 1st 30m candle (09:15–09:45) has completely closed before checking 5m breakout close
+        # Wait until the 1st 30m candle (09:15–09:45) has completely closed before checking breakout close
         if prev_hhmm < "09:45":
             return None
         if prev["close"] > orb_30m_high and (before_hhmm < "09:45" or before_prev["close"] <= orb_30m_high):
             sl_low = round(max(0.05, float(prev["low"])), 2)
+            tf_label = str((params or {}).get("timeframe") or "5m")
             return {
                 "side": "BUY",
                 "entry_at": "open",
                 "sl_price": sl_low,
-                "reason": f"5m close ({prev['close']:.2f}) > 30m High ({orb_30m_high:.2f}) -> enter next candle · SL Low {sl_low:.2f} · +30 TGT",
+                "reason": f"{tf_label} close ({prev['close']:.2f}) > 30m High ({orb_30m_high:.2f}) -> enter next candle · SL Low {sl_low:.2f} · Trail @+24 -> +30 TGT",
                 "strength": prev["close"] - orb_30m_high,
             }
+        return None
+
+    if slug == "vwap_ema_pullback":
+        if idx_bar < 4:
+            return None
+        ema9 = indicators.get("ema9") or []
+        ema21 = indicators.get("ema21") or []
+        vwap = indicators.get("vwap") or []
+        p_idx = idx_bar - 1
+        if p_idx < 1 or p_idx >= len(ema9) or p_idx >= len(ema21) or p_idx >= len(vwap):
+            return None
+        before_prev = option_candles[idx_bar - 2]
+        prev_hhmm = str(prev.get("hhmm") or str(prev.get("time", "")).split(" ")[-1])
+        if prev_hhmm < "09:45":
+            return None
+        e9 = float(ema9[p_idx])
+        e21 = float(ema21[p_idx])
+        vw = float(vwap[p_idx])
+        e9_prev = float(ema9[p_idx - 1])
+        if (
+            e9 > e21
+            and e9 > e9_prev
+            and prev["close"] > vw
+            and prev["close"] > e9
+            and prev["close"] > prev["open"]
+            and min(prev["low"], before_prev["low"]) <= vw
+            and prev["close"] > before_prev["high"]
+        ):
+            tf_label = str((params or {}).get("timeframe") or "15m")
+            return {
+                "side": "BUY",
+                "entry_at": "open",
+                "reason": f"{tf_label} VWAP ({vw:.2f}) pullback reclaim · EMA9 ({e9:.2f}) > EMA21 ({e21:.2f}) · Trail BE+1.5 @+6.5 -> +11 TGT",
+                "strength": (prev["close"] - vw) + (e9 - e21),
+            }
+        return None
+
+    if slug in PLAYBOOK_5M_SLUGS:
+        if idx_bar < 4:
+            return None
+        p_idx = idx_bar - 1
+        before_prev = option_candles[idx_bar - 2]
+        prev_hhmm = str(prev.get("hhmm") or str(prev.get("time", "")).split(" ")[-1])
+        cur_hhmm = str(cur.get("hhmm") or str(cur.get("time", "")).split(" ")[-1])
+        # Observe 09:15–09:30; take entries strictly 09:30–14:30 IST
+        if prev_hhmm < "09:30" or prev_hhmm >= "14:30" or cur_hhmm >= "14:30":
+            return None
+
+        atr_series = indicators.get("atr14_series") or []
+        atr_p = float(atr_series[p_idx]) if p_idx < len(atr_series) and atr_series[p_idx] else float(indicators.get("atr14") or 10.0)
+        atr_p = max(3.0, atr_p)
+        entry_ref = float(cur.get("open") or prev["close"])
+        t_pts = float((params or {}).get("target_pts") or 0.0)
+        s_pts = float((params or {}).get("sl_pts") or 0.0)
+        p_range = float(prev["high"]) - float(prev["low"])
+
+        if slug == "ema9_ema20_vwap_rsi_5m":
+            ema9 = indicators.get("ema9") or []
+            ema20 = indicators.get("ema20") or indicators.get("ema21") or []
+            vwap = indicators.get("vwap") or []
+            rsi14 = indicators.get("rsi14") or []
+            if min(len(ema9), len(ema20), len(vwap), len(rsi14)) <= p_idx or p_idx < 3:
+                return None
+            # Reject sideways chop where EMA9 and EMA20 repeatedly cross (>= 3 crosses in last 8 bars)
+            cross_w = max(1, p_idx - 7)
+            crosses = sum(
+                1
+                for k in range(cross_w, p_idx + 1)
+                if (ema9[k] > ema20[k]) != (ema9[k - 1] > ema20[k - 1])
+            )
+            if crosses >= 3:
+                return None
+            # Skip unusually large exhaustion breakout bars
+            if p_range > 2.4 * atr_p:
+                return None
+            e9, e20, vw, r_val = float(ema9[p_idx]), float(ema20[p_idx]), float(vwap[p_idx]), float(rsi14[p_idx])
+            if not (
+                e9 > e20
+                and e9 > float(ema9[p_idx - 1])
+                and e20 >= float(ema20[p_idx - 1])
+                and float(prev["close"]) > vw
+                and 55.0 < r_val < 75.0
+                and float(prev["close"]) > float(prev["open"])
+                and float(prev["close"]) > float(before_prev["high"])
+            ):
+                return None
+            lb_start = max(0, p_idx - 4)
+            pb_bars = option_candles[lb_start:p_idx]
+            touched_ema = any(
+                float(option_candles[k]["low"]) <= max(float(ema9[k]), float(ema20[k])) * 1.004
+                and float(option_candles[k]["close"]) >= float(ema20[k]) * 0.99
+                for k in range(lb_start, p_idx)
+            )
+            if not touched_ema or not pb_bars:
+                return None
+            swing_lo = min(float(c["low"]) for c in option_candles[lb_start : p_idx + 1]) - 0.1 * atr_p
+            if (entry_ref - swing_lo) > max(15.0, min(entry_ref * 0.25, 2.5 * atr_p)):
+                return None
+            tgt_p, sl_p, r_pts = resolve_playbook_risk_targets(entry_ref, swing_lo, atr_p, t_pts, s_pts)
+            return {
+                "side": "BUY",
+                "entry_at": "open",
+                "sl_price": sl_p,
+                "target_price": tgt_p,
+                "risk_pts": r_pts,
+                "reason": f"EMA9 ({e9:.2f}) > EMA20 ({e20:.2f}) & VWAP ({vw:.2f}) pullback · RSI {r_val:.1f} · SL {sl_p:.2f} · 1.5R {tgt_p:.2f}",
+                "strength": (float(prev["close"]) - vw) + (r_val - 55.0) * 0.4,
+            }
+
+        if slug == "bb_squeeze_breakout_5m":
+            bb_up = indicators.get("bb_upper") or []
+            bb_width = indicators.get("bb_width") or []
+            ema20 = indicators.get("ema20") or indicators.get("ema21") or []
+            rsi14 = indicators.get("rsi14") or []
+            vol_sma20 = indicators.get("vol_sma20") or []
+            if min(len(bb_up), len(bb_width), len(ema20), len(rsi14), len(vol_sma20)) <= p_idx or p_idx < 6:
+                return None
+            if p_range > 2.6 * atr_p:
+                return None
+            w_recent = [float(x) for x in bb_width[max(0, p_idx - 15) : p_idx]]
+            if not w_recent:
+                return None
+            avg_w = sum(w_recent) / float(len(w_recent))
+            min_squeeze_w = min(float(x) for x in bb_width[max(0, p_idx - 5) : p_idx])
+            squeeze_ok = min_squeeze_w <= avg_w * 0.96
+            consolidate_upper = any(
+                float(option_candles[k]["close"]) >= (float(indicators["bb_mid"][k]) if indicators.get("bb_mid") else float(ema20[k]))
+                for k in range(max(0, p_idx - 4), p_idx)
+            )
+            r_val = float(rsi14[p_idx])
+            v_sma = max(1.0, float(vol_sma20[p_idx]))
+            p_vol = float(prev.get("volume") or 0.0)
+            if not (
+                squeeze_ok
+                and consolidate_upper
+                and float(prev["close"]) > float(bb_up[p_idx])
+                and float(before_prev["close"]) <= float(bb_up[p_idx - 1])
+                and r_val > 60.0
+                and p_vol >= 1.5 * v_sma
+                and float(ema20[p_idx]) >= float(ema20[p_idx - 1])
+            ):
+                return None
+            swing_lo = min(float(c["low"]) for c in option_candles[max(0, p_idx - 5) : p_idx + 1])
+            if (entry_ref - swing_lo) > max(15.0, min(entry_ref * 0.25, 2.5 * atr_p)):
+                return None
+            tgt_p, sl_p, r_pts = resolve_playbook_risk_targets(entry_ref, swing_lo, atr_p, t_pts, s_pts)
+            return {
+                "side": "BUY",
+                "entry_at": "open",
+                "sl_price": sl_p,
+                "target_price": tgt_p,
+                "risk_pts": r_pts,
+                "reason": f"BB(20,2) Squeeze Breakout > {float(bb_up[p_idx]):.2f} · RSI {r_val:.1f} · Vol {(p_vol / v_sma):.1f}x · SL {sl_p:.2f} · 1.5R {tgt_p:.2f}",
+                "strength": (float(prev["close"]) - float(bb_up[p_idx])) + (r_val - 60.0) * 0.3,
+            }
+
+        if slug == "option_orb_retest_5m":
+            or_hi = indicators.get("option_or_high")
+            or_lo = indicators.get("option_or_low")
+            vwap = indicators.get("vwap") or []
+            vol_sma20 = indicators.get("vol_sma20") or []
+            if not or_hi or or_lo is None or min(len(vwap), len(vol_sma20)) <= p_idx or p_idx < 5:
+                return None
+            if prev_hhmm < "09:40":
+                return None
+            # Skip extremely wide 09:15–09:30 opening range
+            if (float(or_hi) - float(or_lo)) > 3.0 * atr_p:
+                return None
+            # Verify prior breakout close above Option ORH with Volume >= SMA20 & Close > VWAP
+            prior_bo_idx = -1
+            for k in range(max(0, p_idx - 8), p_idx):
+                k_hhmm = str(option_candles[k].get("hhmm") or str(option_candles[k].get("time", "")).split(" ")[-1])
+                if k_hhmm < "09:30":
+                    continue
+                if (
+                    float(option_candles[k]["close"]) > float(or_hi)
+                    and float(option_candles[k]["close"]) > float(vwap[k])
+                    and float(option_candles[k].get("volume") or 0.0) >= float(vol_sma20[k]) * 0.95
+                ):
+                    prior_bo_idx = k
+            if prior_bo_idx < 0:
+                return None
+            # Verify retest after breakout held above ORH (wick dipped towards ORH without failing back below ORL/ORH)
+            retest_bars = option_candles[prior_bo_idx + 1 : p_idx + 1]
+            if not retest_bars:
+                return None
+            retest_held = any(
+                float(b["low"]) <= float(or_hi) * 1.018 and float(b["close"]) >= float(or_hi) * 0.992
+                for b in retest_bars
+            )
+            vw = float(vwap[p_idx])
+            if not (
+                retest_held
+                and float(prev["close"]) > float(prev["open"])
+                and float(prev["close"]) > float(or_hi)
+                and float(prev["close"]) > vw
+                and float(prev["close"]) > float(before_prev["high"])
+            ):
+                return None
+            swing_lo = min(float(b["low"]) for b in retest_bars)
+            if (entry_ref - swing_lo) > max(15.0, min(entry_ref * 0.25, 2.5 * atr_p)):
+                return None
+            tgt_p, sl_p, r_pts = resolve_playbook_risk_targets(entry_ref, swing_lo, atr_p, t_pts, s_pts)
+            return {
+                "side": "BUY",
+                "entry_at": "open",
+                "sl_price": sl_p,
+                "target_price": tgt_p,
+                "risk_pts": r_pts,
+                "reason": f"Option ORH ({float(or_hi):.2f}) breakout + retest hold > VWAP ({vw:.2f}) · SL {sl_p:.2f} · 1.5R {tgt_p:.2f}",
+                "strength": (float(prev["close"]) - float(or_hi)) + max(0.0, float(prev["close"]) - vw),
+            }
+
+        if slug == "supertrend_ema_rsi_5m":
+            st_dir = indicators.get("supertrend_dir") or []
+            st_line = indicators.get("supertrend") or []
+            ema20 = indicators.get("ema20") or indicators.get("ema21") or []
+            rsi14 = indicators.get("rsi14") or []
+            if min(len(st_dir), len(st_line), len(ema20), len(rsi14)) <= p_idx or p_idx < 4:
+                return None
+            # Reject repeated Supertrend colour flips (>= 3 flips in last 8 bars)
+            flip_start = max(1, p_idx - 7)
+            flips = sum(1 for k in range(flip_start, p_idx + 1) if st_dir[k] != st_dir[k - 1])
+            if flips >= 3:
+                return None
+            e20, r_val, st_val = float(ema20[p_idx]), float(rsi14[p_idx]), float(st_line[p_idx])
+            if not (
+                int(st_dir[p_idx]) == 1
+                and float(prev["close"]) > e20
+                and e20 >= float(ema20[p_idx - 1]) * 0.999
+                and r_val > 55.0
+                and float(prev["close"]) > float(prev["open"])
+                and float(prev["close"]) > float(before_prev["high"])
+            ):
+                return None
+            lb_start = max(0, p_idx - 4)
+            pb_held = any(
+                float(option_candles[k]["low"]) <= max(float(ema20[k]), float(st_line[k])) * 1.008
+                for k in range(lb_start, p_idx + 1)
+            )
+            if not pb_held and int(st_dir[p_idx - 1]) == 1:
+                return None
+            swing_lo = min(float(c["low"]) for c in option_candles[lb_start : p_idx + 1])
+            raw_sl = max(swing_lo, st_val) if st_val < entry_ref - 2.0 else swing_lo
+            if (entry_ref - raw_sl) > max(15.0, min(entry_ref * 0.25, 2.5 * atr_p)):
+                return None
+            tgt_p, sl_p, r_pts = resolve_playbook_risk_targets(entry_ref, raw_sl, atr_p, t_pts, s_pts)
+            return {
+                "side": "BUY",
+                "entry_at": "open",
+                "sl_price": sl_p,
+                "target_price": tgt_p,
+                "risk_pts": r_pts,
+                "reason": f"Supertrend(10,3) Green ({st_val:.2f}) + EMA20 ({e20:.2f}) + RSI {r_val:.1f} · SL {sl_p:.2f} · 1.5R {tgt_p:.2f}",
+                "strength": (float(prev["close"]) - e20) + (r_val - 55.0) * 0.4,
+            }
+
+        if slug == "pdh_pdl_retest_5m":
+            spot_pdh = indicators.get("spot_pdh")
+            spot_pdl = indicators.get("spot_pdl")
+            spot_bars = indicators.get("spot_candles") or []
+            spot_vwap = indicators.get("spot_vwap") or []
+            spot_rsi = indicators.get("spot_rsi14") or []
+            ema9 = indicators.get("ema9") or []
+            ema20 = indicators.get("ema20") or indicators.get("ema21") or []
+            vwap = indicators.get("vwap") or []
+            rsi14 = indicators.get("rsi14") or []
+            if not (spot_pdh and spot_pdl and spot_bars and spot_vwap and spot_rsi):
+                return None
+            if min(len(ema9), len(ema20), len(vwap), len(rsi14)) <= p_idx or p_idx < 5:
+                return None
+
+            # Align spot completed candle to option candle timestamp/hhmm
+            sp_idx = -1
+            for k, sb in enumerate(spot_bars):
+                if (sb.get("hhmm") or str(sb.get("time", "")).split(" ")[-1]) == prev_hhmm:
+                    sp_idx = k
+                    break
+            if sp_idx < 0 and p_idx < len(spot_bars):
+                sp_idx = p_idx
+            if sp_idx < 3 or sp_idx >= len(spot_vwap) or sp_idx >= len(spot_rsi):
+                return None
+
+            opt_type_hint = str((params or {}).get("option_type") or "").upper()
+            sp_start = max(0, sp_idx - 8)
+            spot_ce_ok = False
+            spot_pe_ok = False
+            if opt_type_hint in ("", "CE"):
+                ce_bo_bars = [
+                    k
+                    for k in range(sp_start, sp_idx)
+                    if float(spot_bars[k]["close"]) > float(spot_pdh)
+                    and float(spot_bars[k]["close"]) > float(spot_bars[k]["open"])
+                ]
+                if ce_bo_bars:
+                    bo_k = ce_bo_bars[-1]
+                    retest_spot = spot_bars[bo_k + 1 : sp_idx + 1]
+                    spot_ce_ok = (
+                        any(float(b["low"]) <= float(spot_pdh) * 1.0015 and float(b["close"]) >= float(spot_pdh) * 0.999 for b in retest_spot)
+                        and float(spot_bars[sp_idx]["close"]) > float(spot_vwap[sp_idx])
+                        and float(spot_rsi[sp_idx]) > 55.0
+                    )
+            if opt_type_hint in ("", "PE"):
+                pe_bo_bars = [
+                    k
+                    for k in range(sp_start, sp_idx)
+                    if float(spot_bars[k]["close"]) < float(spot_pdl)
+                    and float(spot_bars[k]["close"]) < float(spot_bars[k]["open"])
+                ]
+                if pe_bo_bars:
+                    bo_k = pe_bo_bars[-1]
+                    retest_spot = spot_bars[bo_k + 1 : sp_idx + 1]
+                    spot_pe_ok = (
+                        any(float(b["high"]) >= float(spot_pdl) * 0.9985 and float(b["close"]) <= float(spot_pdl) * 1.001 for b in retest_spot)
+                        and float(spot_bars[sp_idx]["close"]) < float(spot_vwap[sp_idx])
+                        and float(spot_rsi[sp_idx]) < 45.0
+                    )
+
+            chosen_dir = ""
+            if opt_type_hint == "CE" and spot_ce_ok:
+                chosen_dir = "CE"
+            elif opt_type_hint == "PE" and spot_pe_ok:
+                chosen_dir = "PE"
+            elif opt_type_hint == "" and (spot_ce_ok or spot_pe_ok):
+                chosen_dir = "CE" if spot_ce_ok else "PE"
+            if not chosen_dir:
+                return None
+
+            # Option-chart confirmation (Page 12 correction: BOTH CE & PE buying require bullish premium momentum)
+            e9, e20, vw, r_val = float(ema9[p_idx]), float(ema20[p_idx]), float(vwap[p_idx]), float(rsi14[p_idx])
+            win_lo_recent = min(float(c["low"]) for c in option_candles[max(0, p_idx - 2) : p_idx + 1])
+            win_lo_earlier = min(float(c["low"]) for c in option_candles[max(0, p_idx - 6) : max(1, p_idx - 2)])
+            higher_low = win_lo_recent >= win_lo_earlier * 0.998
+            if not (
+                float(prev["close"]) > vw
+                and e9 > e20
+                and r_val > 55.0
+                and higher_low
+                and float(prev["close"]) > float(prev["open"])
+                and float(prev["close"]) > float(before_prev["high"])
+            ):
+                return None
+
+            swing_lo = win_lo_recent
+            if (entry_ref - swing_lo) > max(15.0, min(entry_ref * 0.25, 2.5 * atr_p)):
+                return None
+            tgt_p, sl_p, r_pts = resolve_playbook_risk_targets(entry_ref, swing_lo, atr_p, t_pts, s_pts)
+            lvl_lbl = f"PDH {float(spot_pdh):.1f}" if chosen_dir == "CE" else f"PDL {float(spot_pdl):.1f}"
+            return {
+                "side": "BUY",
+                "option_type": chosen_dir,
+                "entry_at": "open",
+                "sl_price": sl_p,
+                "target_price": tgt_p,
+                "risk_pts": r_pts,
+                "reason": f"Spot {lvl_lbl} retest + {chosen_dir} Opt VWAP/EMA9>20/RSI {r_val:.1f} · SL {sl_p:.2f} · 1.5R {tgt_p:.2f}",
+                "strength": (float(prev["close"]) - vw) + (r_val - 55.0) * 0.4,
+            }
+
         return None
 
     if is_renko_builtin:
@@ -1717,8 +2668,121 @@ def scan_live_option_signals(
     market_open_now, _ = is_indian_market_open(cur_now)
 
     idx = index_symbol.upper() if index_symbol.upper() in ("NIFTY", "SENSEX") else "NIFTY"
-    safe_tf = timeframe if timeframe in ("5m", "15m", "1h") else "5m"
-    bar_mins = 15 if safe_tf == "15m" else (60 if safe_tf == "1h" else 5)
+    safe_tf = timeframe if timeframe in ("3m", "5m", "15m", "1h") else "5m"
+    bar_mins = _interval_to_minutes(safe_tf)
+
+    if slug in IRON_CONDOR_SLUGS:
+        chain = get_live_option_chain(idx)
+        spot = float(chain.get("spot") or 0.0)
+        vix_val = float(chain.get("vix") or 14.5)
+        iv = max(0.09, vix_val / 100.0)
+        exp_dt, exp_label = next_weekly_expiry(idx, cur_now)
+        dte_days = max(0.0, (exp_dt - cur_now).total_seconds() / 86400.0)
+        t_years = max(1.0 / (365.0 * 24.0), (exp_dt - cur_now).total_seconds() / (365.0 * 24.0 * 3600.0))
+        short_delta = parse_iron_condor_delta(strike_mode)
+        wing_delta = 0.03 if short_delta <= 0.11 else 0.05
+        ic = select_iron_condor_strikes(spot, idx, iv, t_years, short_delta=short_delta, wing_delta=wing_delta)
+        last_hhmm = cur_now.strftime("%H:%M")
+        in_ntz = is_in_no_trade_zone(last_hhmm, ntz_start, ntz_end)
+
+        legs = [
+            {
+                "role": "WING_PE",
+                "side": "BUY",
+                "option_type": "PE",
+                "strike": ic["wing_pe"],
+                "contract_symbol": format_contract_symbol(idx, ic["wing_pe"], "PE"),
+                "delta": ic["wing_pe_delta"],
+                "ltp": ic["wing_pe_price"],
+            },
+            {
+                "role": "WING_CE",
+                "side": "BUY",
+                "option_type": "CE",
+                "strike": ic["wing_ce"],
+                "contract_symbol": format_contract_symbol(idx, ic["wing_ce"], "CE"),
+                "delta": ic["wing_ce_delta"],
+                "ltp": ic["wing_ce_price"],
+            },
+            {
+                "role": "SHORT_PE",
+                "side": "SELL",
+                "option_type": "PE",
+                "strike": ic["short_pe"],
+                "contract_symbol": format_contract_symbol(idx, ic["short_pe"], "PE"),
+                "delta": ic["short_pe_delta"],
+                "ltp": ic["short_pe_price"],
+            },
+            {
+                "role": "SHORT_CE",
+                "side": "SELL",
+                "option_type": "CE",
+                "strike": ic["short_ce"],
+                "contract_symbol": format_contract_symbol(idx, ic["short_ce"], "CE"),
+                "delta": ic["short_ce_delta"],
+                "ltp": ic["short_ce_price"],
+            },
+        ]
+
+        custom_ok = True
+        builtin_prefix = _BUILTIN_HEADERS.get(slug)
+        if code_text and builtin_prefix and not code_text.lstrip().startswith(builtin_prefix) and "def evaluate_signal" in code_text:
+            custom_res = run_custom_code_signal(
+                code_text,
+                [{"open": spot, "high": spot, "low": spot, "close": spot, "hhmm": last_hhmm, "date": today_ist}],
+                0,
+                {
+                    "spot": spot,
+                    "dte_days": round(dte_days, 2),
+                    "short_ce": ic["short_ce"],
+                    "short_pe": ic["short_pe"],
+                    "wing_ce": ic["wing_ce"],
+                    "wing_pe": ic["wing_pe"],
+                    "net_credit": ic["net_credit"],
+                },
+                params={**(params or {}), "vix": vix_val, "timeframe": safe_tf},
+            )
+            custom_ok = bool(custom_res)
+
+        should_enter = bool(
+            force_execute
+            or (market_open_now and last_hhmm >= "09:45" and dte_days >= 1.5 and not in_ntz and custom_ok)
+        )
+        condor_summary = (
+            f"15Δ IC ({exp_label} · {dte_days:.1f}DTE): "
+            f"SELL {ic['short_pe']}PE/{ic['short_ce']}CE · BUY {ic['wing_pe']}PE/{ic['wing_ce']}CE · "
+            f"Net Credit ₹{ic['net_credit']:.2f}"
+        )
+        chosen_obj = {
+            "option_type": "CE",
+            "strike": ic["short_ce"],
+            "contract_symbol": f"{idx} {ic['short_pe']}P/{ic['short_ce']}C (15Δ IC)",
+            "reason": condor_summary,
+            "strength": ic["net_credit"],
+            "ltp": ic["net_credit"],
+        }
+        return {
+            "triggered": should_enter,
+            "chosen": chosen_obj if should_enter else None,
+            "condor": {
+                **ic,
+                "expiry": exp_label,
+                "dte_days": round(dte_days, 2),
+                "legs": legs,
+            },
+            "spot": spot,
+            "spot_915_close": float(chain.get("spot_915_close") or spot),
+            "spot_anchor_close": spot,
+            "anchor_hhmm": "09:45",
+            "itm_depth": 1,
+            "itm1_ce": ic["short_ce"],
+            "itm1_pe": ic["short_pe"],
+            "selected_ce": ic["short_ce"],
+            "selected_pe": ic["short_pe"],
+            "last_hhmm": last_hhmm,
+            "in_ntz": in_ntz,
+        }
+
     itm_depth, anchor = parse_strike_mode(strike_mode, slug)
     sides = ["CE", "PE"] if apply_on.upper() == "BOTH" else [apply_on.upper()]
     charts = {
@@ -1746,8 +2810,10 @@ def scan_live_option_signals(
             "in_ntz": is_in_no_trade_zone(last_hhmm, ntz_start, ntz_end),
         }
 
-    is_next_candle_orb = slug in ("orb_breakout", "orm_breakout_15m", "nifty_breakout_bot", "orb_30m") or bool(
-        code_text and "entry_at" in code_text and "open" in code_text
+    is_next_candle_orb = (
+        slug in ("orb_breakout", "orm_breakout_15m", "nifty_breakout_bot", "orb_30m", "vwap_ema_pullback")
+        or slug in PLAYBOOK_5M_SLUGS
+        or bool(code_text and "entry_at" in code_text and "open" in code_text)
     )
     is_renko = slug in RENKO_BUILTIN_SLUGS
     candidates = []
@@ -1800,7 +2866,14 @@ def scan_live_option_signals(
             eval_bars = c_list
 
         prev_bars = ch.get("prev_candles") or []
-        inds = compute_option_indicators(base_bars, prev_bars)
+        spot_bars = ch.get("spot_candles") or []
+        prev_spot_bars = ch.get("prev_spot_candles") or []
+        inds = compute_option_indicators(
+            base_bars,
+            prev_bars,
+            spot_candles=spot_bars,
+            prev_spot_candles=prev_spot_bars,
+        )
         ch_ind = ch.get("indicators") or {}
         if ch_ind.get("pdh") is not None:
             inds["pdh"] = ch_ind.get("pdh")
@@ -1834,7 +2907,7 @@ def scan_live_option_signals(
             len(eval_bars) - 1,
             inds,
             code_text=code_text,
-            params={**(params or {}), "vix": ref_chart["vix"]},
+            params={**(params or {}), "vix": ref_chart["vix"], "timeframe": safe_tf, "option_type": opt},
         )
         if sig:
             sig_opt = sig.get("option_type")
@@ -1849,6 +2922,8 @@ def scan_live_option_signals(
                     "strength": sig["strength"],
                     "ltp": eval_bars[-1]["close"],
                     "sl_price": sig.get("sl_price"),
+                    "target_price": sig.get("target_price"),
+                    "risk_pts": sig.get("risk_pts"),
                 }
             )
 
@@ -1878,11 +2953,12 @@ def scan_live_option_signals(
             last_c = c_list[-1] if c_list else None
             momentum = ((last_c["close"] - last_c["open"]) / max(1.0, last_c["open"])) if last_c else 0.0
             if best is None or momentum > best["strength"]:
+                strike_lbl = "ATM" if itm_depth == 0 else f"ITM{itm_depth}"
                 best = {
                     "option_type": opt,
                     "strike": ch["strike"],
                     "contract_symbol": ch["contract_symbol"],
-                    "reason": f"Paper validation entry on ITM{itm_depth} {opt} ({anchor} spot {ref_chart.get('spot_anchor_close', ref_chart['spot_915_close']):.2f})",
+                    "reason": f"Paper validation entry on {strike_lbl} {opt} ({anchor} spot {ref_chart.get('spot_anchor_close', ref_chart['spot_915_close']):.2f})",
                     "strength": momentum,
                     "ltp": last_c["close"] if last_c else ref_chart["spot"],
                 }
@@ -1932,17 +3008,40 @@ def can_open_strategy_trade_today(
     - After Trade #2 closes (TARGET, SL, or TIME), stop trading for the day.
     """
     effective_max = min(2, max(1, int(max_trades_per_day or 2)))
-    if any(str(t.get("status") or "").upper() == "OPEN" for t in today_trades):
+    grouped: list[dict] = []
+    group_map: dict[str, list[dict]] = {}
+    for row in today_trades:
+        sg = str(row.get("spread_group") or "").strip()
+        if sg:
+            group_map.setdefault(sg, []).append(row)
+        else:
+            grouped.append(row)
+    for sg, legs in group_map.items():
+        any_open = any(str(l.get("status") or "").upper() == "OPEN" for l in legs)
+        total_realized = sum(
+            float(l.get("realized_pnl") if l.get("realized_pnl") is not None else l.get("pnl", 0.0))
+            for l in legs
+        )
+        reasons = [str(l.get("exit_reason") or l.get("reason") or "").upper() for l in legs if l.get("exit_reason") or l.get("reason")]
+        grouped.append(
+            {
+                "status": "OPEN" if any_open else "CLOSED",
+                "realized_pnl": round(total_realized, 2),
+                "exit_reason": reasons[0] if reasons else "",
+            }
+        )
+
+    if any(str(t.get("status") or "").upper() == "OPEN" for t in grouped):
         return False, "Active trade already open for this strategy"
-    if len(today_trades) >= effective_max:
-        return False, f"Daily rule complete ({len(today_trades)}/{effective_max} trades today) · Stopped for the day"
-    if len(today_trades) == 1:
-        first = today_trades[0]
+    if len(grouped) >= effective_max:
+        return False, f"Daily rule complete ({len(grouped)}/{effective_max} trades today) · Stopped for the day"
+    if len(grouped) == 1:
+        first = grouped[0]
         reason = str(first.get("exit_reason") or first.get("reason") or "").upper()
         if reason == "TARGET":
             return False, "1st trade hit Target · Done for the day (no 2nd trade)"
-        if reason == "SL":
-            return True, "1st trade hit Stop-Loss · 2nd trade allowed on valid setup"
+        if reason in ("SL", "TRAIL_SL"):
+            return True, f"1st trade hit {reason} · 2nd trade allowed on valid setup"
         if reason in ("KILL", "TIME_1510", "EOD"):
             return False, f"1st trade exited ({reason}) · Stopped for the day"
         pnl = float(first.get("realized_pnl") if first.get("realized_pnl") is not None else first.get("pnl", 0.0))
@@ -1950,6 +3049,337 @@ def can_open_strategy_trade_today(
             return False, "1st trade closed in profit · Done for the day (no 2nd trade)"
         return True, "1st trade closed at loss · 2nd trade eligible on valid setup"
     return True, "Ready for 1st trade of the day"
+
+
+def _run_iron_condor_backtest(
+    strategy_slug: str,
+    idx: str,
+    norm_period: str,
+    intraday_tf: str,
+    strike_mode: str,
+    data_source: str,
+    coverage_note: str,
+    all_sessions: dict[str, list[dict]],
+    session_dates: list[str],
+    vix_by_date: dict[str, float],
+    default_vix: float,
+    target_pts: float,
+    slippage_pts: float,
+    brokerage_per_order: float,
+    force_exit_time: str,
+    max_daily_loss: float,
+    qty: int,
+) -> dict:
+    short_delta = parse_iron_condor_delta(strike_mode)
+    wing_delta = 0.03 if short_delta <= 0.11 else 0.05
+    tp_pct = min(90.0, max(15.0, float(target_pts if target_pts and target_pts > 0 else 45.0)))
+    rate = 0.065
+
+    trades: list[dict] = []
+    equity_curve: list[dict] = []
+    monthly_map: dict[str, dict] = {}
+    cumulative_net = 0.0
+    peak_equity = 0.0
+    max_drawdown = 0.0
+    total_gross = 0.0
+    total_charges = 0.0
+
+    open_condor: dict | None = None
+    last_replay_meta: dict | None = None
+
+    def _spread_quote(spot_val: float, t_yr: float, iv_val: float, legs: dict) -> dict[str, float]:
+        sce = black_scholes(spot_val, legs["short_ce"], t_yr, rate, iv_val, "CE")["price"]
+        spe = black_scholes(spot_val, legs["short_pe"], t_yr, rate, iv_val, "PE")["price"]
+        wce = black_scholes(spot_val, legs["wing_ce"], t_yr, rate, iv_val, "CE")["price"]
+        wpe = black_scholes(spot_val, legs["wing_pe"], t_yr, rate, iv_val, "PE")["price"]
+        net_val = round(max(0.05, (sce + spe) - (wce + wpe)), 2)
+        return {
+            "short_ce": sce,
+            "short_pe": spe,
+            "wing_ce": wce,
+            "wing_pe": wpe,
+            "net": net_val,
+        }
+
+    for s_idx, sess_date in enumerate(session_dates):
+        sess_candles = all_sessions.get(sess_date) or []
+        if len(sess_candles) < 4:
+            continue
+        m_key = sess_date[:7]
+        m_bucket = monthly_map.setdefault(
+            m_key,
+            {"pnl": 0.0, "trades": 0, "sessions": 0, "first_date": sess_date, "last_date": sess_date},
+        )
+        m_bucket["sessions"] += 1
+        m_bucket["last_date"] = sess_date
+
+        vix_val = float(vix_by_date.get(sess_date, default_vix) or default_vix)
+        iv = max(0.09, vix_val / 100.0)
+        closed_this_session = False
+
+        for bar_idx, bar in enumerate(sess_candles):
+            hhmm = str(bar.get("hhmm") or str(bar.get("time", "")).split(" ")[-1])
+            try:
+                bar_dt = datetime.strptime(f"{sess_date} {hhmm}", "%Y-%m-%d %H:%M").replace(tzinfo=IST)
+            except Exception:
+                continue
+
+            if open_condor is not None:
+                t_yr = max(
+                    1.0 / (365.0 * 24.0),
+                    (open_condor["exp_dt"] - bar_dt).total_seconds() / (365.0 * 24.0 * 3600.0),
+                )
+                q_open = _spread_quote(float(bar["open"]), t_yr, iv, open_condor)
+                q_high_spot = _spread_quote(float(bar["high"]), t_yr, iv, open_condor)
+                q_low_spot = _spread_quote(float(bar["low"]), t_yr, iv, open_condor)
+                q_close = _spread_quote(float(bar["close"]), t_yr, iv, open_condor)
+                sp_hi = round(max(q_open["net"], q_high_spot["net"], q_low_spot["net"], q_close["net"]), 2)
+                sp_lo = round(min(q_open["net"], q_high_spot["net"], q_low_spot["net"], q_close["net"]), 2)
+                open_condor["candles"].append(
+                    {
+                        "ts": int(bar.get("ts") or bar_dt.timestamp()),
+                        "time": f"{sess_date} {hhmm}",
+                        "hhmm": hhmm,
+                        "date": sess_date,
+                        "open": q_open["net"],
+                        "high": sp_hi,
+                        "low": sp_lo,
+                        "close": q_close["net"],
+                        "volume": int(bar.get("volume") or 0),
+                    }
+                )
+
+                is_expiry_day = sess_date >= open_condor["exp_date"]
+                is_final_dataset_bar = (s_idx == len(session_dates) - 1) and (bar_idx == len(sess_candles) - 1)
+                breached_ce = float(bar["high"]) >= float(open_condor["short_ce"])
+                breached_pe = float(bar["low"]) <= float(open_condor["short_pe"])
+
+                exit_reason = ""
+                exit_spot = float(bar["close"])
+                if breached_ce:
+                    exit_reason = "SL"
+                    exit_spot = max(float(bar["open"]), float(open_condor["short_ce"])) if float(bar["open"]) > float(open_condor["short_ce"]) else float(open_condor["short_ce"])
+                elif breached_pe:
+                    exit_reason = "SL"
+                    exit_spot = min(float(bar["open"]), float(open_condor["short_pe"])) if float(bar["open"]) < float(open_condor["short_pe"]) else float(open_condor["short_pe"])
+                elif q_close["net"] <= open_condor["target"]:
+                    exit_reason = "TARGET"
+                    exit_spot = float(bar["close"])
+                elif (open_condor["entry"] - q_close["net"]) * qty <= -abs(max_daily_loss):
+                    exit_reason = "MAX_LOSS_CAP"
+                    exit_spot = float(bar["close"])
+                elif (is_expiry_day and hhmm >= force_exit_time) or is_final_dataset_bar:
+                    exit_reason = "TIME_1510" if is_expiry_day else "EOD"
+                    exit_spot = float(bar["close"])
+
+                if exit_reason:
+                    q_out = _spread_quote(exit_spot, t_yr, iv, open_condor)
+                    half_slip = max(0.0, float(slippage_pts) * 0.5)
+                    legs_out = {
+                        "short_ce": round(q_out["short_ce"] + half_slip, 2),
+                        "short_pe": round(q_out["short_pe"] + half_slip, 2),
+                        "wing_ce": round(max(0.05, q_out["wing_ce"] - half_slip), 2),
+                        "wing_pe": round(max(0.05, q_out["wing_pe"] - half_slip), 2),
+                    }
+                    legs_in = open_condor["legs_in"]
+                    exit_debit = round(
+                        (legs_out["short_ce"] + legs_out["short_pe"]) - (legs_out["wing_ce"] + legs_out["wing_pe"]),
+                        2,
+                    )
+                    gross_v = round(
+                        (
+                            (legs_in["short_ce"] - legs_out["short_ce"])
+                            + (legs_in["short_pe"] - legs_out["short_pe"])
+                            + (legs_out["wing_ce"] - legs_in["wing_ce"])
+                            + (legs_out["wing_pe"] - legs_in["wing_pe"])
+                        )
+                        * qty,
+                        2,
+                    )
+                    chg_v = calculate_iron_condor_charges(legs_in, legs_out, qty, brokerage_per_order)["total"]
+                    net_v = round(gross_v - chg_v, 2)
+
+                    cumulative_net = round(cumulative_net + net_v, 2)
+                    total_gross = round(total_gross + gross_v, 2)
+                    total_charges = round(total_charges + chg_v, 2)
+                    peak_equity = max(peak_equity, cumulative_net)
+                    dd_v = round(cumulative_net - peak_equity, 2)
+                    max_drawdown = min(max_drawdown, dd_v)
+
+                    mb = monthly_map[m_key]
+                    mb["pnl"] = round(mb["pnl"] + net_v, 2)
+                    mb["trades"] += 1
+                    equity_curve.append({"date": sess_date, "equity": cumulative_net, "drawdown": dd_v})
+                    trades.append(
+                        {
+                            "id": len(trades) + 1,
+                            "date": sess_date,
+                            "contract": open_condor["contract"],
+                            "entry": open_condor["entry"],
+                            "entry_time": f"{open_condor['entry_date'][5:]} {open_condor['entry_time']}",
+                            "target": open_condor["target"],
+                            "sl": open_condor["short_pe"],
+                            "exit": exit_debit,
+                            "exit_time": hhmm,
+                            "qty": qty,
+                            "reason": exit_reason,
+                            "gross_pnl": gross_v,
+                            "charges": chg_v,
+                            "pnl": net_v,
+                        }
+                    )
+                    last_replay_meta = {
+                        "date": sess_date,
+                        "candles": open_condor["candles"][-90:],
+                        "contract": open_condor["contract"],
+                        "indicators": {
+                            "pdh": open_condor["entry"],
+                            "pdl": open_condor["target"],
+                        },
+                    }
+                    open_condor = None
+                    closed_this_session = True
+                continue
+
+            # Flat: enter new 15-delta Iron Condor at >= 09:45 when >= 1.5 DTE remain (no same-day re-entry)
+            if closed_this_session or hhmm < "09:45" or hhmm >= "14:45":
+                continue
+            exp_dt, _ = next_weekly_expiry(idx, bar_dt)
+            dte_days = (exp_dt - bar_dt).total_seconds() / 86400.0
+            if dte_days < 1.5:
+                continue
+            t_yr = max(1.0 / (365.0 * 24.0), (exp_dt - bar_dt).total_seconds() / (365.0 * 24.0 * 3600.0))
+            ic = select_iron_condor_strikes(
+                float(bar["close"]),
+                idx,
+                iv,
+                t_yr,
+                short_delta=short_delta,
+                wing_delta=wing_delta,
+                rate=rate,
+            )
+            half_slip = max(0.0, float(slippage_pts) * 0.5)
+            legs_in = {
+                "short_ce": round(max(0.10, ic["short_ce_price"] - half_slip), 2),
+                "short_pe": round(max(0.10, ic["short_pe_price"] - half_slip), 2),
+                "wing_ce": round(ic["wing_ce_price"] + half_slip, 2),
+                "wing_pe": round(ic["wing_pe_price"] + half_slip, 2),
+            }
+            entry_credit = round(
+                (legs_in["short_ce"] + legs_in["short_pe"]) - (legs_in["wing_ce"] + legs_in["wing_pe"]),
+                2,
+            )
+            if entry_credit <= 2.0:
+                continue
+            tgt_debit = round(max(0.25, entry_credit * (1.0 - tp_pct / 100.0)), 2)
+            contract_lbl = f"{idx} {ic['short_pe']}P/{ic['short_ce']}C (W {ic['wing_pe']}/{ic['wing_ce']})"
+            open_condor = {
+                "short_ce": ic["short_ce"],
+                "short_pe": ic["short_pe"],
+                "wing_ce": ic["wing_ce"],
+                "wing_pe": ic["wing_pe"],
+                "contract": contract_lbl,
+                "legs_in": legs_in,
+                "entry": entry_credit,
+                "target": tgt_debit,
+                "entry_date": sess_date,
+                "entry_time": hhmm,
+                "exp_dt": exp_dt,
+                "exp_date": exp_dt.strftime("%Y-%m-%d"),
+                "candles": [
+                    {
+                        "ts": int(bar.get("ts") or bar_dt.timestamp()),
+                        "time": f"{sess_date} {hhmm}",
+                        "hhmm": hhmm,
+                        "date": sess_date,
+                        "open": entry_credit,
+                        "high": entry_credit,
+                        "low": entry_credit,
+                        "close": entry_credit,
+                        "volume": int(bar.get("volume") or 0),
+                    }
+                ],
+            }
+
+    wins = [t for t in trades if t["pnl"] > 0]
+    losses = [t for t in trades if t["pnl"] <= 0]
+    win_rate = round((len(wins) / len(trades)) * 100.0, 1) if trades else 0.0
+    gross_wins = sum(t["pnl"] for t in wins)
+    gross_losses = abs(sum(t["pnl"] for t in losses))
+    profit_factor = round(gross_wins / gross_losses, 2) if gross_losses > 0 else (round(gross_wins, 2) if gross_wins > 0 else 0.0)
+    if len(trades) > 1:
+        pnls = [t["pnl"] for t in trades]
+        mean_p = sum(pnls) / len(pnls)
+        var_p = sum((p - mean_p) ** 2 for p in pnls) / (len(pnls) - 1)
+        std_p = math.sqrt(var_p)
+        sharpe = round((mean_p / std_p) * math.sqrt(len(pnls)), 2) if std_p > 0 else 0.0
+    else:
+        sharpe = 0.0
+
+    best_trade = round(max((t["pnl"] for t in trades), default=0.0), 2)
+    worst_trade = round(min((t["pnl"] for t in trades), default=0.0), 2)
+
+    if last_replay_meta:
+        replay_date = last_replay_meta["date"]
+        replay_candles = last_replay_meta["candles"]
+        replay_contract = last_replay_meta["contract"]
+        replay_indicators = last_replay_meta["indicators"]
+    else:
+        replay_opt = get_option_ohlc_candles(idx, None, "CE", interval=intraday_tf, range_str="1d")
+        replay_date = replay_opt["candles"][-1]["date"] if replay_opt["candles"] else ""
+        replay_candles = replay_opt["candles"]
+        replay_contract = f"{idx} 15Δ Iron Condor"
+        replay_indicators = replay_opt["indicators"]
+
+    sorted_months = sorted(monthly_map.keys())
+    monthly_returns_out = []
+    for idx_m, m_k in enumerate(sorted_months):
+        mb = monthly_map[m_k]
+        first_day_num = int(mb["first_date"][-2:]) if mb["first_date"] else 1
+        monthly_returns_out.append(
+            {
+                "month": m_k,
+                "pnl": round(mb["pnl"], 2),
+                "trades": mb["trades"],
+                "sessions": mb["sessions"],
+                "is_partial": (idx_m == 0 and first_day_num > 5),
+            }
+        )
+
+    return {
+        "strategy_slug": strategy_slug,
+        "index_symbol": idx,
+        "timeframe": intraday_tf,
+        "strike_mode": f"DELTA_{int(round(short_delta * 100))}",
+        "itm_depth": 1,
+        "period": norm_period,
+        "data_source": data_source,
+        "coverage_start": session_dates[0] if session_dates else "",
+        "coverage_end": session_dates[-1] if session_dates else "",
+        "coverage_note": coverage_note,
+        "target_pts": tp_pct,
+        "sl_pts": 0.0,
+        "net_pnl": round(cumulative_net, 2),
+        "gross_pnl": round(total_gross, 2),
+        "total_charges": round(total_charges, 2),
+        "win_rate": win_rate,
+        "total_trades": len(trades),
+        "wins": len(wins),
+        "losses": len(losses),
+        "sessions_count": len(session_dates),
+        "profit_factor": profit_factor,
+        "sharpe": sharpe,
+        "max_drawdown": round(max_drawdown, 2),
+        "best_trade": best_trade,
+        "worst_trade": worst_trade,
+        "equity_curve": equity_curve,
+        "monthly_returns": monthly_returns_out,
+        "trades": trades[-50:][::-1],
+        "replay_date": replay_date,
+        "replay_candles": replay_candles,
+        "replay_contract": replay_contract,
+        "replay_indicators": replay_indicators,
+    }
 
 
 def run_backtest(
@@ -1973,55 +3403,125 @@ def run_backtest(
 ) -> dict:
     """
     Runs a deterministic 5m or 15m option-chart backtest over REAL historical NSE/BSE & India VIX candles.
-    Evaluates BOTH ITM1 CE and ITM1 PE (selected from 09:15 or 09:30 anchor candle close) with points-based
-    Target/SL, 15:10 force exit, No-Trade Zone, max 2 trades/day rule, and ₹2,600 hard daily loss cap.
+    Always preserves the strategy's native intraday timeframe (5m or 15m) across 1M, 3M, 6M, and 1Y periods
+    so overlapping months produce identical trades and monthly P&L regardless of selected period.
     """
     idx = index_symbol.upper()
     if idx not in ("NIFTY", "SENSEX"):
         idx = "NIFTY"
     cfg = INDEX_CONFIG[idx]
     qty = max(1, lots) * cfg["lot_size"]
-    intraday_tf = "15m" if timeframe == "15m" else "5m"
+    tf_norm = str(timeframe or "5m").strip().lower()
+    intraday_tf = tf_norm if tf_norm in ("3m", "5m", "15m", "1h") else "5m"
     itm_depth, anchor = parse_strike_mode(strike_mode, strategy_slug)
+    norm_period = period.upper() if period.upper() in ("1M", "3M", "6M", "1Y") else "1M"
 
-    period_map = {
-        "1M": ("1mo", intraday_tf),
-        "3M": ("60d", intraday_tf),
-        "6M": ("6mo", "1h"),
-        "1Y": ("1y", "1d"),
+    period_days_map = {
+        "1M": 30,
+        "3M": 90,
+        "6M": 180,
+        "1Y": 365,
     }
-    range_str, interval = period_map.get(period.upper(), ("1mo", intraday_tf))
+    requested_days = period_days_map[norm_period]
+
+    # Fetch from a consistent unified dataset (365d on Angel One when connected, 60d max on Yahoo fallback)
+    # so 1M / 3M / 6M / 1Y always evaluate the exact same underlying candles for every overlapping day.
     spot_hist = None
     vix_hist = None
+    data_source = "yahoo_intraday"
     ao_client = _get_connected_angelone_client()
     if ao_client is not None:
         try:
             spot_exch, spot_tok = ANGELONE_INDEX_TOKENS[idx]
-            ao_spot = fetch_angelone_candles(ao_client, spot_exch, spot_tok, interval=interval, range_str=range_str, ttl_seconds=60)
+            ao_range = "1y" if norm_period in ("6M", "1Y") else ("6mo" if norm_period == "3M" else "60d")
+            ao_spot = fetch_angelone_candles(
+                ao_client,
+                spot_exch,
+                spot_tok,
+                interval=intraday_tf,
+                range_str=ao_range,
+                ttl_seconds=300,
+            )
             if len(ao_spot.get("candles") or []) >= 5:
                 spot_hist = ao_spot
+                data_source = "angelone_historical"
                 try:
-                    vix_hist = fetch_angelone_candles(ao_client, "NSE", "99926017", interval="1d", range_str=range_str, ttl_seconds=60)
+                    vix_hist = fetch_angelone_candles(ao_client, "NSE", "99926017", interval="1d", range_str="1y", ttl_seconds=600)
                 except Exception:
                     vix_hist = {"price": 14.5, "candles": []}
         except Exception:
             spot_hist = None
 
     if spot_hist is None:
-        spot_hist = fetch_yahoo_chart(cfg["yahoo"], interval=interval, range_str=range_str, ttl_seconds=60)
-        vix_hist = fetch_yahoo_chart("^INDIAVIX", interval="1d", range_str=range_str, ttl_seconds=60)
+        spot_hist = fetch_yahoo_chart(cfg["yahoo"], interval=intraday_tf, range_str="60d", ttl_seconds=300)
+        data_source = "yahoo_60d_intraday"
+        vix_hist = fetch_yahoo_chart("^INDIAVIX", interval="1d", range_str="1y", ttl_seconds=600)
+
     vix_by_date = {c["date"]: c["close"] for c in (vix_hist or {}).get("candles", [])}
     default_vix = (vix_hist or {}).get("price") or 14.5
 
-    candles = spot_hist["candles"]
-    sessions: dict[str, list[dict]] = {}
-    for c in candles:
-        sessions.setdefault(c["date"], []).append(c)
-    session_dates = sorted(sessions.keys())
+    all_candles = spot_hist.get("candles") or []
+    all_sessions: dict[str, list[dict]] = {}
+    for c in all_candles:
+        all_sessions.setdefault(c["date"], []).append(c)
+    all_session_dates = sorted(all_sessions.keys())
+
+    # Deduplicate same timestamps within any session and sort chronologically
+    for d_key in all_session_dates:
+        by_ts: dict[int, dict] = {}
+        for bar in all_sessions[d_key]:
+            by_ts[int(bar["ts"])] = bar
+        all_sessions[d_key] = [by_ts[k] for k in sorted(by_ts.keys())]
+
+    if all_session_dates:
+        last_dt = datetime.strptime(all_session_dates[-1], "%Y-%m-%d").date()
+        cutoff_str = (last_dt - timedelta(days=requested_days)).strftime("%Y-%m-%d")
+        session_dates = [d for d in all_session_dates if d >= cutoff_str]
+        if not session_dates:
+            session_dates = all_session_dates
+    else:
+        session_dates = []
+
+    coverage_note = ""
+    if session_dates:
+        first_dt = datetime.strptime(session_dates[0], "%Y-%m-%d").date()
+        last_dt = datetime.strptime(session_dates[-1], "%Y-%m-%d").date()
+        actual_span_days = (last_dt - first_dt).days
+        if data_source != "angelone_historical" and intraday_tf == "3m" and actual_span_days < requested_days - 10:
+            coverage_note = (
+                f"Yahoo Finance builds 3m history from 2m/1m intraday bars ({session_dates[0]} to {session_dates[-1]}). "
+                f"Connect Angel One in Brokers & API for full {norm_period} native THREE_MINUTE backtests."
+            )
+        elif data_source != "angelone_historical" and requested_days > 60 and actual_span_days < requested_days - 10:
+            coverage_note = (
+                f"Yahoo Finance caps {intraday_tf} history at 60 days ({session_dates[0]} to {session_dates[-1]}). "
+                f"Connect Angel One in Brokers & API for full {norm_period} {intraday_tf} backtests."
+            )
+
+    if strategy_slug in IRON_CONDOR_SLUGS:
+        return _run_iron_condor_backtest(
+            strategy_slug=strategy_slug,
+            idx=idx,
+            norm_period=norm_period,
+            intraday_tf=intraday_tf,
+            strike_mode=strike_mode,
+            data_source=data_source,
+            coverage_note=coverage_note,
+            all_sessions=all_sessions,
+            session_dates=session_dates,
+            vix_by_date=vix_by_date,
+            default_vix=default_vix,
+            target_pts=target_pts,
+            slippage_pts=slippage_pts,
+            brokerage_per_order=brokerage_per_order,
+            force_exit_time=force_exit_time,
+            max_daily_loss=max_daily_loss,
+            qty=qty,
+        )
 
     trades = []
     equity_curve = []
-    monthly_map: dict[str, float] = {}
+    monthly_map: dict[str, dict] = {}
     cumulative_net = 0.0
     peak_equity = 0.0
     max_drawdown = 0.0
@@ -2031,264 +3531,306 @@ def run_backtest(
     sides = ["CE", "PE"] if apply_on.upper() == "BOTH" else [apply_on.upper()]
     last_replay_meta = None
 
-    if interval == "1d":
-        for i in range(1, len(candles) - 1):
-            c_cur = candles[i]
-            c_next = candles[i + 1]
-            vix_val = vix_by_date.get(c_cur["date"], default_vix)
-            iv = max(0.09, vix_val / 100.0)
-            itm1 = select_itm_strikes(c_cur["close"], idx, depth=itm_depth)
-            opt_type = "CE" if c_cur["close"] >= c_cur["open"] else "PE"
+    date_index_map = {d: i for i, d in enumerate(all_session_dates)}
+    bar_mins = _interval_to_minutes(intraday_tf)
+
+    for sess_date in session_dates:
+        sess_candles = all_sessions[sess_date]
+        if len(sess_candles) < 4:
+            continue
+        m_key = sess_date[:7]
+        m_bucket = monthly_map.setdefault(
+            m_key,
+            {"pnl": 0.0, "trades": 0, "sessions": 0, "first_date": sess_date, "last_date": sess_date},
+        )
+        m_bucket["sessions"] += 1
+        m_bucket["last_date"] = sess_date
+
+        global_idx = date_index_map.get(sess_date, 0)
+        prev_spot_candles = all_sessions[all_session_dates[global_idx - 1]] if global_idx > 0 else []
+        vix_val = vix_by_date.get(sess_date, default_vix)
+        iv = max(0.09, vix_val / 100.0)
+        spot_anchor = extract_anchor_spot(sess_candles, sess_candles[0]["close"], anchor)
+        itm1 = select_itm_strikes(spot_anchor, idx, depth=itm_depth)
+
+        opt_series: dict[str, list[dict]] = {}
+        opt_inds: dict[str, dict] = {}
+        for opt_type in sides:
             strike = itm1[opt_type]
-            entry_opt = round(black_scholes(c_cur["close"], strike, 4.0 / 365.0, 0.065, iv, opt_type)["price"] + slippage_pts, 2)
-            tgt_pts_1d = target_pts if target_pts > 0 else 20.0
-            sl_pts_1d = sl_pts if sl_pts > 0 else 15.0
-            tgt_price = round(entry_opt + tgt_pts_1d, 2)
-            sl_price = round(max(0.05, entry_opt - sl_pts_1d), 2)
+            cur_opt = _spot_to_option_candles(sess_candles, strike, opt_type, iv, 3.0 / 365.0, bar_minutes=bar_mins)
+            prev_opt = (
+                _spot_to_option_candles(prev_spot_candles, strike, opt_type, iv, 4.0 / 365.0, bar_minutes=bar_mins)
+                if prev_spot_candles
+                else []
+            )
+            opt_series[opt_type] = cur_opt
+            opt_inds[opt_type] = compute_option_indicators(
+                cur_opt,
+                prev_opt,
+                spot_candles=sess_candles,
+                prev_spot_candles=prev_spot_candles,
+            )
 
-            high_spot = c_next["high"] if opt_type == "CE" else c_next["low"]
-            low_spot = c_next["low"] if opt_type == "CE" else c_next["high"]
-            hi_opt = black_scholes(high_spot, strike, 3.0 / 365.0, 0.065, iv, opt_type)["price"]
-            lo_opt = black_scholes(low_spot, strike, 3.0 / 365.0, 0.065, iv, opt_type)["price"]
-            cl_opt = black_scholes(c_next["close"], strike, 3.0 / 365.0, 0.065, iv, opt_type)["price"]
+        daily_pnl = 0.0
+        day_trades: list[dict] = []
+        open_trade: dict | None = None
+        effective_max_trades = min(2, max(1, int(max_trades_per_day or 2)))
 
-            if lo_opt <= sl_price:
-                exit_opt = sl_price
-                reason = "SL"
-            elif hi_opt >= tgt_price:
-                exit_opt = tgt_price
-                reason = "TARGET"
-            else:
-                exit_opt = max(0.05, round(cl_opt - slippage_pts, 2))
-                reason = "TIME"
-
-            gross = round((exit_opt - entry_opt) * qty, 2)
-            chg = calculate_charges(entry_opt, exit_opt, qty, brokerage_per_order)["total"]
-            net = round(gross - chg, 2)
-            cumulative_net = round(cumulative_net + net, 2)
-            total_gross += gross
-            total_charges += chg
+        def _record_exit(trade_obj: dict, exit_px: float, reason_code: str, hhmm_str: str) -> None:
+            nonlocal daily_pnl, cumulative_net, total_gross, total_charges, peak_equity, max_drawdown, last_replay_meta
+            o_t = trade_obj["option_type"]
+            gross_v = round((exit_px - trade_obj["entry"]) * qty, 2)
+            chg_v = calculate_charges(trade_obj["entry"], exit_px, qty, brokerage_per_order)["total"]
+            net_v = round(gross_v - chg_v, 2)
+            daily_pnl += net_v
+            cumulative_net = round(cumulative_net + net_v, 2)
+            total_gross += gross_v
+            total_charges += chg_v
             peak_equity = max(peak_equity, cumulative_net)
-            dd = round(cumulative_net - peak_equity, 2)
-            max_drawdown = min(max_drawdown, dd)
+            dd_v = round(cumulative_net - peak_equity, 2)
+            max_drawdown = min(max_drawdown, dd_v)
 
-            month_key = c_cur["date"][:7]
-            monthly_map[month_key] = round(monthly_map.get(month_key, 0.0) + net, 2)
-            equity_curve.append({"date": c_cur["date"], "equity": cumulative_net, "drawdown": dd})
+            month_k = sess_date[:7]
+            mb = monthly_map[month_k]
+            mb["pnl"] = round(mb["pnl"] + net_v, 2)
+            mb["trades"] += 1
+            equity_curve.append({"date": sess_date, "equity": cumulative_net, "drawdown": dd_v})
             trades.append(
                 {
                     "id": len(trades) + 1,
-                    "date": c_cur["date"],
-                    "contract": format_contract_symbol(idx, strike, opt_type),
-                    "entry": entry_opt,
-                    "entry_time": "09:20",
-                    "target": tgt_price,
-                    "sl": sl_price,
-                    "exit": round(exit_opt, 2),
-                    "exit_time": force_exit_time,
+                    "date": sess_date,
+                    "contract": trade_obj["contract"],
+                    "entry": trade_obj["entry"],
+                    "entry_time": trade_obj["entry_time"],
+                    "target": trade_obj["target"],
+                    "sl": trade_obj["sl"],
+                    "exit": round(exit_px, 2),
+                    "exit_time": hhmm_str,
                     "qty": qty,
-                    "reason": reason,
-                    "gross_pnl": gross,
-                    "charges": chg,
-                    "pnl": net,
+                    "reason": reason_code,
+                    "gross_pnl": gross_v,
+                    "charges": chg_v,
+                    "pnl": net_v,
                 }
             )
-    else:
-        bar_mins = 15 if interval == "15m" else (60 if interval == "1h" else 5)
-        for s_idx, sess_date in enumerate(session_dates):
-            sess_candles = sessions[sess_date]
-            if len(sess_candles) < 4:
-                continue
-            prev_spot_candles = sessions[session_dates[s_idx - 1]] if s_idx > 0 else []
-            vix_val = vix_by_date.get(sess_date, default_vix)
-            iv = max(0.09, vix_val / 100.0)
-            spot_anchor = extract_anchor_spot(sess_candles, sess_candles[0]["close"], anchor)
-            itm1 = select_itm_strikes(spot_anchor, idx, depth=itm_depth)
+            day_trades.append({"status": "CLOSED", "exit_reason": reason_code, "pnl": net_v})
+            last_replay_meta = {
+                "date": sess_date,
+                "candles": opt_series[o_t],
+                "contract": trade_obj["contract"],
+                "indicators": {
+                    "pdh": opt_inds[o_t]["pdh"],
+                    "pdl": opt_inds[o_t]["pdl"],
+                    "orb_915_high": opt_inds[o_t]["orb_915_high"],
+                    "orb_930_high": opt_inds[o_t]["orb_930_high"],
+                    "option_or_high": opt_inds[o_t]["option_or_high"],
+                    "option_or_low": opt_inds[o_t]["option_or_low"],
+                    "orb_30m_high": opt_inds[o_t]["orb_30m_high"],
+                },
+            }
 
-            opt_series: dict[str, list[dict]] = {}
-            opt_inds: dict[str, dict] = {}
-            for opt_type in sides:
-                strike = itm1[opt_type]
-                cur_opt = _spot_to_option_candles(sess_candles, strike, opt_type, iv, 3.0 / 365.0, bar_minutes=bar_mins)
-                prev_opt = (
-                    _spot_to_option_candles(prev_spot_candles, strike, opt_type, iv, 4.0 / 365.0, bar_minutes=bar_mins)
-                    if prev_spot_candles
-                    else []
-                )
-                opt_series[opt_type] = cur_opt
-                opt_inds[opt_type] = compute_option_indicators(cur_opt, prev_opt)
+        is_renko_bt = strategy_slug in RENKO_BUILTIN_SLUGS
+        is_playbook_bt = strategy_slug in PLAYBOOK_5M_SLUGS
+        start_bar = 0 if is_renko_bt else 1
+        for bar_idx in range(start_bar, len(sess_candles)):
+            hhmm = sess_candles[bar_idx]["time"].split(" ")[-1]
 
-            daily_pnl = 0.0
-            day_trades: list[dict] = []
-            open_trade: dict | None = None
-            effective_max_trades = min(2, max(1, int(max_trades_per_day or 2)))
+            # Manage open trade first (with gap & max-daily-loss forced exit protection)
+            if open_trade is not None:
+                o_type = open_trade["option_type"]
+                bar = opt_series[o_type][bar_idx]
+                o_ind = opt_inds[o_type]
+                exit_opt = None
+                reason = ""
+                remaining_budget = abs(max_daily_loss) + daily_pnl
+                cap_price = round(max(0.05, open_trade["entry"] - (remaining_budget / max(1, qty))), 2)
 
-            def _record_exit(trade_obj: dict, exit_px: float, reason_code: str, hhmm_str: str) -> None:
-                nonlocal daily_pnl, cumulative_net, total_gross, total_charges, peak_equity, max_drawdown, last_replay_meta
-                o_t = trade_obj["option_type"]
-                gross_v = round((exit_px - trade_obj["entry"]) * qty, 2)
-                chg_v = calculate_charges(trade_obj["entry"], exit_px, qty, brokerage_per_order)["total"]
-                net_v = round(gross_v - chg_v, 2)
-                daily_pnl += net_v
-                cumulative_net = round(cumulative_net + net_v, 2)
-                total_gross += gross_v
-                total_charges += chg_v
-                peak_equity = max(peak_equity, cumulative_net)
-                dd_v = round(cumulative_net - peak_equity, 2)
-                max_drawdown = min(max_drawdown, dd_v)
+                if strategy_slug in RENKO_BUILTIN_SLUGS:
+                    brick_key = "renko_atr_bricks" if strategy_slug in RENKO_ATR_SLUGS else "renko_bricks"
+                    bar_bricks = [b for b in (o_ind.get(brick_key) or []) if b["bar_idx"] == bar_idx]
+                    red_closed = [b for b in bar_bricks if b["dir"] == -1]
+                    if bar["open"] <= cap_price:
+                        exit_opt = max(0.05, round(bar["open"] - slippage_pts, 2))
+                        reason = "MAX_LOSS_CAP"
+                    elif bar["low"] <= cap_price:
+                        exit_opt = cap_price
+                        reason = "MAX_LOSS_CAP"
+                    elif red_closed:
+                        exit_opt = max(0.05, round(bar["close"] - slippage_pts, 2))
+                        reason = "TARGET" if exit_opt > open_trade["entry"] else "SL"
+                    elif hhmm >= force_exit_time or bar_idx == len(sess_candles) - 1:
+                        exit_opt = max(0.05, round(bar["close"] - slippage_pts, 2))
+                        reason = "TIME_1510" if hhmm >= force_exit_time else "EOD"
+                else:
+                    playbook_reversal = False
+                    if is_playbook_bt:
+                        if strategy_slug == "supertrend_ema_rsi_5m":
+                            st_d = o_ind.get("supertrend_dir") or []
+                            if bar_idx < len(st_d) and int(st_d[bar_idx]) == -1:
+                                playbook_reversal = True
+                        elif strategy_slug == "bb_squeeze_breakout_5m":
+                            bb_m = o_ind.get("bb_mid") or []
+                            rsi_s = o_ind.get("rsi14") or []
+                            if bar_idx < len(bb_m) and float(bar["close"]) < float(bb_m[bar_idx]) and (bar_idx >= len(rsi_s) or float(rsi_s[bar_idx]) < 48.0):
+                                playbook_reversal = True
+                        elif strategy_slug == "option_orb_retest_5m":
+                            or_hi_v = o_ind.get("option_or_high")
+                            vw_s = o_ind.get("vwap") or []
+                            if or_hi_v and float(bar["close"]) < float(or_hi_v) * 0.992 and (bar_idx >= len(vw_s) or float(bar["close"]) < float(vw_s[bar_idx])):
+                                playbook_reversal = True
+                        elif strategy_slug in ("ema9_ema20_vwap_rsi_5m", "pdh_pdl_retest_5m"):
+                            vw_s = o_ind.get("vwap") or []
+                            e9_s = o_ind.get("ema9") or []
+                            e20_s = o_ind.get("ema20") or o_ind.get("ema21") or []
+                            if (
+                                bar_idx < min(len(vw_s), len(e9_s), len(e20_s))
+                                and float(bar["close"]) < float(vw_s[bar_idx])
+                                and float(e9_s[bar_idx]) < float(e20_s[bar_idx])
+                            ):
+                                playbook_reversal = True
 
-                month_k = sess_date[:7]
-                monthly_map[month_k] = round(monthly_map.get(month_k, 0.0) + net_v, 2)
-                equity_curve.append({"date": sess_date, "equity": cumulative_net, "drawdown": dd_v})
-                trades.append(
-                    {
-                        "id": len(trades) + 1,
-                        "date": sess_date,
-                        "contract": trade_obj["contract"],
-                        "entry": trade_obj["entry"],
-                        "entry_time": trade_obj["entry_time"],
-                        "target": trade_obj["target"],
-                        "sl": trade_obj["sl"],
-                        "exit": round(exit_px, 2),
-                        "exit_time": hhmm_str,
-                        "qty": qty,
-                        "reason": reason_code,
-                        "gross_pnl": gross_v,
-                        "charges": chg_v,
-                        "pnl": net_v,
-                    }
-                )
-                day_trades.append({"status": "CLOSED", "exit_reason": reason_code, "pnl": net_v})
-                last_replay_meta = {
-                    "date": sess_date,
-                    "candles": opt_series[o_t],
-                    "contract": trade_obj["contract"],
-                    "indicators": {
-                        "pdh": opt_inds[o_t]["pdh"],
-                        "pdl": opt_inds[o_t]["pdl"],
-                        "orb_915_high": opt_inds[o_t]["orb_915_high"],
-                        "orb_930_high": opt_inds[o_t]["orb_930_high"],
-                        "orb_30m_high": opt_inds[o_t]["orb_30m_high"],
-                    },
-                }
-
-            is_renko_bt = strategy_slug in RENKO_BUILTIN_SLUGS
-            start_bar = 0 if is_renko_bt else 1
-            for bar_idx in range(start_bar, len(sess_candles)):
-                hhmm = sess_candles[bar_idx]["time"].split(" ")[-1]
-
-                # Manage open trade first (with gap & max-daily-loss forced exit protection)
-                if open_trade is not None:
-                    o_type = open_trade["option_type"]
-                    bar = opt_series[o_type][bar_idx]
-                    exit_opt = None
-                    reason = ""
-                    remaining_budget = abs(max_daily_loss) + daily_pnl
-                    cap_price = round(max(0.05, open_trade["entry"] - (remaining_budget / max(1, qty))), 2)
-
-                    if strategy_slug in RENKO_BUILTIN_SLUGS:
-                        brick_key = "renko_atr_bricks" if strategy_slug in RENKO_ATR_SLUGS else "renko_bricks"
-                        bar_bricks = [b for b in (opt_inds[o_type].get(brick_key) or []) if b["bar_idx"] == bar_idx]
-                        red_closed = [b for b in bar_bricks if b["dir"] == -1]
-                        if bar["open"] <= cap_price:
-                            exit_opt = max(0.05, round(bar["open"] - slippage_pts, 2))
+                    if bar["open"] <= open_trade["sl"]:
+                        exit_opt = max(0.05, round(bar["open"] - slippage_pts, 2))
+                        if (daily_pnl + (exit_opt - open_trade["entry"]) * qty) <= -abs(max_daily_loss):
                             reason = "MAX_LOSS_CAP"
-                        elif bar["low"] <= cap_price:
-                            exit_opt = cap_price
-                            reason = "MAX_LOSS_CAP"
-                        elif red_closed:
-                            exit_opt = max(0.05, round(bar["close"] - slippage_pts, 2))
-                            reason = "TARGET" if exit_opt > open_trade["entry"] else "SL"
-                        elif hhmm >= force_exit_time or bar_idx == len(sess_candles) - 1:
-                            exit_opt = max(0.05, round(bar["close"] - slippage_pts, 2))
-                            reason = "TIME_1510" if hhmm >= force_exit_time else "EOD"
-                    else:
-                        if bar["open"] <= open_trade["sl"]:
-                            exit_opt = max(0.05, round(bar["open"] - slippage_pts, 2))
-                            reason = "MAX_LOSS_CAP" if (daily_pnl + (exit_opt - open_trade["entry"]) * qty) <= -abs(max_daily_loss) else "SL"
-                        elif bar["low"] <= cap_price and cap_price > open_trade["sl"]:
-                            exit_opt = cap_price
-                            reason = "MAX_LOSS_CAP"
-                        elif bar["low"] <= open_trade["sl"]:
-                            exit_opt = open_trade["sl"]
+                        elif open_trade["sl"] >= open_trade["entry"]:
+                            reason = "TRAIL_SL"
+                        else:
                             reason = "SL"
-                        elif bar["high"] >= open_trade["target"]:
-                            exit_opt = open_trade["target"]
-                            reason = "TARGET"
-                        elif hhmm >= force_exit_time or bar_idx == len(sess_candles) - 1:
-                            exit_opt = max(0.05, round(bar["close"] - slippage_pts, 2))
-                            reason = "TIME_1510" if hhmm >= force_exit_time else "EOD"
+                    elif bar["low"] <= cap_price and cap_price > open_trade["sl"]:
+                        exit_opt = cap_price
+                        reason = "MAX_LOSS_CAP"
+                    elif bar["low"] <= open_trade["sl"]:
+                        exit_opt = open_trade["sl"]
+                        reason = "TRAIL_SL" if open_trade["sl"] >= open_trade["entry"] else "SL"
+                    elif open_trade["target"] > 0 and bar["high"] >= open_trade["target"]:
+                        exit_opt = open_trade["target"]
+                        reason = "TARGET"
+                    elif playbook_reversal:
+                        exit_opt = max(0.05, round(bar["close"] - slippage_pts, 2))
+                        reason = "TARGET" if exit_opt > open_trade["entry"] else "SL"
+                    elif hhmm >= force_exit_time or bar_idx == len(sess_candles) - 1:
+                        exit_opt = max(0.05, round(bar["close"] - slippage_pts, 2))
+                        reason = "TIME_1510" if hhmm >= force_exit_time else "EOD"
+                    else:
+                        open_trade["peak"] = max(float(open_trade.get("peak", open_trade["entry"])), float(bar["high"]))
+                        eff_tgt_pts = (open_trade["target"] - open_trade["entry"]) if open_trade["target"] > open_trade["entry"] else float(target_pts or 0.0)
+                        open_trade["sl"] = compute_trailing_sl(
+                            strategy_slug,
+                            open_trade["entry"],
+                            open_trade["sl"],
+                            open_trade["peak"],
+                            target_pts=eff_tgt_pts,
+                            index_symbol=idx,
+                            risk_pts=float(open_trade.get("risk_pts") or 0.0),
+                        )
 
-                    if exit_opt is not None:
-                        _record_exit(open_trade, exit_opt, reason, hhmm)
-                        open_trade = None
-                        if reason == "MAX_LOSS_CAP" or daily_pnl <= -abs(max_daily_loss):
-                            break
-                    continue
+                if exit_opt is not None:
+                    _record_exit(open_trade, exit_opt, reason, hhmm)
+                    open_trade = None
+                    if reason == "MAX_LOSS_CAP" or daily_pnl <= -abs(max_daily_loss):
+                        break
+                continue
 
-                # Flat: check universal per-day rule (max 2 trades, stop after 1st Target or 2nd trade)
-                allowed_today, _ = can_open_strategy_trade_today(day_trades, effective_max_trades)
-                if not allowed_today:
-                    break
-                if daily_pnl <= -abs(max_daily_loss):
-                    break
-                if hhmm >= force_exit_time or bar_idx >= len(sess_candles) - 1:
-                    continue
-                if interval in ("5m", "15m") and is_in_no_trade_zone(hhmm, no_trade_start, no_trade_end):
-                    continue
+            # Flat: check universal per-day rule (max 2 trades, stop after 1st Target or 2nd trade)
+            allowed_today, _ = can_open_strategy_trade_today(day_trades, effective_max_trades)
+            if not allowed_today:
+                break
+            if daily_pnl <= -abs(max_daily_loss):
+                break
+            if hhmm >= force_exit_time or bar_idx >= len(sess_candles) - 1:
+                continue
+            if is_in_no_trade_zone(hhmm, no_trade_start, no_trade_end):
+                continue
 
-                # Evaluate Both CE & PE option charts
-                triggered = []
-                for opt_type in sides:
-                    sig = evaluate_option_strategy(
-                        strategy_slug,
-                        opt_series[opt_type],
-                        bar_idx,
-                        opt_inds[opt_type],
-                        code_text=code_text,
-                        params={"target_pts": target_pts, "sl_pts": sl_pts, "lots": lots, "vix": vix_val},
+            # Evaluate Both CE & PE option charts
+            triggered = []
+            for opt_type in sides:
+                sig = evaluate_option_strategy(
+                    strategy_slug,
+                    opt_series[opt_type],
+                    bar_idx,
+                    opt_inds[opt_type],
+                    code_text=code_text,
+                    params={
+                        "target_pts": target_pts,
+                        "sl_pts": sl_pts,
+                        "lots": lots,
+                        "vix": vix_val,
+                        "timeframe": intraday_tf,
+                        "option_type": opt_type,
+                    },
+                )
+                if sig:
+                    sig_opt = sig.get("option_type")
+                    if sig_opt and str(sig_opt).upper() != opt_type:
+                        continue
+                    triggered.append((opt_type, sig))
+
+            if triggered:
+                triggered.sort(key=lambda item: item[1]["strength"], reverse=True)
+                chosen_type, chosen_sig = triggered[0]
+                entry_bar = opt_series[chosen_type][bar_idx]
+                base_px = entry_bar["open"] if chosen_sig.get("entry_at") == "open" else entry_bar["close"]
+                entry_opt = round(base_px + slippage_pts, 2)
+                is_renko_dynamic = strategy_slug in RENKO_BUILTIN_SLUGS or (not is_playbook_bt and target_pts <= 0 and sl_pts <= 0)
+                risk_pts_v = 0.0
+                if is_renko_dynamic:
+                    tgt_price = 0.0
+                    sl_price = 0.0
+                elif is_playbook_bt:
+                    raw_sl = float(chosen_sig.get("sl_price") or (entry_opt - max(5.0, opt_inds[chosen_type]["atr14"])))
+                    tgt_price, sl_price, risk_pts_v = resolve_playbook_risk_targets(
+                        entry_opt,
+                        raw_sl,
+                        opt_inds[chosen_type].get("atr14") or 10.0,
+                        target_pts,
+                        sl_pts,
                     )
-                    if sig:
-                        triggered.append((opt_type, sig))
-
-                if triggered:
-                    triggered.sort(key=lambda item: item[1]["strength"], reverse=True)
-                    chosen_type, chosen_sig = triggered[0]
-                    entry_bar = opt_series[chosen_type][bar_idx]
-                    base_px = entry_bar["open"] if chosen_sig.get("entry_at") == "open" else entry_bar["close"]
-                    entry_opt = round(base_px + slippage_pts, 2)
-                    is_renko_dynamic = strategy_slug in RENKO_BUILTIN_SLUGS or (target_pts <= 0 and sl_pts <= 0)
-                    tgt_price = 0.0 if is_renko_dynamic else round(entry_opt + target_pts, 2)
-                    if is_renko_dynamic:
-                        sl_price = 0.0
-                    elif chosen_sig.get("sl_price") is not None and float(chosen_sig.get("sl_price") or 0.0) > 0:
+                else:
+                    tgt_price = round(entry_opt + target_pts, 2)
+                    if chosen_sig.get("sl_price") is not None and float(chosen_sig.get("sl_price") or 0.0) > 0:
                         sl_price = round(max(0.05, float(chosen_sig["sl_price"])), 2)
                     elif sl_pts > 0:
                         sl_price = round(max(0.05, entry_opt - sl_pts), 2)
                     else:
                         sl_price = round(max(0.05, entry_opt * 0.85), 2)
-                    open_trade = {
-                        "option_type": chosen_type,
-                        "contract": format_contract_symbol(idx, itm1[chosen_type], chosen_type),
-                        "entry": entry_opt,
-                        "entry_time": hhmm,
-                        "target": tgt_price,
-                        "sl": sl_price,
-                    }
-                    # If entered at candle open, evaluate intra-bar SL / Max-Loss / Target on this bar
-                    if chosen_sig.get("entry_at") == "open" and not is_renko_dynamic:
-                        rem_budget = abs(max_daily_loss) + daily_pnl
-                        cap_px = round(max(0.05, entry_opt - (rem_budget / max(1, qty))), 2)
-                        if entry_bar["low"] <= cap_px and cap_px > sl_price:
-                            _record_exit(open_trade, cap_px, "MAX_LOSS_CAP", hhmm)
-                            open_trade = None
-                            break
-                        if entry_bar["low"] <= sl_price:
-                            _record_exit(open_trade, sl_price, "SL", hhmm)
-                            open_trade = None
-                        elif entry_bar["high"] >= tgt_price:
-                            _record_exit(open_trade, tgt_price, "TARGET", hhmm)
-                            open_trade = None
+                open_trade = {
+                    "option_type": chosen_type,
+                    "contract": format_contract_symbol(idx, itm1[chosen_type], chosen_type),
+                    "entry": entry_opt,
+                    "entry_time": hhmm,
+                    "target": tgt_price,
+                    "sl": sl_price,
+                    "peak": entry_opt,
+                    "risk_pts": risk_pts_v,
+                }
+                # If entered at candle open, evaluate intra-bar SL / Max-Loss / Target on this bar
+                if chosen_sig.get("entry_at") == "open" and not is_renko_dynamic:
+                    rem_budget = abs(max_daily_loss) + daily_pnl
+                    cap_px = round(max(0.05, entry_opt - (rem_budget / max(1, qty))), 2)
+                    if entry_bar["low"] <= cap_px and cap_px > sl_price:
+                        _record_exit(open_trade, cap_px, "MAX_LOSS_CAP", hhmm)
+                        open_trade = None
+                        break
+                    if entry_bar["low"] <= sl_price:
+                        _record_exit(open_trade, sl_price, "SL", hhmm)
+                        open_trade = None
+                    elif tgt_price > 0 and entry_bar["high"] >= tgt_price:
+                        _record_exit(open_trade, tgt_price, "TARGET", hhmm)
+                        open_trade = None
+                    else:
+                        open_trade["peak"] = max(open_trade["peak"], float(entry_bar["high"]))
+                        eff_tgt_pts = (tgt_price - entry_opt) if tgt_price > entry_opt else float(target_pts or 0.0)
+                        open_trade["sl"] = compute_trailing_sl(
+                            strategy_slug,
+                            open_trade["entry"],
+                            open_trade["sl"],
+                            open_trade["peak"],
+                            target_pts=eff_tgt_pts,
+                            index_symbol=idx,
+                            risk_pts=risk_pts_v,
+                        )
 
     wins = [t for t in trades if t["pnl"] > 0]
     losses = [t for t in trades if t["pnl"] <= 0]
@@ -2321,13 +3863,34 @@ def run_backtest(
         replay_contract = replay_opt["contract_symbol"]
         replay_indicators = replay_opt["indicators"]
 
+    sorted_months = sorted(monthly_map.keys())
+    monthly_returns_out = []
+    for idx_m, m_k in enumerate(sorted_months):
+        mb = monthly_map[m_k]
+        first_day_num = int(mb["first_date"][-2:]) if mb["first_date"] else 1
+        # Mark starting boundary month as partial when the lookback cut began after day 5
+        is_partial = (idx_m == 0 and first_day_num > 5)
+        monthly_returns_out.append(
+            {
+                "month": m_k,
+                "pnl": round(mb["pnl"], 2),
+                "trades": mb["trades"],
+                "sessions": mb["sessions"],
+                "is_partial": is_partial,
+            }
+        )
+
     return {
         "strategy_slug": strategy_slug,
         "index_symbol": idx,
         "timeframe": intraday_tf,
         "strike_mode": format_strike_mode(itm_depth, anchor),
         "itm_depth": itm_depth,
-        "period": period.upper(),
+        "period": norm_period,
+        "data_source": data_source,
+        "coverage_start": session_dates[0] if session_dates else "",
+        "coverage_end": session_dates[-1] if session_dates else "",
+        "coverage_note": coverage_note,
         "target_pts": target_pts,
         "sl_pts": sl_pts,
         "net_pnl": round(cumulative_net, 2),
@@ -2337,14 +3900,14 @@ def run_backtest(
         "total_trades": len(trades),
         "wins": len(wins),
         "losses": len(losses),
-        "sessions_count": len(sessions),
+        "sessions_count": len(session_dates),
         "profit_factor": profit_factor,
         "sharpe": sharpe,
         "max_drawdown": round(max_drawdown, 2),
         "best_trade": best_trade,
         "worst_trade": worst_trade,
         "equity_curve": equity_curve,
-        "monthly_returns": [{"month": k, "pnl": v} for k, v in sorted(monthly_map.items())],
+        "monthly_returns": monthly_returns_out,
         "trades": trades[-50:][::-1],
         "replay_date": replay_date,
         "replay_candles": replay_candles,

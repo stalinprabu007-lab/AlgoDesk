@@ -1,4 +1,4 @@
-export type NavRoute = 'dashboard' | 'brokers' | 'strategies' | 'backtest' | 'pnl' | 'logs';
+export type NavRoute = 'dashboard' | 'brokers' | 'strategies' | 'schedules' | 'backtest' | 'pnl' | 'logs';
 
 export interface UserProfile {
   id: number;
@@ -60,8 +60,14 @@ export interface OhlcCandle {
   volume: number;
   spot_close?: number;
   ema9?: number;
+  ema20?: number;
   ema21?: number;
   vwap?: number;
+  rsi14?: number;
+  bb_upper?: number;
+  bb_mid?: number;
+  bb_lower?: number;
+  supertrend?: number;
 }
 
 export interface OptionChartIndicators {
@@ -70,6 +76,10 @@ export interface OptionChartIndicators {
   orb_915_high?: number | null;
   orb_930_high?: number | null;
   orb_30m_high?: number | null;
+  option_or_high?: number | null;
+  option_or_low?: number | null;
+  spot_pdh?: number | null;
+  spot_pdl?: number | null;
   renko_blocks?: Array<{
     open: number;
     close: number;
@@ -123,6 +133,8 @@ export interface PositionRecord {
   index_symbol: string;
   strike: number;
   option_type: 'CE' | 'PE';
+  side?: 'BUY' | 'SELL' | string;
+  spread_group?: string;
   qty: number;
   entry_price: number;
   target_price: number;
@@ -245,6 +257,11 @@ export interface BacktestResult {
   strategy_slug: string;
   index_symbol: string;
   period: string;
+  timeframe?: string;
+  data_source?: string;
+  coverage_start?: string;
+  coverage_end?: string;
+  coverage_note?: string;
   net_pnl: number;
   gross_pnl: number;
   total_charges: number;
@@ -259,7 +276,13 @@ export interface BacktestResult {
   best_trade: number;
   worst_trade: number;
   equity_curve: Array<{ date: string; equity: number; drawdown: number }>;
-  monthly_returns: Array<{ month: string; pnl: number }>;
+  monthly_returns: Array<{
+    month: string;
+    pnl: number;
+    trades?: number;
+    sessions?: number;
+    is_partial?: boolean;
+  }>;
   trades: Array<{
     id: number;
     date: string;
@@ -328,6 +351,7 @@ export interface StrategyPerformanceReport {
     mode: 'LIVE' | 'PAPER' | string;
     contract_symbol: string;
     option_type: 'CE' | 'PE' | string;
+    side?: 'BUY' | 'SELL' | string;
     qty: number;
     entry_price: number;
     exit_price: number;
@@ -365,4 +389,39 @@ export interface PnlAnalyticsResponse {
     gst: number;
     sebi_stamp: number;
   };
+}
+
+export type ScheduleWeekday = 'MON' | 'TUE' | 'WED' | 'THU' | 'FRI' | 'SAT' | 'SUN';
+export type ScheduleDeployMode = 'PAPER' | 'LIVE' | 'LOGIN_ONLY';
+
+export interface ScheduleRecord {
+  id: number;
+  name: string;
+  time_hhmm: string;
+  weekdays: ScheduleWeekday[];
+  enabled: boolean;
+  auto_daily_login: boolean;
+  deploy_mode: ScheduleDeployMode;
+  strategy_slugs: string[];
+  enable_auto_engine: boolean;
+  last_run_date: string;
+  last_run_at: string;
+  last_status: '' | 'RAN' | 'REFUSED';
+  last_reason: string;
+  ran_today: boolean;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface SchedulesSummary {
+  switched_on: number;
+  total: number;
+  ran_today: number;
+  refused_last_time: number;
+}
+
+export interface SchedulesResponse {
+  schedules: ScheduleRecord[];
+  summary: SchedulesSummary;
+  today_ist?: string;
 }

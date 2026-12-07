@@ -1,10 +1,21 @@
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import { Play, Download, FileText, ChevronDown, ChevronUp } from 'lucide-react';
 import { apiRequest } from '../api/client';
 import { BacktestResult, StrategyRecord } from '../types/trading';
 import { formatINR, formatSignedINR } from '../utils/formatting';
 import { exportBacktestReportPdf } from '../utils/pdfReport';
-import { getItmDepth, getStrikeAnchor, getStrategyDisplayMeta, ItmDepth, withItmDepth } from '../utils/strategyMeta';
+import {
+  CondorDelta,
+  formatStrikeLabel,
+  getCondorDelta,
+  getItmDepth,
+  getStrikeAnchor,
+  getStrategyDisplayMeta,
+  isPlaybook5mSlug,
+  ItmDepth,
+  withCondorDelta,
+  withItmDepth,
+} from '../utils/strategyMeta';
 import { EquityCurveChart } from '../components/EquityCurveChart';
 import { CandlestickChart } from '../components/CandlestickChart';
 
@@ -17,6 +28,8 @@ export const BacktestPage: React.FC<BacktestPageProps> = ({ strategies, initialS
   const [selectedSlug, setSelectedSlug] = useState(initialSlug || strategies[0]?.slug || 'orb_breakout');
   const [period, setPeriod] = useState<'1M' | '3M' | '6M' | '1Y'>('1M');
   const [itmDepth, setItmDepth] = useState<ItmDepth>(1);
+  const [condorDelta, setCondorDelta] = useState<CondorDelta>(15);
+  const [timeframe, setTimeframe] = useState<string>('5m');
   const [targetPts, setTargetPts] = useState(20);
   const [slPts, setSlPts] = useState(10);
   const [lots, setLots] = useState(2);
@@ -27,10 +40,21 @@ export const BacktestPage: React.FC<BacktestPageProps> = ({ strategies, initialS
   const [running, setRunning] = useState(false);
   const [error, setError] = useState('');
   const [showRules, setShowRules] = useState(false);
+  const requestSeqRef = useRef(0);
 
   const activeStrategy = strategies.find((s) => s.slug === selectedSlug) || strategies[0];
   const meta = getStrategyDisplayMeta(activeStrategy, selectedSlug);
-  const { isRenko, isAtrRenko, isOrb30m } = meta;
+  const {
+    isRenko,
+    isAtrRenko,
+    isOrb30m,
+    isVwapEma,
+    isIronCondor,
+    isPlaybook5m,
+    trailingSlLabel,
+    playbookRuleLabel,
+    playbookBacktestDesc,
+  } = meta;
 
   useEffect(() => {
     if (initialSlug) {
@@ -40,10 +64,14 @@ export const BacktestPage: React.FC<BacktestPageProps> = ({ strategies, initialS
 
   useEffect(() => {
     if (activeStrategy) {
-      setTargetPts(activeStrategy.target_pts ?? 20);
-      setSlPts(activeStrategy.sl_pts ?? 10);
+      const condorMode = activeStrategy.slug === 'iron_condor_15d';
+      const pbMode = isPlaybook5mSlug(activeStrategy.slug);
+      setTargetPts(activeStrategy.target_pts ?? (condorMode ? 45 : pbMode ? 0 : 20));
+      setSlPts(activeStrategy.sl_pts ?? (condorMode || pbMode ? 0 : 10));
       setLots(activeStrategy.lots || 2);
       setItmDepth(getItmDepth(activeStrategy.strike_mode));
+      setCondorDelta(getCondorDelta(activeStrategy.strike_mode));
+      setTimeframe(activeStrategy.timeframe || (condorMode ? '15m' : '5m'));
     }
   }, [selectedSlug]);
 
@@ -51,47 +79,76 @@ export const BacktestPage: React.FC<BacktestPageProps> = ({ strategies, initialS
     overrideTarget?: number,
     overrideSl?: number,
     overrideLots?: number,
-    overrideItm?: ItmDepth
+    overrideItm?: ItmDepth,
+    overridePeriod?: '1M' | '3M' | '6M' | '1Y',
+    overrideTimeframe?: string,
+    overrideCondorDelta?: CondorDelta
   ) => {
+    const reqSeq = ++requestSeqRef.current;
     setRunning(true);
     setError('');
     const tPts = overrideTarget ?? activeStrategy?.target_pts ?? targetPts;
     const sPts = overrideSl ?? activeStrategy?.sl_pts ?? slPts;
     const lts = overrideLots ?? activeStrategy?.lots ?? lots;
     const depth = overrideItm ?? itmDepth;
+    const activeDelta = overrideCondorDelta ?? condorDelta;
+    const activePeriod = overridePeriod ?? period;
+    const activeTf = overrideTimeframe ?? activeStrategy?.timeframe ?? timeframe;
+    const condorMode = selectedSlug === 'iron_condor_15d';
     try {
       const res = await apiRequest<BacktestResult>('/api/backtest', {
         method: 'POST',
         body: JSON.stringify({
           strategy_slug: selectedSlug,
           index_symbol: activeStrategy?.index_symbol || 'NIFTY',
-          timeframe: activeStrategy?.timeframe || '5m',
-          strike_mode: withItmDepth(activeStrategy?.strike_mode, selectedSlug, depth),
-          period,
+          timeframe: activeTf || '5m',
+          strike_mode: condorMode
+            ? withCondorDelta(activeDelta)
+            : withItmDepth(activeStrategy?.strike_mode, selectedSlug, depth),
+          period: activePeriod,
           target_pts: tPts,
           sl_pts: sPts,
           lots: lts,
           slippage_pts: slipPts,
           brokerage_per_order: brokerage,
-          max_trades_per_day: Math.min(2, activeStrategy?.max_trades_per_day ?? 2),
+          max_trades_per_day: Math.min(2, activeStrategy?.max_trades_per_day ?? (condorMode ? 1 : 2)),
           no_trade_start: activeStrategy?.no_trade_start || '11:00',
           no_trade_end: activeStrategy?.no_trade_end || '13:00',
           force_exit_time: activeStrategy?.force_exit_time || '15:10',
-          max_daily_loss: activeStrategy?.max_daily_loss ?? 2600,
+          max_daily_loss: activeStrategy?.max_daily_loss ?? (condorMode ? 5000 : 2600),
           apply_on: activeStrategy?.apply_on || 'BOTH',
         }),
       });
-      setResult(res);
+      if (reqSeq === requestSeqRef.current) {
+        setResult(res);
+      }
     } catch (err) {
-      setError(err instanceof Error ? err.message : 'Backtest execution failed');
+      if (reqSeq === requestSeqRef.current) {
+        setError(err instanceof Error ? err.message : 'Backtest execution failed');
+      }
     } finally {
-      setRunning(false);
+      if (reqSeq === requestSeqRef.current) {
+        setRunning(false);
+      }
     }
   };
 
   useEffect(() => {
+    setResult(null);
+    const condorMode = selectedSlug === 'iron_condor_15d';
+    const pbMode = isPlaybook5mSlug(selectedSlug);
     const initialItm = getItmDepth(activeStrategy?.strike_mode);
-    executeBacktest(activeStrategy?.target_pts ?? 20, activeStrategy?.sl_pts ?? 10, activeStrategy?.lots || 2, initialItm);
+    const initialDelta = getCondorDelta(activeStrategy?.strike_mode);
+    const initialTf = activeStrategy?.timeframe || (condorMode ? '15m' : '5m');
+    executeBacktest(
+      activeStrategy?.target_pts ?? (condorMode ? 45 : pbMode ? 0 : 20),
+      activeStrategy?.sl_pts ?? (condorMode || pbMode ? 0 : 10),
+      activeStrategy?.lots || 2,
+      initialItm,
+      period,
+      initialTf,
+      initialDelta
+    );
   }, [selectedSlug]);
 
   const handleExportCsv = () => {
@@ -133,6 +190,8 @@ export const BacktestPage: React.FC<BacktestPageProps> = ({ strategies, initialS
                 slPts,
                 isRenko,
                 isOrb30m,
+                isIronCondor,
+                isPlaybook5m,
               })
             }
             disabled={!result}
@@ -195,7 +254,10 @@ export const BacktestPage: React.FC<BacktestPageProps> = ({ strategies, initialS
                 <button
                   key={p}
                   type="button"
-                  onClick={() => setPeriod(p)}
+                  onClick={() => {
+                    setPeriod(p);
+                    void executeBacktest(targetPts, slPts, lots, itmDepth, p, timeframe);
+                  }}
                   className={`rounded-md py-1.5 font-mono text-xs font-semibold transition-colors ${
                     period === p ? 'mint-gloss-btn' : 'text-slate-400 hover:text-white'
                   }`}
@@ -206,65 +268,143 @@ export const BacktestPage: React.FC<BacktestPageProps> = ({ strategies, initialS
             </div>
           </div>
 
+          {isIronCondor ? (
+            <div>
+              <div className="mb-1.5 text-[11px] font-medium uppercase tracking-wider text-slate-400">Short Delta</div>
+              <div className="grid grid-cols-3 gap-1 rounded-lg border border-slate-400/15 bg-[#050C1B]/75 p-1">
+                {([10, 15, 20] as const).map((d) => (
+                  <button
+                    key={d}
+                    type="button"
+                    onClick={() => {
+                      setCondorDelta(d);
+                      void executeBacktest(targetPts, slPts, lots, itmDepth, period, timeframe, d);
+                    }}
+                    className={`rounded-md py-1.5 font-mono text-xs font-semibold transition-colors ${
+                      condorDelta === d ? 'mint-gloss-btn' : 'text-slate-400 hover:text-white'
+                    }`}
+                  >
+                    {d}Δ
+                  </button>
+                ))}
+              </div>
+            </div>
+          ) : (
+            <div>
+              <div className="mb-1.5 text-[11px] font-medium uppercase tracking-wider text-slate-400">Strike Depth</div>
+              <div className="grid grid-cols-4 gap-1 rounded-lg border border-slate-400/15 bg-[#050C1B]/75 p-1">
+                {([0, 1, 2, 3] as const).map((d) => (
+                  <button
+                    key={d}
+                    type="button"
+                    onClick={() => {
+                      setItmDepth(d);
+                      void executeBacktest(targetPts, slPts, lots, d, period, timeframe);
+                    }}
+                    className={`rounded-md py-1.5 font-mono text-xs font-semibold transition-colors ${
+                      itmDepth === d ? 'mint-gloss-btn' : 'text-slate-400 hover:text-white'
+                    }`}
+                  >
+                    {formatStrikeLabel(d)}
+                  </button>
+                ))}
+              </div>
+            </div>
+          )}
+
           <div>
-            <div className="mb-1.5 text-[11px] font-medium uppercase tracking-wider text-slate-400">Strike Depth</div>
+            <div className="mb-1.5 text-[11px] font-medium uppercase tracking-wider text-slate-400">Candle Time</div>
             <div className="grid grid-cols-3 gap-1 rounded-lg border border-slate-400/15 bg-[#050C1B]/75 p-1">
-              {([1, 2, 3] as const).map((d) => (
+              {(['3m', '5m', '15m'] as const).map((tfOpt) => (
                 <button
-                  key={d}
+                  key={tfOpt}
                   type="button"
-                  onClick={() => setItmDepth(d)}
+                  onClick={() => {
+                    setTimeframe(tfOpt);
+                    void executeBacktest(targetPts, slPts, lots, itmDepth, period, tfOpt, condorDelta);
+                  }}
                   className={`rounded-md py-1.5 font-mono text-xs font-semibold transition-colors ${
-                    itmDepth === d ? 'mint-gloss-btn' : 'text-slate-400 hover:text-white'
+                    timeframe === tfOpt ? 'mint-gloss-btn' : 'text-slate-400 hover:text-white'
                   }`}
                 >
-                  ITM{d}
+                  {tfOpt}
                 </button>
               ))}
             </div>
           </div>
 
           {!isRenko && (
-            <>
-              <div>
-                <div className="mb-1 flex items-center justify-between font-mono text-[11px]">
-                  <span className="font-sans uppercase tracking-wider text-slate-400">Target</span>
-                  <span className="font-semibold text-emerald-300">+{targetPts} pts</span>
-                </div>
-                <input
-                  type="range"
-                  min={6}
-                  max={60}
-                  step={1}
-                  value={targetPts}
-                  onChange={(e) => setTargetPts(Number(e.target.value))}
-                  className="w-full accent-emerald-400"
-                />
-              </div>
-
-              {!isOrb30m || slPts > 0 ? (
+            isIronCondor ? (
+              <>
                 <div>
                   <div className="mb-1 flex items-center justify-between font-mono text-[11px]">
-                    <span className="font-sans uppercase tracking-wider text-slate-400">Stop-Loss</span>
-                    <span className="font-semibold text-rose-400">-{slPts} pts</span>
+                    <span className="font-sans uppercase tracking-wider text-slate-400">Target (% Credit)</span>
+                    <span className="font-semibold text-emerald-300">+{targetPts}% Credit</span>
                   </div>
                   <input
                     type="range"
-                    min={4}
-                    max={40}
-                    step={1}
-                    value={slPts}
-                    onChange={(e) => setSlPts(Number(e.target.value))}
+                    min={20}
+                    max={80}
+                    step={5}
+                    value={targetPts}
+                    onChange={(e) => setTargetPts(Number(e.target.value))}
                     className="w-full accent-emerald-400"
                   />
                 </div>
-              ) : (
+
                 <div className="flex items-center justify-between rounded-lg border border-slate-400/15 bg-[#050C1B]/65 px-2.5 py-2 font-mono text-[11px]">
                   <span className="font-sans uppercase tracking-wider text-slate-400">Stop-Loss</span>
-                  <span className="font-semibold text-rose-400">Breakout Candle Low</span>
+                  <span className="font-semibold text-rose-400">
+                    Short Breach + {condorDelta === 10 ? 3 : 5}Δ Wings
+                  </span>
                 </div>
-              )}
-            </>
+              </>
+            ) : (
+              <>
+                <div>
+                  <div className="mb-1 flex items-center justify-between font-mono text-[11px]">
+                    <span className="font-sans uppercase tracking-wider text-slate-400">Target</span>
+                    <span className="font-semibold text-emerald-300">
+                      {isPlaybook5m && targetPts <= 0 ? 'Auto 1.5R' : `+${targetPts} pts`}
+                    </span>
+                  </div>
+                  <input
+                    type="range"
+                    min={isPlaybook5m ? 0 : 6}
+                    max={60}
+                    step={1}
+                    value={targetPts}
+                    onChange={(e) => setTargetPts(Number(e.target.value))}
+                    className="w-full accent-emerald-400"
+                  />
+                </div>
+
+                {!isOrb30m || slPts > 0 ? (
+                  <div>
+                    <div className="mb-1 flex items-center justify-between font-mono text-[11px]">
+                      <span className="font-sans uppercase tracking-wider text-slate-400">Stop-Loss</span>
+                      <span className="font-semibold text-rose-400">
+                        {isPlaybook5m && slPts <= 0 ? 'Swing Low + Trail +1R' : `-${slPts} pts`}
+                      </span>
+                    </div>
+                    <input
+                      type="range"
+                      min={isPlaybook5m ? 0 : 4}
+                      max={40}
+                      step={1}
+                      value={slPts}
+                      onChange={(e) => setSlPts(Number(e.target.value))}
+                      className="w-full accent-emerald-400"
+                    />
+                  </div>
+                ) : (
+                  <div className="flex items-center justify-between rounded-lg border border-slate-400/15 bg-[#050C1B]/65 px-2.5 py-2 font-mono text-[11px]">
+                    <span className="font-sans uppercase tracking-wider text-slate-400">Stop-Loss</span>
+                    <span className="font-semibold text-rose-400">Breakout Low + Trail</span>
+                  </div>
+                )}
+              </>
+            )
           )}
 
           {activeStrategy && (
@@ -280,10 +420,16 @@ export const BacktestPage: React.FC<BacktestPageProps> = ({ strategies, initialS
                     ? isAtrRenko
                       ? 'Renko Red Close · ATR14'
                       : 'Renko Red Close · 10pt'
+                    : isIronCondor
+                    ? `TGT +${targetPts}% Credit / SL Short Breach`
+                    : isPlaybook5m
+                    ? `${targetPts > 0 ? `TGT +${targetPts}` : '1.5R'} / ${slPts > 0 ? `SL -${slPts}` : 'Swing'} · Trail +1R`
                     : isOrb30m && slPts <= 0
-                    ? `TGT +${targetPts} / SL Breakout Low`
+                    ? `TGT +${targetPts} / B/O Low · Trail`
+                    : trailingSlLabel
+                    ? `TGT +${targetPts} / SL -${slPts} · Trail`
                     : `TGT +${targetPts} / SL -${slPts} pts`}{' '}
-                  · {activeStrategy.timeframe || '5m'}
+                  · {timeframe || '5m'}
                 </span>
                 <span className="inline-flex items-center gap-1 text-slate-400">
                   {showRules ? 'Hide Rules' : 'Rules'}
@@ -300,25 +446,54 @@ export const BacktestPage: React.FC<BacktestPageProps> = ({ strategies, initialS
                       {meta.renkoBacktestDesc} · Exit Target &amp; SL on 1st Red block close.
                     </div>
                   )}
+                  {isPlaybook5m && (
+                    <div className="rounded border border-emerald-400/20 bg-emerald-400/10 p-2 text-slate-300 leading-relaxed">
+                      <span className="font-semibold text-emerald-300">{playbookRuleLabel}:</span>{' '}
+                      {playbookBacktestDesc}
+                    </div>
+                  )}
                   {isOrb30m && (
                     <div className="rounded border border-emerald-400/20 bg-emerald-400/10 p-2 text-slate-300 leading-relaxed">
-                      <span className="font-semibold text-emerald-300">ORB_30M Rules:</span>{' '}
-                      Marks 1st 30-min candle high (09:15–09:45). When a 5m option candle (&gt;= 09:45) breaks and closes above the 30m high line, enters at next candle open with SL at breakout candle low and +{targetPts} pts Target.
+                      <span className="font-semibold text-emerald-300">ORB_30M + Trailing SL:</span>{' '}
+                      Marks 1st 30m high (09:15–09:45). On {timeframe || '5m'} close above (&gt;= 09:45), enters next open with initial SL at breakout low, +{targetPts} pts Target, and Trailing SL (+{Math.max(14, Number((targetPts * 0.8).toFixed(1)))} pts gain locks max(Entry+2, Peak-{Math.max(8, Number((targetPts * 0.4).toFixed(1)))})).
+                    </div>
+                  )}
+                  {isVwapEma && (
+                    <div className="rounded border border-emerald-400/20 bg-emerald-400/10 p-2 text-slate-300 leading-relaxed">
+                      <span className="font-semibold text-emerald-300">VWAP + EMA Pullback:</span>{' '}
+                      Requires {timeframe || '15m'} EMA9 &gt; rising EMA21 &amp; Close &gt; VWAP after a pullback into VWAP and green reclaim close above prior high (&gt;= 09:45). Target +{targetPts} / SL -{slPts} with Breakeven Trail (+{Math.max(3.5, Number((targetPts * 0.59).toFixed(1)))} pts locks BE+1.5).
+                    </div>
+                  )}
+                  {isIronCondor && (
+                    <div className="rounded border border-emerald-400/20 bg-emerald-400/10 p-2 text-slate-300 leading-relaxed">
+                      <span className="font-semibold text-emerald-300">
+                        Iron Condor ({condorDelta}Δ Short / {condorDelta === 10 ? 3 : 5}Δ Wings):
+                      </span>{' '}
+                      Deploys weekly 4-leg defined-risk credit spread &gt;= 09:45 IST when DTE &gt;= 1.5 days (BUY {condorDelta === 10 ? 3 : 5}Δ wings first, SELL {condorDelta}Δ CE &amp; PE). Captures theta decay at +{targetPts}% net credit, stops on spot touch of either short strike, or squares off on expiry 15:10 IST with full 4-leg F&amp;O charges.
                     </div>
                   )}
                   <div className="font-mono text-slate-400 space-y-1">
                     <div>
                       Chart:{' '}
                       <span className="text-slate-200">
-                        {activeStrategy.apply_on === 'BOTH' ? 'Both CE & PE' : activeStrategy.apply_on || 'Both CE & PE'} ·{' '}
-                        {activeStrategy.timeframe || '5m'} ITM{itmDepth} (
-                        {getStrikeAnchor(activeStrategy.strike_mode, selectedSlug)})
+                        {isIronCondor ? (
+                          <>
+                            4-Leg Defined Risk · {timeframe || '15m'} · {condorDelta}Δ Short /{' '}
+                            {condorDelta === 10 ? 3 : 5}Δ Wings
+                          </>
+                        ) : (
+                          <>
+                            {activeStrategy.apply_on === 'BOTH' ? 'Both CE & PE' : activeStrategy.apply_on || 'Both CE & PE'} ·{' '}
+                            {timeframe || '5m'} {formatStrikeLabel(itmDepth)} (
+                            {getStrikeAnchor(activeStrategy.strike_mode, selectedSlug)})
+                          </>
+                        )}
                       </span>
                     </div>
                     <div>
                       Risk:{' '}
                       <span className="text-slate-200">
-                        Max {Math.min(2, activeStrategy.max_trades_per_day ?? 2)}/day (1st TGT stops) · ₹{activeStrategy.max_daily_loss ?? 2600} cap
+                        Max {Math.min(2, activeStrategy.max_trades_per_day ?? (isIronCondor ? 1 : 2))}/day · ₹{activeStrategy.max_daily_loss ?? (isIronCondor ? 5000 : 2600)} cap
                       </span>
                     </div>
                     <div>
@@ -370,7 +545,7 @@ export const BacktestPage: React.FC<BacktestPageProps> = ({ strategies, initialS
 
           <button
             type="button"
-            onClick={() => executeBacktest(targetPts, slPts, lots)}
+            onClick={() => executeBacktest(targetPts, slPts, lots, itmDepth, period, timeframe, condorDelta)}
             disabled={running}
             className="mint-gloss-btn flex w-full items-center justify-center gap-2 rounded-lg py-2.5 text-xs font-semibold disabled:opacity-50"
           >
@@ -438,10 +613,22 @@ export const BacktestPage: React.FC<BacktestPageProps> = ({ strategies, initialS
 
           {/* Equity Curve & Drawdown */}
           <div className="glass-panel rounded-xl p-4">
-            <div className="mb-3 flex items-center justify-between font-mono text-xs uppercase tracking-wider text-slate-400">
-              <span>Equity Curve &amp; Drawdown · {activeStrategy?.name} · {period}</span>
-              <span>Real Historical NSE/BSE Feed</span>
+            <div className="mb-3 flex flex-wrap items-center justify-between gap-2 font-mono text-xs uppercase tracking-wider text-slate-400">
+              <span>
+                Equity Curve &amp; Drawdown · {activeStrategy?.name} · {result?.period || period} ·{' '}
+                <span className="text-emerald-300">{result?.timeframe || timeframe || '5m'}</span>
+              </span>
+              <span>
+                {result?.coverage_start && result?.coverage_end
+                  ? `${result.coverage_start} → ${result.coverage_end} · Real Historical NSE/BSE Feed`
+                  : 'Real Historical NSE/BSE Feed'}
+              </span>
             </div>
+            {result?.coverage_note && (
+              <div className="mb-3 rounded-lg border border-amber-400/30 bg-amber-400/10 px-3 py-2 text-xs text-amber-200">
+                {result.coverage_note}
+              </div>
+            )}
             <EquityCurveChart
               points={result?.equity_curve || []}
               height={240}
@@ -452,8 +639,15 @@ export const BacktestPage: React.FC<BacktestPageProps> = ({ strategies, initialS
           {/* Monthly Returns */}
           {result && result.monthly_returns.length > 0 && (
             <div className="glass-panel rounded-xl p-4">
-              <div className="mb-3 text-[11px] font-medium uppercase tracking-wider text-slate-400">
-                Monthly Returns
+              <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
+                <span className="text-[11px] font-medium uppercase tracking-wider text-slate-400">
+                  Monthly Returns ({result.timeframe || timeframe || '5m'} bars)
+                </span>
+                {result.coverage_start && result.coverage_end && (
+                  <span className="font-mono text-[11px] text-slate-400">
+                    Window {result.coverage_start} to {result.coverage_end}
+                  </span>
+                )}
               </div>
               <div className="flex flex-wrap gap-2.5 font-mono tabular-nums">
                 {result.monthly_returns.map((m) => (
@@ -465,7 +659,12 @@ export const BacktestPage: React.FC<BacktestPageProps> = ({ strategies, initialS
                         : 'border-rose-400/25 bg-rose-400/10'
                     }`}
                   >
-                    <div className="text-[10px] text-slate-400">{m.month}</div>
+                    <div className="flex items-center gap-1.5 text-[10px] text-slate-400">
+                      <span>{m.month}</span>
+                      {m.is_partial && (
+                        <span className="text-amber-300">(partial)</span>
+                      )}
+                    </div>
                     <div
                       className={`mt-0.5 text-sm font-semibold ${
                         m.pnl >= 0 ? 'text-emerald-300' : 'text-rose-400'
@@ -473,6 +672,11 @@ export const BacktestPage: React.FC<BacktestPageProps> = ({ strategies, initialS
                     >
                       {formatSignedINR(m.pnl)}
                     </div>
+                    {(m.sessions !== undefined || m.trades !== undefined) && (
+                      <div className="mt-0.5 text-[10px] text-slate-400">
+                        {m.sessions ?? 0}d · {m.trades ?? 0}T
+                      </div>
+                    )}
                   </div>
                 ))}
               </div>
@@ -483,7 +687,9 @@ export const BacktestPage: React.FC<BacktestPageProps> = ({ strategies, initialS
           {result && result.replay_candles.length > 0 && (
             <div className="glass-panel rounded-xl p-4">
               <div className="mb-3 flex items-center justify-between">
-                <span className="text-sm font-semibold text-white">Latest Session Option Replay</span>
+                <span className="text-sm font-semibold text-white">
+                  {isIronCondor ? 'Latest Spread Credit Replay' : 'Latest Session Option Replay'}
+                </span>
                 <span className="font-mono text-xs text-slate-400">{result.replay_date}</span>
               </div>
               <CandlestickChart
@@ -500,12 +706,13 @@ export const BacktestPage: React.FC<BacktestPageProps> = ({ strategies, initialS
                     index_symbol: result.index_symbol,
                     strike: 0,
                     option_type: t.contract.endsWith('PE') ? ('PE' as const) : ('CE' as const),
+                    side: isIronCondor ? ('SELL' as const) : ('BUY' as const),
                     qty: t.qty,
                     entry_price: t.entry,
                     target_price: t.target,
-                    sl_price: t.sl,
+                    sl_price: isIronCondor ? 0 : t.sl,
                     ltp: t.exit,
-                    entry_time: t.entry_time,
+                    entry_time: isIronCondor ? t.entry_time.slice(-5) : t.entry_time,
                     status: 'CLOSED' as const,
                     exit_price: t.exit,
                     exit_time: t.exit_time,
@@ -516,7 +723,7 @@ export const BacktestPage: React.FC<BacktestPageProps> = ({ strategies, initialS
                     pnl: t.pnl,
                   }))}
                 plannedBracket={
-                  !isRenko && targetPts > 0 && slPts > 0
+                  !isRenko && !isIronCondor && targetPts > 0 && slPts > 0
                     ? { targetPts, slPts, label: 'Replay' }
                     : undefined
                 }
@@ -538,8 +745,8 @@ export const BacktestPage: React.FC<BacktestPageProps> = ({ strategies, initialS
                     <tr className="border-b border-slate-400/15 text-[11px] uppercase tracking-wider text-slate-400">
                       <th className="py-2 pr-3">Date</th>
                       <th className="py-2 pr-3">Contract</th>
-                      <th className="py-2 pr-3">Entry</th>
-                      <th className="py-2 pr-3">Exit</th>
+                      <th className="py-2 pr-3">{isIronCondor ? 'Entry Credit' : 'Entry'}</th>
+                      <th className="py-2 pr-3">{isIronCondor ? 'Exit Debit' : 'Exit'}</th>
                       <th className="py-2 pr-3">Reason</th>
                       <th className="py-2 pr-3 text-right">Charges</th>
                       <th className="py-2 text-right">Net P&amp;L</th>
@@ -556,7 +763,9 @@ export const BacktestPage: React.FC<BacktestPageProps> = ({ strategies, initialS
                         <td className="py-2 pr-3 text-slate-200">
                           {t.exit.toFixed(2)} <span className="text-slate-500">{t.exit_time}</span>
                         </td>
-                        <td className="py-2 pr-3 text-slate-300">{t.reason}</td>
+                        <td className={`py-2 pr-3 ${t.reason === 'TRAIL_SL' || t.reason === 'TARGET' ? 'text-emerald-300' : 'text-slate-300'}`}>
+                          {t.reason}
+                        </td>
                         <td className="py-2 pr-3 text-right text-slate-400">{formatINR(t.charges, true)}</td>
                         <td
                           className={`py-2 text-right font-semibold ${

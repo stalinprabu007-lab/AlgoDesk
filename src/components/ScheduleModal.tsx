@@ -1,0 +1,421 @@
+import React, { useEffect, useState } from 'react';
+import { X } from 'lucide-react';
+import { ScheduleDeployMode, ScheduleRecord, ScheduleWeekday, StrategyRecord } from '../types/trading';
+import { SCHEDULE_WEEKDAYS, WEEKDAY_PRESETS, sortWeekdays, validateScheduleForm } from '../utils/scheduleHelpers';
+
+export interface ScheduleFormPayload {
+  name: string;
+  time_hhmm: string;
+  weekdays: ScheduleWeekday[];
+  enabled: boolean;
+  auto_daily_login: boolean;
+  deploy_mode: ScheduleDeployMode;
+  strategy_slugs: string[];
+  enable_auto_engine: boolean;
+}
+
+interface ScheduleModalProps {
+  open: boolean;
+  editing: ScheduleRecord | null;
+  strategies: StrategyRecord[];
+  saving: boolean;
+  onClose: () => void;
+  onSave: (payload: ScheduleFormPayload) => Promise<void>;
+}
+
+const TIME_PRESETS = ['09:05', '09:10', '09:15', '09:30'];
+
+export const ScheduleModal: React.FC<ScheduleModalProps> = ({
+  open,
+  editing,
+  strategies,
+  saving,
+  onClose,
+  onSave,
+}) => {
+  const [name, setName] = useState('');
+  const [timeHhmm, setTimeHhmm] = useState('09:10');
+  const [weekdays, setWeekdays] = useState<ScheduleWeekday[]>(['MON', 'TUE', 'WED', 'THU', 'FRI']);
+  const [autoDailyLogin, setAutoDailyLogin] = useState(true);
+  const [deployMode, setDeployMode] = useState<ScheduleDeployMode>('PAPER');
+  const [allStrategies, setAllStrategies] = useState(true);
+  const [selectedSlugs, setSelectedSlugs] = useState<string[]>([]);
+  const [enableAutoEngine, setEnableAutoEngine] = useState(true);
+  const [enabled, setEnabled] = useState(true);
+  const [formError, setFormError] = useState('');
+
+  useEffect(() => {
+    if (!open) return;
+    setFormError('');
+    if (editing) {
+      setName(editing.name);
+      setTimeHhmm(editing.time_hhmm);
+      setWeekdays(editing.weekdays.length > 0 ? sortWeekdays(editing.weekdays) : ['MON', 'TUE', 'WED', 'THU', 'FRI']);
+      setAutoDailyLogin(editing.auto_daily_login);
+      setDeployMode(editing.deploy_mode);
+      setAllStrategies(editing.strategy_slugs.length === 0);
+      setSelectedSlugs(editing.strategy_slugs);
+      setEnableAutoEngine(editing.enable_auto_engine);
+      setEnabled(editing.enabled);
+    } else {
+      setName('Morning Pre-Market Launch');
+      setTimeHhmm('09:10');
+      setWeekdays(['MON', 'TUE', 'WED', 'THU', 'FRI']);
+      setAutoDailyLogin(true);
+      setDeployMode('PAPER');
+      setAllStrategies(true);
+      setSelectedSlugs([]);
+      setEnableAutoEngine(true);
+      setEnabled(true);
+    }
+  }, [open, editing]);
+
+  if (!open) return null;
+
+  const toggleDay = (day: ScheduleWeekday) => {
+    setWeekdays((prev) => {
+      if (prev.includes(day)) {
+        return prev.filter((d) => d !== day);
+      }
+      return sortWeekdays([...prev, day]);
+    });
+  };
+
+  const toggleStrategySlug = (slug: string) => {
+    setSelectedSlugs((prev) =>
+      prev.includes(slug) ? prev.filter((s) => s !== slug) : [...prev, slug]
+    );
+  };
+
+  const handleSubmit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    const slugs = deployMode === 'LOGIN_ONLY' || allStrategies ? [] : selectedSlugs;
+    const validationErr = validateScheduleForm({
+      name,
+      time_hhmm: timeHhmm,
+      weekdays,
+      deploy_mode: deployMode,
+      strategy_slugs: slugs,
+    });
+    if (validationErr) {
+      setFormError(validationErr);
+      return;
+    }
+    if (deployMode !== 'LOGIN_ONLY' && !allStrategies && selectedSlugs.length === 0) {
+      setFormError('Select at least one strategy or switch scope to All Strategies.');
+      return;
+    }
+
+    setFormError('');
+    try {
+      await onSave({
+        name: name.trim(),
+        time_hhmm: timeHhmm.trim(),
+        weekdays: sortWeekdays(weekdays),
+        enabled,
+        auto_daily_login: deployMode === 'LOGIN_ONLY' ? true : autoDailyLogin,
+        deploy_mode: deployMode,
+        strategy_slugs: slugs,
+        enable_auto_engine: deployMode === 'LOGIN_ONLY' ? false : enableAutoEngine,
+      });
+    } catch (err) {
+      setFormError(err instanceof Error ? err.message : 'Unable to save schedule');
+    }
+  };
+
+  return (
+    <div className="fixed inset-0 z-50 flex items-center justify-center bg-[#020612]/80 p-4 backdrop-blur-sm">
+      <div
+        role="dialog"
+        aria-modal="true"
+        aria-labelledby="schedule-modal-title"
+        className="glass-panel max-h-[90vh] w-full max-w-xl overflow-y-auto rounded-2xl p-6"
+      >
+        <div className="flex items-start justify-between gap-4 border-b border-slate-400/15 pb-4">
+          <div>
+            <h2 id="schedule-modal-title" className="font-display text-lg font-bold text-white">
+              {editing ? 'Edit Schedule' : 'New Schedule'}
+            </h2>
+            <p className="mt-0.5 text-xs text-slate-400">
+              Runs daily broker login and deploys chosen strategies automatically at the set IST time, once per day.
+            </p>
+          </div>
+          <button
+            type="button"
+            onClick={onClose}
+            aria-label="Close schedule modal"
+            className="rounded-lg p-1.5 text-slate-400 hover:bg-white/5 hover:text-white"
+          >
+            <X className="h-4 w-4" />
+          </button>
+        </div>
+
+        <form onSubmit={handleSubmit} className="mt-5 space-y-5">
+          {formError && (
+            <div className="rounded-lg border border-rose-400/35 bg-rose-500/10 px-3.5 py-2.5 text-xs text-rose-300">
+              {formError}
+            </div>
+          )}
+
+          {/* Name & Time */}
+          <div className="grid grid-cols-1 gap-4 sm:grid-cols-[1fr_160px]">
+            <div>
+              <label htmlFor="schedule-name" className="mb-1.5 block text-[11px] font-medium uppercase tracking-wider text-slate-400">
+                Schedule Name
+              </label>
+              <input
+                id="schedule-name"
+                type="text"
+                value={name}
+                onChange={(e) => setName(e.target.value)}
+                placeholder="Morning Pre-Market Launch"
+                className="glass-input w-full rounded-lg px-3 py-2 text-sm text-white"
+              />
+            </div>
+
+            <div>
+              <label htmlFor="schedule-time" className="mb-1.5 block text-[11px] font-medium uppercase tracking-wider text-slate-400">
+                Run Time (IST)
+              </label>
+              <input
+                id="schedule-time"
+                type="time"
+                value={timeHhmm}
+                onChange={(e) => setTimeHhmm(e.target.value)}
+                className="glass-input w-full rounded-lg px-3 py-2 font-mono text-sm text-white"
+              />
+            </div>
+          </div>
+
+          <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
+            <span className="text-slate-400">Quick IST presets:</span>
+            <div className="flex flex-wrap items-center gap-1.5">
+              {TIME_PRESETS.map((preset) => (
+                <button
+                  key={preset}
+                  type="button"
+                  onClick={() => setTimeHhmm(preset)}
+                  className={`rounded-md border px-2.5 py-1 font-mono text-[11px] font-semibold transition-colors ${
+                    timeHhmm === preset
+                      ? 'border-emerald-400/45 bg-emerald-400/15 text-emerald-200'
+                      : 'border-slate-400/20 bg-slate-900/50 text-slate-300 hover:border-emerald-400/30 hover:text-white'
+                  }`}
+                >
+                  {preset} IST
+                </button>
+              ))}
+            </div>
+          </div>
+
+          {/* Weekdays */}
+          <div>
+            <div className="mb-2 flex items-center justify-between">
+              <span className="text-[11px] font-medium uppercase tracking-wider text-slate-400">
+                Active Weekdays
+              </span>
+              <div className="flex items-center gap-2">
+                {WEEKDAY_PRESETS.map((p) => (
+                  <button
+                    key={p.label}
+                    type="button"
+                    onClick={() => setWeekdays(p.days)}
+                    className="text-[11px] font-medium text-emerald-300 hover:text-emerald-200"
+                  >
+                    {p.label}
+                  </button>
+                ))}
+              </div>
+            </div>
+            <div className="grid grid-cols-7 gap-1.5">
+              {SCHEDULE_WEEKDAYS.map((day) => {
+                const active = weekdays.includes(day);
+                return (
+                  <button
+                    key={day}
+                    type="button"
+                    aria-pressed={active}
+                    onClick={() => toggleDay(day)}
+                    className={`rounded-lg border py-2 font-mono text-xs font-semibold transition-colors ${
+                      active
+                        ? 'mint-gloss-btn border-transparent'
+                        : 'border-slate-400/20 bg-[#050C1B]/75 text-slate-400 hover:border-emerald-400/30 hover:text-slate-200'
+                    }`}
+                  >
+                    {day}
+                  </button>
+                );
+              })}
+            </div>
+          </div>
+
+          {/* Deploy Action */}
+          <div>
+            <div className="mb-2 text-[11px] font-medium uppercase tracking-wider text-slate-400">
+              Deployment Mode
+            </div>
+            <div className="grid grid-cols-3 gap-2 rounded-xl border border-slate-400/15 bg-[#050C1B]/75 p-1">
+              {(
+                [
+                  { id: 'PAPER', label: 'PAPER', desc: 'Deploy in paper sandbox' },
+                  { id: 'LIVE', label: 'LIVE', desc: 'Deploy real broker orders' },
+                  { id: 'LOGIN_ONLY', label: 'LOGIN ONLY', desc: 'Refresh broker session' },
+                ] as const
+              ).map((m) => (
+                <button
+                  key={m.id}
+                  type="button"
+                  onClick={() => setDeployMode(m.id)}
+                  className={`rounded-lg px-2.5 py-2 text-left transition-colors ${
+                    deployMode === m.id
+                      ? 'mint-gloss-btn'
+                      : 'text-slate-300 hover:bg-white/[0.04] hover:text-white'
+                  }`}
+                >
+                  <div className="font-mono text-xs font-bold">{m.label}</div>
+                  <div className={`mt-0.5 text-[10px] ${deployMode === m.id ? 'text-[#05101F]/80' : 'text-slate-400'}`}>
+                    {m.desc}
+                  </div>
+                </button>
+              ))}
+            </div>
+          </div>
+
+          {/* Broker Login + Auto Engine */}
+          <div className="space-y-2.5 border-t border-slate-400/15 pt-4">
+            <label className="flex cursor-pointer items-start gap-3">
+              <input
+                type="checkbox"
+                checked={deployMode === 'LOGIN_ONLY' ? true : autoDailyLogin}
+                disabled={deployMode === 'LOGIN_ONLY'}
+                onChange={(e) => setAutoDailyLogin(e.target.checked)}
+                className="mt-0.5 h-4 w-4 rounded border-slate-400/30 accent-emerald-400"
+              />
+              <div>
+                <div className="text-xs font-semibold text-white">Run Daily Broker Login (TOTP / session check)</div>
+                <div className="text-[11px] text-slate-400">
+                  Verifies or refreshes Angel One TOTP session before starting strategies. If TOTP fails and LIVE is selected, the schedule records Refused.
+                </div>
+              </div>
+            </label>
+
+            {deployMode !== 'LOGIN_ONLY' && (
+              <label className="flex cursor-pointer items-start gap-3">
+                <input
+                  type="checkbox"
+                  checked={enableAutoEngine}
+                  onChange={(e) => setEnableAutoEngine(e.target.checked)}
+                  className="mt-0.5 h-4 w-4 rounded border-slate-400/30 accent-emerald-400"
+                />
+                <div>
+                  <div className="text-xs font-semibold text-white">Enable Server Auto-Engine</div>
+                  <div className="text-[11px] text-slate-400">
+                    Arms the background worker loop so deployed strategies execute automatically when signals form.
+                  </div>
+                </div>
+              </label>
+            )}
+          </div>
+
+          {/* Strategy Scope */}
+          {deployMode !== 'LOGIN_ONLY' && (
+            <div className="border-t border-slate-400/15 pt-4">
+              <div className="mb-2.5 flex items-center justify-between">
+                <span className="text-[11px] font-medium uppercase tracking-wider text-slate-400">
+                  Strategy Scope
+                </span>
+                <div className="flex items-center gap-2">
+                  <button
+                    type="button"
+                    onClick={() => setAllStrategies(true)}
+                    className={`rounded-md px-2.5 py-1 text-xs font-medium ${
+                      allStrategies
+                        ? 'border border-emerald-400/40 bg-emerald-400/15 text-emerald-200'
+                        : 'text-slate-400 hover:text-white'
+                    }`}
+                  >
+                    All Strategies ({strategies.length})
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setAllStrategies(false);
+                      if (selectedSlugs.length === 0 && strategies.length > 0) {
+                        setSelectedSlugs([strategies[0].slug]);
+                      }
+                    }}
+                    className={`rounded-md px-2.5 py-1 text-xs font-medium ${
+                      !allStrategies
+                        ? 'border border-emerald-400/40 bg-emerald-400/15 text-emerald-200'
+                        : 'text-slate-400 hover:text-white'
+                    }`}
+                  >
+                    Pick Specific
+                  </button>
+                </div>
+              </div>
+
+              {!allStrategies && (
+                <div className="grid max-h-44 grid-cols-1 gap-1.5 overflow-y-auto rounded-xl border border-slate-400/15 bg-[#050C1B]/65 p-2.5 sm:grid-cols-2">
+                  {strategies.map((st) => {
+                    const checked = selectedSlugs.includes(st.slug);
+                    return (
+                      <label
+                        key={st.slug}
+                        className={`flex cursor-pointer items-center justify-between gap-2 rounded-lg border px-2.5 py-2 text-xs transition-colors ${
+                          checked
+                            ? 'border-emerald-400/35 bg-emerald-400/10 text-white'
+                            : 'border-transparent text-slate-300 hover:bg-white/[0.04]'
+                        }`}
+                      >
+                        <span className="flex items-center gap-2 truncate">
+                          <input
+                            type="checkbox"
+                            checked={checked}
+                            onChange={() => toggleStrategySlug(st.slug)}
+                            className="h-3.5 w-3.5 accent-emerald-400"
+                          />
+                          <span className="truncate font-medium">{st.name}</span>
+                        </span>
+                        <span className="font-mono text-[10px] text-slate-400">{st.index_symbol}</span>
+                      </label>
+                    );
+                  })}
+                </div>
+              )}
+            </div>
+          )}
+
+          {/* Footer Actions */}
+          <div className="flex items-center justify-between gap-3 border-t border-slate-400/15 pt-4">
+            <label className="flex cursor-pointer items-center gap-2 text-xs text-slate-300">
+              <input
+                type="checkbox"
+                checked={enabled}
+                onChange={(e) => setEnabled(e.target.checked)}
+                className="h-4 w-4 accent-emerald-400"
+              />
+              <span>Switch schedule ON immediately</span>
+            </label>
+
+            <div className="flex items-center gap-2.5">
+              <button
+                type="button"
+                onClick={onClose}
+                className="rounded-lg border border-slate-400/20 bg-slate-900/50 px-4 py-2 text-xs font-medium text-slate-300 hover:text-white"
+              >
+                Cancel
+              </button>
+              <button
+                type="submit"
+                disabled={saving}
+                className="mint-gloss-btn rounded-lg px-4 py-2 text-xs font-semibold disabled:opacity-50"
+              >
+                {saving ? 'Saving…' : editing ? 'Save Changes' : 'Create Schedule'}
+              </button>
+            </div>
+          </div>
+        </form>
+      </div>
+    </div>
+  );
+};

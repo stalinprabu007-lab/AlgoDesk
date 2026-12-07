@@ -3,7 +3,7 @@ import { Play, XCircle, ArrowRight, Radio, BarChart3, Clock } from 'lucide-react
 import { apiRequest } from '../api/client';
 import { DashboardResponse, NavRoute } from '../types/trading';
 import { formatCompactINR, formatSignedINR } from '../utils/formatting';
-import { getItmDepth, getStrikeAnchor, getStrategyDisplayMeta } from '../utils/strategyMeta';
+import { formatStrikeLabel, getItmDepth, getStrikeAnchor, getStrategyDisplayMeta } from '../utils/strategyMeta';
 import { EquityCurveChart } from '../components/EquityCurveChart';
 
 interface DashboardPageProps {
@@ -128,7 +128,7 @@ export const DashboardPage: React.FC<DashboardPageProps> = ({
       if (res.triggered) {
         setFeedback({
           type: 'ok',
-          text: `${selectedStrategy.name} -> BUY ${res.contract || res.signal} · ${res.reason || 'Live signal'}`,
+          text: `${selectedStrategy.name} -> ${res.contract || `BUY ${res.signal}`} · ${res.reason || 'Live signal'}`,
         });
       } else {
         setFeedback({
@@ -317,7 +317,7 @@ export const DashboardPage: React.FC<DashboardPageProps> = ({
               <div className="flex flex-wrap items-center gap-3 shrink-0">
                 {itm1Meta && (
                   <div className="flex items-center gap-1.5 font-mono text-[11px] text-slate-400">
-                    <span>ITM{itmDepth}</span>
+                    <span>{formatStrikeLabel(itmDepth)}</span>
                     <span className="font-semibold text-emerald-300">CE {itm1Meta.itm1Ce}</span>
                     <span className="text-slate-600">/</span>
                     <span className="font-semibold text-rose-300">PE {itm1Meta.itm1Pe}</span>
@@ -349,16 +349,27 @@ export const DashboardPage: React.FC<DashboardPageProps> = ({
                 <div className="mb-3 flex flex-wrap items-center justify-between gap-2 font-mono text-[11px] text-slate-400">
                   <div className="flex flex-wrap items-center gap-x-2 gap-y-1">
                     <span>
-                      {anchorTime} {selectedStrategy.timeframe || '5m'} Spot:{' '}
+                      {meta.isIronCondor ? 'Spot:' : `${anchorTime} ${selectedStrategy.timeframe || '5m'} Spot:`}{' '}
                       <span className="text-slate-200">{itm1Meta ? itm1Meta.spot915.toFixed(2) : '—'}</span>
                     </span>
                     <span>·</span>
                     <span>
-                      Strike: <span className="text-sky-300">ITM{itmDepth}</span>
+                      {meta.isIronCondor ? (
+                        <>
+                          Setup: <span className="text-sky-300">{meta.condorShortLabel}</span>
+                        </>
+                      ) : (
+                        <>
+                          Strike: <span className="text-sky-300">{formatStrikeLabel(itmDepth)}</span>
+                        </>
+                      )}
                     </span>
                     <span>·</span>
                     <span>
-                      Apply: <span className="text-slate-200">{selectedStrategy.apply_on || 'BOTH'}</span>
+                      Apply:{' '}
+                      <span className="text-slate-200">
+                        {meta.isIronCondor ? '4-Leg Spread' : selectedStrategy.apply_on || 'BOTH'}
+                      </span>
                     </span>
                     <span>·</span>
                     <span>
@@ -378,6 +389,34 @@ export const DashboardPage: React.FC<DashboardPageProps> = ({
                         <span>
                           TGT/SL <span className="text-rose-400">Red Block Close</span>
                         </span>
+                      </>
+                    ) : meta.isIronCondor ? (
+                      <>
+                        <span>
+                          TGT <span className="text-emerald-300">+{selectedStrategy.target_pts ?? 45}% Credit</span>
+                        </span>
+                        <span>·</span>
+                        <span>
+                          SL <span className="text-rose-400">Short Breach</span>
+                        </span>
+                      </>
+                    ) : meta.isPlaybook5m ? (
+                      <>
+                        <span>
+                          TGT{' '}
+                          <span className="text-emerald-300">
+                            {(selectedStrategy.target_pts ?? 0) > 0 ? `+${selectedStrategy.target_pts} pts` : '1.5R'}
+                          </span>
+                        </span>
+                        <span>·</span>
+                        <span>
+                          SL{' '}
+                          <span className="text-rose-400">
+                            {(selectedStrategy.sl_pts ?? 0) > 0 ? `-${selectedStrategy.sl_pts} pts` : 'Swing Low'}
+                          </span>
+                        </span>
+                        <span>·</span>
+                        <span className="text-emerald-300">Trail +1R</span>
                       </>
                     ) : (
                       <>
@@ -399,7 +438,8 @@ export const DashboardPage: React.FC<DashboardPageProps> = ({
                     <span>Exit {selectedStrategy.force_exit_time || '15:10'}</span>
                     <span>·</span>
                     <span>
-                      Max {selectedStrategy.max_trades_per_day ?? 2}/day · ₹{selectedStrategy.max_daily_loss ?? 2600} cap
+                      Max {selectedStrategy.max_trades_per_day ?? (meta.isIronCondor ? 1 : 2)}/day · ₹
+                      {selectedStrategy.max_daily_loss ?? (meta.isIronCondor ? 5000 : 2600)} cap
                     </span>
                   </div>
                   <span className="text-[10px] text-emerald-300/85">
@@ -447,15 +487,38 @@ export const DashboardPage: React.FC<DashboardPageProps> = ({
                     {strategyTrades.slice(0, 6).map((t, idx) => (
                       <tr key={t.id} className="hover:bg-slate-400/5">
                         <td className="py-2.5 pr-3 text-slate-500">{String(idx + 1).padStart(2, '0')}</td>
-                        <td className="py-2.5 pr-3 font-semibold text-emerald-300">{t.contract_symbol}</td>
+                        <td className="py-2.5 pr-3 font-semibold text-emerald-300">
+                          <span className="inline-flex items-center gap-1.5">
+                            {t.side === 'SELL' ? (
+                              <span className="rounded border border-amber-400/35 bg-amber-400/12 px-1 py-0.5 text-[9px] font-bold text-amber-300">
+                                SELL
+                              </span>
+                            ) : t.spread_group ? (
+                              <span className="rounded border border-sky-400/35 bg-sky-400/12 px-1 py-0.5 text-[9px] font-bold text-sky-300">
+                                BUY
+                              </span>
+                            ) : null}
+                            <span>{t.contract_symbol}</span>
+                          </span>
+                        </td>
                         <td className="py-2.5 pr-3 text-sky-300">
                           {t.entry_price.toFixed(2)} <span className="text-slate-500">{t.entry_time}</span>
                         </td>
                         <td className="py-2.5 pr-3 text-emerald-300">
-                          {t.target_price > 0 ? t.target_price.toFixed(2) : 'Red Cls'}
+                          {t.target_price > 0
+                            ? t.spread_group
+                              ? `Deb ≤${t.target_price.toFixed(1)}`
+                              : t.target_price.toFixed(2)
+                            : 'Red Cls'}
                         </td>
                         <td className="py-2.5 pr-3 text-rose-400">
-                          {t.sl_price > 0 ? t.sl_price.toFixed(2) : 'Red Cls'}
+                          {t.sl_price > 0
+                            ? t.spread_group
+                              ? `Spot ${t.sl_price.toFixed(0)}`
+                              : t.sl_price.toFixed(2)
+                            : t.spread_group
+                            ? 'Wing Hedge'
+                            : 'Red Cls'}
                         </td>
                         <td className="py-2.5 pr-3 text-slate-200">
                           {(t.status === 'OPEN' ? t.ltp : t.exit_price).toFixed(2)}{' '}
@@ -552,7 +615,20 @@ export const DashboardPage: React.FC<DashboardPageProps> = ({
                           {pos.mode} · {pos.broker_code.toUpperCase()}
                         </td>
                         <td className="py-2.5 pr-3 font-sans text-slate-300">{pos.strategy_slug}</td>
-                        <td className="py-2.5 pr-3 font-semibold text-emerald-300">{pos.contract_symbol}</td>
+                        <td className="py-2.5 pr-3 font-semibold text-emerald-300">
+                          <span className="inline-flex items-center gap-1.5">
+                            {pos.side === 'SELL' ? (
+                              <span className="rounded border border-amber-400/35 bg-amber-400/12 px-1 py-0.5 text-[9px] font-bold text-amber-300">
+                                SELL
+                              </span>
+                            ) : pos.spread_group ? (
+                              <span className="rounded border border-sky-400/35 bg-sky-400/12 px-1 py-0.5 text-[9px] font-bold text-sky-300">
+                                BUY
+                              </span>
+                            ) : null}
+                            <span>{pos.contract_symbol}</span>
+                          </span>
+                        </td>
                         <td className="py-2.5 pr-3 text-sky-300">
                           {pos.entry_price.toFixed(2)} <span className="text-slate-500">{pos.entry_time}</span>
                         </td>
