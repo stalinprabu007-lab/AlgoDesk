@@ -1,5 +1,6 @@
 import React, { useId } from 'react';
 import { formatCompactINR } from '../utils/formatting';
+import { useTheme } from '../utils/ThemeContext';
 
 interface EquityPoint {
   date?: string;
@@ -19,13 +20,19 @@ export const EquityCurveChart: React.FC<EquityCurveChartProps> = ({
   points,
   height = 220,
   showDrawdown = false,
-  accentColor = '#34D399',
+  accentColor,
 }) => {
   const gradId = useId();
+  const { theme } = useTheme();
+  const isDark = theme === 'dark';
+  const strokeAccent = accentColor || (isDark ? '#34D399' : '#059669');
+  const gridStroke = isDark ? 'rgba(134, 173, 230, 0.14)' : 'rgba(59, 130, 246, 0.16)';
+  const ddRuleStroke = isDark ? 'rgba(134, 173, 230, 0.22)' : 'rgba(59, 130, 246, 0.25)';
+  const labelFill = isDark ? '#8FA7C9' : '#475569';
 
   if (points.length === 0) {
     return (
-      <div className="flex h-[140px] items-center justify-center text-xs text-slate-500">
+      <div className="flex h-[140px] items-center justify-center text-xs text-slate-500 dark:text-slate-400">
         No closed trades recorded yet — execute a paper or live trade to build your equity curve.
       </div>
     );
@@ -61,8 +68,8 @@ export const EquityCurveChart: React.FC<EquityCurveChartProps> = ({
     <svg viewBox={`0 0 ${width} ${height}`} className="w-full overflow-visible">
       <defs>
         <linearGradient id={gradId} x1="0" y1="0" x2="0" y2="1">
-          <stop offset="0%" stopColor={accentColor} stopOpacity="0.28" />
-          <stop offset="100%" stopColor={accentColor} stopOpacity="0.01" />
+          <stop offset="0%" stopColor={strokeAccent} stopOpacity={isDark ? '0.32' : '0.24'} />
+          <stop offset="100%" stopColor={strokeAccent} stopOpacity="0.02" />
         </linearGradient>
       </defs>
 
@@ -71,14 +78,14 @@ export const EquityCurveChart: React.FC<EquityCurveChartProps> = ({
         const y = yOfEq(val);
         return (
           <g key={idx}>
-            <line x1={padLeft} x2={width - padRight} y1={y} y2={y} stroke="rgba(134, 173, 230, 0.14)" strokeDasharray="2 3" />
+            <line x1={padLeft} x2={width - padRight} y1={y} y2={y} stroke={gridStroke} strokeDasharray="2 3" />
             <text
               x={padLeft - 8}
               y={y + 3}
               textAnchor="end"
-              fill="#8FA7C9"
+              fill={labelFill}
               fontSize="10"
-              fontFamily="JetBrains Mono, monospace"
+              fontFamily="Roboto Mono, monospace"
             >
               {formatCompactINR(val)}
             </text>
@@ -87,18 +94,18 @@ export const EquityCurveChart: React.FC<EquityCurveChartProps> = ({
       })}
 
       <path d={areaPath} fill={`url(#${gradId})`} />
-      <path d={linePath} fill="none" stroke={accentColor} strokeWidth={2.2} strokeLinejoin="round" />
+      <path d={linePath} fill="none" stroke={strokeAccent} strokeWidth={2.2} strokeLinejoin="round" />
 
       {showDrawdown && (
         <g>
-          <line x1={padLeft} x2={width - padRight} y1={ddBaseTop} y2={ddBaseTop} stroke="rgba(134, 173, 230, 0.22)" strokeWidth={1} />
+          <line x1={padLeft} x2={width - padRight} y1={ddBaseTop} y2={ddBaseTop} stroke={ddRuleStroke} strokeWidth={1} />
           <text
             x={padLeft - 8}
             y={ddBaseTop + 10}
             textAnchor="end"
-            fill="#8FA7C9"
+            fill={labelFill}
             fontSize="9.5"
-            fontFamily="JetBrains Mono, monospace"
+            fontFamily="Roboto Mono, monospace"
           >
             DD
           </text>
@@ -113,8 +120,8 @@ export const EquityCurveChart: React.FC<EquityCurveChartProps> = ({
                 y={ddBaseTop}
                 width={barW}
                 height={barH}
-                fill="rgba(239, 68, 68, 0.35)"
-                stroke="rgba(239, 68, 68, 0.65)"
+                fill={isDark ? 'rgba(239, 68, 68, 0.35)' : 'rgba(225, 29, 72, 0.25)'}
+                stroke={isDark ? 'rgba(239, 68, 68, 0.65)' : 'rgba(225, 29, 72, 0.6)'}
                 strokeWidth={0.5}
               />
             );

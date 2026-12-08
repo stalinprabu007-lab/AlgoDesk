@@ -240,22 +240,22 @@ export const BrokersPage: React.FC<BrokersPageProps> = ({ paperCapital, onRefres
     const isExpired = b?.status === 'EXPIRED';
     const isError = b?.status === 'ERROR';
     return (
-      <div className="mb-4 flex items-start justify-between gap-2 border-b border-slate-400/15 pb-3">
+      <div className="mb-4 flex items-start justify-between gap-2 border-b border-blue-500/15 pb-3 dark:border-slate-400/15">
         <div>
-          <h2 className="text-sm font-semibold text-white">{b?.display_name || fallbackTitle}</h2>
-          <p className="mt-0.5 text-[11px] text-slate-400">{subtitle}</p>
+          <h2 className="text-sm font-semibold text-slate-900 dark:text-white">{b?.display_name || fallbackTitle}</h2>
+          <p className="mt-0.5 text-[11px] text-slate-500 dark:text-slate-400">{subtitle}</p>
         </div>
         <div className="flex items-center gap-1.5 font-mono text-[11px]">
           {isConnected ? (
-            <span className="inline-flex items-center gap-1 text-emerald-300">
+            <span className="inline-flex items-center gap-1 text-emerald-600 dark:text-emerald-300">
               <CheckCircle2 className="h-3.5 w-3.5" /> CONNECTED
             </span>
           ) : isExpired ? (
-            <span className="inline-flex items-center gap-1 text-amber-300">
+            <span className="inline-flex items-center gap-1 text-amber-600 dark:text-amber-300">
               <AlertTriangle className="h-3.5 w-3.5" /> EXPIRED · LOGIN REQ
             </span>
           ) : isError ? (
-            <span className="inline-flex items-center gap-1 text-rose-400">
+            <span className="inline-flex items-center gap-1 text-rose-600 dark:text-rose-400">
               <AlertTriangle className="h-3.5 w-3.5" /> ERROR
             </span>
           ) : (
@@ -275,8 +275,8 @@ export const BrokersPage: React.FC<BrokersPageProps> = ({ paperCapital, onRefres
     <div className="space-y-6">
       <div className="flex flex-wrap items-end justify-between gap-4">
         <div>
-          <h1 className="text-2xl font-bold tracking-tight text-white">Brokers &amp; Live API</h1>
-          <p className="mt-1 text-xs text-slate-400">
+          <h1 className="text-2xl font-bold tracking-tight text-slate-900 dark:text-white">Brokers &amp; Live API</h1>
+          <p className="mt-1 text-xs text-slate-500 dark:text-slate-400">
             Connect Zerodha Kite Connect v3, Dhan HQ v2, and Angel One SmartAPI for daily 06:00 IST token refresh and live order routing.
           </p>
         </div>
@@ -285,18 +285,18 @@ export const BrokersPage: React.FC<BrokersPageProps> = ({ paperCapital, onRefres
             type="button"
             onClick={handleDailyLogin}
             disabled={dailyLoggingIn || loading}
-            className="flex items-center gap-2 rounded-lg border border-sky-400/35 bg-sky-400/12 px-3.5 py-2 text-xs font-semibold text-sky-200 transition-colors hover:bg-sky-400/20 disabled:opacity-50 whitespace-nowrap shrink-0"
+            className="vibrant-sky-btn flex items-center gap-2 rounded-lg px-3.5 py-2 text-xs font-semibold disabled:opacity-50 whitespace-nowrap shrink-0"
           >
-            <KeyRound className={`h-3.5 w-3.5 ${dailyLoggingIn ? 'animate-pulse text-sky-300' : ''}`} />
+            <KeyRound className={`h-3.5 w-3.5 ${dailyLoggingIn ? 'animate-pulse' : ''}`} />
             <span>{dailyLoggingIn ? 'Checking Daily Sessions…' : 'Daily Broker Login'}</span>
           </button>
           <button
             type="button"
             onClick={handleSync}
             disabled={syncing || loading}
-            className="flex items-center gap-2 rounded-lg border border-slate-400/20 bg-slate-900/50 px-3.5 py-2 text-xs font-medium text-slate-200 transition-colors hover:border-emerald-400/35 hover:text-white disabled:opacity-50 whitespace-nowrap shrink-0"
+            className="flex items-center gap-2 rounded-lg border border-slate-300 bg-white/85 px-3.5 py-2 text-xs font-medium text-slate-700 shadow-xs transition-colors hover:border-emerald-500/45 hover:text-slate-900 disabled:opacity-50 whitespace-nowrap shrink-0 dark:border-slate-400/20 dark:bg-slate-900/50 dark:text-slate-200 dark:shadow-none dark:hover:border-emerald-400/35 dark:hover:text-white"
           >
-            <RefreshCw className={`h-3.5 w-3.5 ${syncing ? 'animate-spin text-emerald-300' : ''}`} />
+            <RefreshCw className={`h-3.5 w-3.5 ${syncing ? 'animate-spin text-emerald-500 dark:text-emerald-300' : ''}`} />
             <span>Sync Live Portfolio</span>
           </button>
         </div>
@@ -307,8 +307,8 @@ export const BrokersPage: React.FC<BrokersPageProps> = ({ paperCapital, onRefres
           role="status"
           className={`rounded-lg border px-4 py-2.5 text-xs ${
             statusMsg.type === 'ok'
-              ? 'border-emerald-400/30 bg-emerald-400/10 text-emerald-200'
-              : 'border-rose-400/30 bg-rose-400/10 text-rose-300'
+              ? 'border-emerald-500/35 bg-emerald-500/12 text-emerald-800 dark:border-emerald-400/30 dark:bg-emerald-400/10 dark:text-emerald-200'
+              : 'border-rose-500/35 bg-rose-500/12 text-rose-700 dark:border-rose-400/30 dark:bg-rose-400/10 dark:text-rose-300'
           }`}
         >
           {statusMsg.text}
@@ -318,26 +318,26 @@ export const BrokersPage: React.FC<BrokersPageProps> = ({ paperCapital, onRefres
       {/* Live Stream & Scrip Master Status Bar */}
       <div className="glass-panel flex flex-wrap items-center justify-between gap-3 rounded-xl px-4 py-3 font-mono text-xs">
         <div className="flex flex-wrap items-center gap-x-4 gap-y-1">
-          <span className="text-slate-400">
+          <span className="text-slate-500 dark:text-slate-400">
             Stream:{' '}
-            <span className={data?.feed_status?.ws_connected ? 'font-semibold text-emerald-300' : 'font-semibold text-sky-300'}>
+            <span className={data?.feed_status?.ws_connected ? 'font-semibold text-emerald-600 dark:text-emerald-300' : 'font-semibold text-sky-600 dark:text-sky-300'}>
               {data?.feed_status?.feed_mode || 'Async Live Feed'}
             </span>
           </span>
-          <span className="text-slate-600">·</span>
-          <span className="text-slate-400">
-            Option Tokens: <span className="text-slate-200">{data?.feed_status?.subscribed_options ?? 0}</span>
+          <span className="text-slate-400 dark:text-slate-600">·</span>
+          <span className="text-slate-500 dark:text-slate-400">
+            Option Tokens: <span className="font-semibold text-slate-900 dark:text-slate-200">{data?.feed_status?.subscribed_options ?? 0}</span>
           </span>
-          <span className="text-slate-600">·</span>
-          <span className="text-slate-400">
+          <span className="text-slate-400 dark:text-slate-600">·</span>
+          <span className="text-slate-500 dark:text-slate-400">
             Scrip Master:{' '}
-            <span className="text-slate-200">
+            <span className="font-semibold text-slate-900 dark:text-slate-200">
               {(data?.instrument_status?.contracts_count ?? 0).toLocaleString('en-IN')} contracts
             </span>
           </span>
           {data?.instrument_status?.updated_at && (
             <>
-              <span className="text-slate-600">·</span>
+              <span className="text-slate-400 dark:text-slate-600">·</span>
               <span className="text-slate-500">Updated {data.instrument_status.updated_at.slice(11, 19)} IST</span>
             </>
           )}
@@ -346,7 +346,7 @@ export const BrokersPage: React.FC<BrokersPageProps> = ({ paperCapital, onRefres
           type="button"
           onClick={handleRefreshScripMaster}
           disabled={refreshingMaster}
-          className="rounded-lg border border-slate-400/20 bg-slate-900/50 px-3 py-1.5 text-[11px] font-medium text-slate-200 transition-colors hover:border-emerald-400/40 hover:text-emerald-300 disabled:opacity-50 whitespace-nowrap shrink-0"
+          className="rounded-lg border border-slate-300 bg-white/85 px-3 py-1.5 text-[11px] font-medium text-slate-700 shadow-xs transition-colors hover:border-emerald-500/45 hover:text-emerald-700 disabled:opacity-50 whitespace-nowrap shrink-0 dark:border-slate-400/20 dark:bg-slate-900/50 dark:text-slate-200 dark:shadow-none dark:hover:border-emerald-400/40 dark:hover:text-emerald-300"
         >
           {refreshingMaster ? 'Syncing Contracts…' : 'Refresh Scrip Master'}
         </button>
@@ -359,80 +359,80 @@ export const BrokersPage: React.FC<BrokersPageProps> = ({ paperCapital, onRefres
           <div>
             {renderStatusHeader(zBroker, 'Zerodha Kite', 'api.kite.trade · Kite Connect v3')}
             {zBroker?.status === 'CONNECTED' && (
-              <div className="mb-4 rounded-lg border border-emerald-400/25 bg-emerald-400/10 p-3 font-mono text-xs tabular-nums">
-                <div className="flex justify-between text-slate-200">
+              <div className="mb-4 rounded-lg border border-emerald-500/30 bg-emerald-500/10 p-3 font-mono text-xs tabular-nums dark:border-emerald-400/25 dark:bg-emerald-400/10">
+                <div className="flex justify-between text-slate-700 dark:text-slate-200">
                   <span>Available Margin</span>
-                  <span className="font-semibold text-emerald-300">{formatINR(zBroker.margin_available, true)}</span>
+                  <span className="font-semibold text-emerald-700 dark:text-emerald-300">{formatINR(zBroker.margin_available, true)}</span>
                 </div>
-                <div className="mt-1 flex justify-between text-[11px] text-slate-400">
+                <div className="mt-1 flex justify-between text-[11px] text-slate-500 dark:text-slate-400">
                   <span>User {zBroker.client_id || 'Verified'}</span>
                   <span>RTT {zBroker.feed_latency_ms}ms</span>
                 </div>
                 {zBroker.last_verified_at && (
-                  <div className="mt-1 text-[10px] text-slate-400">
+                  <div className="mt-1 text-[10px] text-slate-500 dark:text-slate-400">
                     Last login: {formatVerifiedIst(zBroker.last_verified_at)}
                   </div>
                 )}
               </div>
             )}
             {zBroker?.status === 'EXPIRED' && (
-              <div className="mb-3 rounded border border-amber-400/30 bg-amber-400/10 px-2.5 py-1.5 text-[11px] text-amber-200">
+              <div className="mb-3 rounded border border-amber-500/35 bg-amber-50 px-2.5 py-1.5 text-[11px] text-amber-800 dark:border-amber-400/30 dark:bg-amber-400/10 dark:text-amber-200">
                 Today&apos;s Kite session expired (06:00 IST reset). Paste a new Request Token or Access Token to complete daily login.
               </div>
             )}
             {zBroker?.last_error && zBroker?.status !== 'EXPIRED' && (
-              <div className="mb-3 rounded border border-rose-400/25 bg-rose-400/10 px-2.5 py-1.5 text-[11px] text-rose-300">
+              <div className="mb-3 rounded border border-rose-500/30 bg-rose-500/10 px-2.5 py-1.5 text-[11px] text-rose-700 dark:border-rose-400/25 dark:bg-rose-400/10 dark:text-rose-300">
                 {zBroker.last_error}
               </div>
             )}
 
             <div className="space-y-2.5">
               <div>
-                <label className="mb-1 block text-[11px] text-slate-400">API Key</label>
+                <label className="mb-1 block text-[11px] text-slate-600 dark:text-slate-400">API Key</label>
                 <input
                   type="text"
                   value={zApiKey}
                   onChange={(e) => setZApiKey(e.target.value)}
                   placeholder={zBroker?.api_key_masked || 'Kite API Key'}
-                  className="glass-input w-full rounded-lg px-3 py-2 font-mono text-xs text-white"
+                  className="glass-input w-full rounded-lg px-3 py-2 font-mono text-xs text-slate-900 placeholder:text-slate-400 dark:text-white dark:placeholder:text-slate-500"
                 />
               </div>
               <div className="grid grid-cols-2 gap-2">
                 <div>
-                  <label className="mb-1 block text-[11px] text-slate-400">API Secret</label>
+                  <label className="mb-1 block text-[11px] text-slate-600 dark:text-slate-400">API Secret</label>
                   <input
                     type="password"
                     value={zApiSecret}
                     onChange={(e) => setZApiSecret(e.target.value)}
                     placeholder="For token exchange"
-                    className="glass-input w-full rounded-lg px-3 py-2 font-mono text-xs text-white"
+                    className="glass-input w-full rounded-lg px-3 py-2 font-mono text-xs text-slate-900 placeholder:text-slate-400 dark:text-white dark:placeholder:text-slate-500"
                   />
                 </div>
                 <div>
-                  <label className="mb-1 block text-[11px] text-slate-400">Request Token</label>
+                  <label className="mb-1 block text-[11px] text-slate-600 dark:text-slate-400">Request Token</label>
                   <input
                     type="text"
                     value={zRequestToken}
                     onChange={(e) => setZRequestToken(e.target.value)}
                     placeholder="Optional if Access Token set"
-                    className="glass-input w-full rounded-lg px-3 py-2 font-mono text-xs text-white"
+                    className="glass-input w-full rounded-lg px-3 py-2 font-mono text-xs text-slate-900 placeholder:text-slate-400 dark:text-white dark:placeholder:text-slate-500"
                   />
                 </div>
               </div>
               <div>
-                <label className="mb-1 block text-[11px] text-slate-400">Access Token (Direct)</label>
+                <label className="mb-1 block text-[11px] text-slate-600 dark:text-slate-400">Access Token (Direct)</label>
                 <input
                   type="password"
                   value={zAccessToken}
                   onChange={(e) => setZAccessToken(e.target.value)}
                   placeholder="Active Kite access_token"
-                  className="glass-input w-full rounded-lg px-3 py-2 font-mono text-xs text-white"
+                  className="glass-input w-full rounded-lg px-3 py-2 font-mono text-xs text-slate-900 placeholder:text-slate-400 dark:text-white dark:placeholder:text-slate-500"
                 />
               </div>
             </div>
           </div>
 
-          <div className="mt-4 flex flex-wrap items-center gap-2 border-t border-slate-400/15 pt-3">
+          <div className="mt-4 flex flex-wrap items-center gap-2 border-t border-blue-500/15 pt-3 dark:border-slate-400/15">
             <button
               type="button"
               onClick={() =>
@@ -452,7 +452,7 @@ export const BrokersPage: React.FC<BrokersPageProps> = ({ paperCapital, onRefres
               type="button"
               onClick={handleOpenZerodhaOAuth}
               title="Generate Kite Login URL"
-              className="rounded-lg border border-slate-400/20 bg-slate-900/50 p-2 text-slate-300 hover:text-white"
+              className="rounded-lg border border-slate-300 bg-white/85 p-2 text-slate-600 shadow-xs hover:text-slate-900 dark:border-slate-400/20 dark:bg-slate-900/50 dark:text-slate-300 dark:shadow-none dark:hover:text-white"
             >
               <ExternalLink className="h-3.5 w-3.5" />
             </button>
@@ -462,7 +462,7 @@ export const BrokersPage: React.FC<BrokersPageProps> = ({ paperCapital, onRefres
                   <button
                     type="button"
                     onClick={() => handleSetPrimary('zerodha')}
-                    className="rounded-lg border border-slate-400/20 px-2.5 py-2 text-[11px] text-slate-300 hover:text-white"
+                    className="rounded-lg border border-slate-300 bg-white/85 px-2.5 py-2 text-[11px] text-slate-700 hover:text-slate-900 dark:border-slate-400/20 dark:bg-transparent dark:text-slate-300 dark:hover:text-white"
                   >
                     Primary
                   </button>
@@ -471,7 +471,7 @@ export const BrokersPage: React.FC<BrokersPageProps> = ({ paperCapital, onRefres
                   type="button"
                   onClick={() => handleDisconnect('zerodha')}
                   title="Disconnect"
-                  className="rounded-lg border border-rose-400/30 p-2 text-rose-400 hover:bg-rose-400/10"
+                  className="rounded-lg border border-rose-500/35 p-2 text-rose-600 hover:bg-rose-500/10 dark:border-rose-400/30 dark:text-rose-400 dark:hover:bg-rose-400/10"
                 >
                   <Unplug className="h-3.5 w-3.5" />
                 </button>
@@ -485,58 +485,58 @@ export const BrokersPage: React.FC<BrokersPageProps> = ({ paperCapital, onRefres
           <div>
             {renderStatusHeader(dBroker, 'Dhan HQ v2', 'api.dhan.co/v2 · Options & Equity')}
             {dBroker?.status === 'CONNECTED' && (
-              <div className="mb-4 rounded-lg border border-emerald-400/25 bg-emerald-400/10 p-3 font-mono text-xs tabular-nums">
-                <div className="flex justify-between text-slate-200">
+              <div className="mb-4 rounded-lg border border-emerald-500/30 bg-emerald-500/10 p-3 font-mono text-xs tabular-nums dark:border-emerald-400/25 dark:bg-emerald-400/10">
+                <div className="flex justify-between text-slate-700 dark:text-slate-200">
                   <span>Available Balance</span>
-                  <span className="font-semibold text-emerald-300">{formatINR(dBroker.margin_available, true)}</span>
+                  <span className="font-semibold text-emerald-700 dark:text-emerald-300">{formatINR(dBroker.margin_available, true)}</span>
                 </div>
-                <div className="mt-1 flex justify-between text-[11px] text-slate-400">
+                <div className="mt-1 flex justify-between text-[11px] text-slate-500 dark:text-slate-400">
                   <span>Client {dBroker.client_id}</span>
                   <span>RTT {dBroker.feed_latency_ms}ms</span>
                 </div>
                 {dBroker.last_verified_at && (
-                  <div className="mt-1 text-[10px] text-slate-400">
+                  <div className="mt-1 text-[10px] text-slate-500 dark:text-slate-400">
                     Last login: {formatVerifiedIst(dBroker.last_verified_at)}
                   </div>
                 )}
               </div>
             )}
             {dBroker?.status === 'EXPIRED' && (
-              <div className="mb-3 rounded border border-amber-400/30 bg-amber-400/10 px-2.5 py-1.5 text-[11px] text-amber-200">
+              <div className="mb-3 rounded border border-amber-500/35 bg-amber-50 px-2.5 py-1.5 text-[11px] text-amber-800 dark:border-amber-400/30 dark:bg-amber-400/10 dark:text-amber-200">
                 Today&apos;s Dhan token expired (06:00 IST reset). Paste a fresh JWT token to complete daily login.
               </div>
             )}
             {dBroker?.last_error && dBroker?.status !== 'EXPIRED' && (
-              <div className="mb-3 rounded border border-rose-400/25 bg-rose-400/10 px-2.5 py-1.5 text-[11px] text-rose-300">
+              <div className="mb-3 rounded border border-rose-500/30 bg-rose-500/10 px-2.5 py-1.5 text-[11px] text-rose-700 dark:border-rose-400/25 dark:bg-rose-400/10 dark:text-rose-300">
                 {dBroker.last_error}
               </div>
             )}
 
             <div className="space-y-2.5">
               <div>
-                <label className="mb-1 block text-[11px] text-slate-400">Dhan Client ID</label>
+                <label className="mb-1 block text-[11px] text-slate-600 dark:text-slate-400">Dhan Client ID</label>
                 <input
                   type="text"
                   value={dClientId}
                   onChange={(e) => setDClientId(e.target.value)}
                   placeholder={dBroker?.client_id || 'e.g. 1100458921'}
-                  className="glass-input w-full rounded-lg px-3 py-2 font-mono text-xs text-white"
+                  className="glass-input w-full rounded-lg px-3 py-2 font-mono text-xs text-slate-900 placeholder:text-slate-400 dark:text-white dark:placeholder:text-slate-500"
                 />
               </div>
               <div>
-                <label className="mb-1 block text-[11px] text-slate-400">Dhan Access Token (JWT)</label>
+                <label className="mb-1 block text-[11px] text-slate-600 dark:text-slate-400">Dhan Access Token (JWT)</label>
                 <textarea
                   rows={4}
                   value={dAccessToken}
                   onChange={(e) => setDAccessToken(e.target.value)}
                   placeholder="Paste JWT token from web.dhan.co -> My Profile -> DhanHQ Trading APIs"
-                  className="glass-input w-full rounded-lg px-3 py-2 font-mono text-xs text-white"
+                  className="glass-input w-full rounded-lg px-3 py-2 font-mono text-xs text-slate-900 placeholder:text-slate-400 dark:text-white dark:placeholder:text-slate-500"
                 />
               </div>
             </div>
           </div>
 
-          <div className="mt-4 flex flex-wrap items-center gap-2 border-t border-slate-400/15 pt-3">
+          <div className="mt-4 flex flex-wrap items-center gap-2 border-t border-blue-500/15 pt-3 dark:border-slate-400/15">
             <button
               type="button"
               onClick={() => handleConnect('dhan', { client_id: dClientId, access_token: dAccessToken })}
@@ -551,7 +551,7 @@ export const BrokersPage: React.FC<BrokersPageProps> = ({ paperCapital, onRefres
                   <button
                     type="button"
                     onClick={() => handleSetPrimary('dhan')}
-                    className="rounded-lg border border-slate-400/20 px-2.5 py-2 text-[11px] text-slate-300 hover:text-white"
+                    className="rounded-lg border border-slate-300 bg-white/85 px-2.5 py-2 text-[11px] text-slate-700 hover:text-slate-900 dark:border-slate-400/20 dark:bg-transparent dark:text-slate-300 dark:hover:text-white"
                   >
                     Primary
                   </button>
@@ -560,7 +560,7 @@ export const BrokersPage: React.FC<BrokersPageProps> = ({ paperCapital, onRefres
                   type="button"
                   onClick={() => handleDisconnect('dhan')}
                   title="Disconnect"
-                  className="rounded-lg border border-rose-400/30 p-2 text-rose-400 hover:bg-rose-400/10"
+                  className="rounded-lg border border-rose-500/35 p-2 text-rose-600 hover:bg-rose-500/10 dark:border-rose-400/30 dark:text-rose-400 dark:hover:bg-rose-400/10"
                 >
                   <Unplug className="h-3.5 w-3.5" />
                 </button>
@@ -574,31 +574,31 @@ export const BrokersPage: React.FC<BrokersPageProps> = ({ paperCapital, onRefres
           <div>
             {renderStatusHeader(aBroker, 'Angel One SmartAPI', 'apiconnect.angelone.in · Auto TOTP')}
             {aBroker?.status === 'CONNECTED' && (
-              <div className="mb-4 rounded-lg border border-emerald-400/25 bg-emerald-400/10 p-3 font-mono text-xs tabular-nums">
-                <div className="flex justify-between text-slate-200">
+              <div className="mb-4 rounded-lg border border-emerald-500/30 bg-emerald-500/10 p-3 font-mono text-xs tabular-nums dark:border-emerald-400/25 dark:bg-emerald-400/10">
+                <div className="flex justify-between text-slate-700 dark:text-slate-200">
                   <span>Available Cash</span>
-                  <span className="font-semibold text-emerald-300">{formatINR(aBroker.margin_available, true)}</span>
+                  <span className="font-semibold text-emerald-700 dark:text-emerald-300">{formatINR(aBroker.margin_available, true)}</span>
                 </div>
-                <div className="mt-1 flex justify-between text-[11px] text-slate-400">
+                <div className="mt-1 flex justify-between text-[11px] text-slate-500 dark:text-slate-400">
                   <span>Client {aBroker.client_id}</span>
                   <span>RTT {aBroker.feed_latency_ms}ms</span>
                 </div>
                 {aBroker.last_verified_at && (
-                  <div className="mt-1 text-[10px] text-slate-400">
+                  <div className="mt-1 text-[10px] text-slate-500 dark:text-slate-400">
                     Last login: {formatVerifiedIst(aBroker.last_verified_at)}
                   </div>
                 )}
               </div>
             )}
             {aBroker?.status === 'EXPIRED' && (
-              <div className="mb-3 rounded border border-amber-400/30 bg-amber-400/10 px-2.5 py-1.5 text-[11px] text-amber-200">
+              <div className="mb-3 rounded border border-amber-500/35 bg-amber-50 px-2.5 py-1.5 text-[11px] text-amber-800 dark:border-amber-400/30 dark:bg-amber-400/10 dark:text-amber-200">
                 {aBroker.can_auto_daily_login
                   ? 'Daily session expired (06:00 IST). Click 1-Click Daily Login below using your saved TOTP credentials.'
                   : 'Daily Angel One session expired (06:00 IST reset). Re-authenticate below for today.'}
               </div>
             )}
             {aBroker?.last_error && aBroker?.status !== 'EXPIRED' && (
-              <div className="mb-3 rounded border border-rose-400/25 bg-rose-400/10 px-2.5 py-1.5 text-[11px] text-rose-300">
+              <div className="mb-3 rounded border border-rose-500/30 bg-rose-500/10 px-2.5 py-1.5 text-[11px] text-rose-700 dark:border-rose-400/25 dark:bg-rose-400/10 dark:text-rose-300">
                 {aBroker.last_error}
               </div>
             )}
@@ -606,62 +606,62 @@ export const BrokersPage: React.FC<BrokersPageProps> = ({ paperCapital, onRefres
             <div className="space-y-2.5">
               <div className="grid grid-cols-2 gap-2">
                 <div>
-                  <label className="mb-1 block text-[11px] text-slate-400">SmartAPI Key</label>
+                  <label className="mb-1 block text-[11px] text-slate-600 dark:text-slate-400">SmartAPI Key</label>
                   <input
                     type="text"
                     value={aApiKey}
                     onChange={(e) => setAApiKey(e.target.value)}
                     placeholder={aBroker?.api_key_masked || 'X-PrivateKey'}
-                    className="glass-input w-full rounded-lg px-3 py-2 font-mono text-xs text-white"
+                    className="glass-input w-full rounded-lg px-3 py-2 font-mono text-xs text-slate-900 placeholder:text-slate-400 dark:text-white dark:placeholder:text-slate-500"
                   />
                 </div>
                 <div>
-                  <label className="mb-1 block text-[11px] text-slate-400">Client Code</label>
+                  <label className="mb-1 block text-[11px] text-slate-600 dark:text-slate-400">Client Code</label>
                   <input
                     type="text"
                     value={aClientCode}
                     onChange={(e) => setAClientCode(e.target.value)}
                     placeholder="e.g. A123456"
-                    className="glass-input w-full rounded-lg px-3 py-2 font-mono text-xs text-white"
+                    className="glass-input w-full rounded-lg px-3 py-2 font-mono text-xs text-slate-900 placeholder:text-slate-400 dark:text-white dark:placeholder:text-slate-500"
                   />
                 </div>
               </div>
               <div className="grid grid-cols-2 gap-2">
                 <div>
-                  <label className="mb-1 block text-[11px] text-slate-400">Trading PIN</label>
+                  <label className="mb-1 block text-[11px] text-slate-600 dark:text-slate-400">Trading PIN</label>
                   <input
                     type="password"
                     value={aPin}
                     onChange={(e) => setAPin(e.target.value)}
                     placeholder="4-digit PIN"
-                    className="glass-input w-full rounded-lg px-3 py-2 font-mono text-xs text-white"
+                    className="glass-input w-full rounded-lg px-3 py-2 font-mono text-xs text-slate-900 placeholder:text-slate-400 dark:text-white dark:placeholder:text-slate-500"
                   />
                 </div>
                 <div>
-                  <label className="mb-1 block text-[11px] text-slate-400">TOTP Secret / 6-digit</label>
+                  <label className="mb-1 block text-[11px] text-slate-600 dark:text-slate-400">TOTP Secret / 6-digit</label>
                   <input
                     type="password"
                     value={aTotpSecret}
                     onChange={(e) => setATotpSecret(e.target.value)}
                     placeholder="Base32 TOTP key"
-                    className="glass-input w-full rounded-lg px-3 py-2 font-mono text-xs text-white"
+                    className="glass-input w-full rounded-lg px-3 py-2 font-mono text-xs text-slate-900 placeholder:text-slate-400 dark:text-white dark:placeholder:text-slate-500"
                   />
                 </div>
               </div>
               <div>
-                <label className="mb-1 block text-[11px] text-slate-400">Or Direct JWT Token</label>
+                <label className="mb-1 block text-[11px] text-slate-600 dark:text-slate-400">Or Direct JWT Token</label>
                 <input
                   type="password"
                   value={aJwtToken}
                   onChange={(e) => setAJwtToken(e.target.value)}
                   placeholder="Optional if PIN + TOTP provided"
-                  className="glass-input w-full rounded-lg px-3 py-2 font-mono text-xs text-white"
+                  className="glass-input w-full rounded-lg px-3 py-2 font-mono text-xs text-slate-900 placeholder:text-slate-400 dark:text-white dark:placeholder:text-slate-500"
                 />
               </div>
             </div>
           </div>
 
-          <div className="mt-4 flex flex-wrap items-center gap-2 border-t border-slate-400/15 pt-3">
+          <div className="mt-4 flex flex-wrap items-center gap-2 border-t border-blue-500/15 pt-3 dark:border-slate-400/15">
             <button
               type="button"
               onClick={() =>
@@ -688,7 +688,7 @@ export const BrokersPage: React.FC<BrokersPageProps> = ({ paperCapital, onRefres
                   <button
                     type="button"
                     onClick={() => handleSetPrimary('angelone')}
-                    className="rounded-lg border border-slate-400/20 px-2.5 py-2 text-[11px] text-slate-300 hover:text-white"
+                    className="rounded-lg border border-slate-300 bg-white/85 px-2.5 py-2 text-[11px] text-slate-700 hover:text-slate-900 dark:border-slate-400/20 dark:bg-transparent dark:text-slate-300 dark:hover:text-white"
                   >
                     Primary
                   </button>
@@ -697,7 +697,7 @@ export const BrokersPage: React.FC<BrokersPageProps> = ({ paperCapital, onRefres
                   type="button"
                   onClick={() => handleDisconnect('angelone')}
                   title="Disconnect"
-                  className="rounded-lg border border-rose-400/30 p-2 text-rose-400 hover:bg-rose-400/10"
+                  className="rounded-lg border border-rose-500/35 p-2 text-rose-600 hover:bg-rose-500/10 dark:border-rose-400/30 dark:text-rose-400 dark:hover:bg-rose-400/10"
                 >
                   <Unplug className="h-3.5 w-3.5" />
                 </button>
@@ -709,7 +709,7 @@ export const BrokersPage: React.FC<BrokersPageProps> = ({ paperCapital, onRefres
 
       {/* Cross-Broker Portfolio & Paper Wallet */}
       <div className="glass-panel rounded-xl p-4">
-        <div className="mb-4 flex flex-wrap items-center justify-between gap-3 border-b border-slate-400/15 pb-3">
+        <div className="mb-4 flex flex-wrap items-center justify-between gap-3 border-b border-blue-500/15 pb-3 dark:border-slate-400/15">
           <div className="flex flex-wrap items-center gap-1.5">
             {(
               [
@@ -725,8 +725,8 @@ export const BrokersPage: React.FC<BrokersPageProps> = ({ paperCapital, onRefres
                 onClick={() => setActiveTab(tab.id)}
                 className={`rounded-md px-3 py-1.5 text-xs font-medium transition-colors whitespace-nowrap shrink-0 ${
                   activeTab === tab.id
-                    ? 'border border-emerald-400/30 bg-emerald-400/15 text-emerald-200'
-                    : 'text-slate-400 hover:text-slate-200'
+                    ? 'border border-emerald-500/40 bg-emerald-500/12 text-emerald-700 dark:border-emerald-400/30 dark:bg-emerald-400/15 dark:text-emerald-200'
+                    : 'text-slate-600 hover:text-slate-900 dark:text-slate-400 dark:hover:text-slate-200'
                 }`}
               >
                 {tab.label}
@@ -738,15 +738,15 @@ export const BrokersPage: React.FC<BrokersPageProps> = ({ paperCapital, onRefres
         {activeTab === 'positions' && (
           <div>
             {!data || data.live_positions.length === 0 ? (
-              <div className="py-8 text-center text-xs text-slate-400">
+              <div className="py-8 text-center text-xs text-slate-500 dark:text-slate-400">
                 No open live broker positions fetched. Connect Zerodha, Dhan, or Angel One above and click{' '}
-                <span className="font-medium text-slate-200">Sync Live Portfolio</span>.
+                <span className="font-medium text-slate-800 dark:text-slate-200">Sync Live Portfolio</span>.
               </div>
             ) : (
               <div className="overflow-x-auto">
                 <table className="w-full text-left text-xs font-mono tabular-nums">
                   <thead>
-                    <tr className="border-b border-slate-400/15 text-[11px] uppercase tracking-wider text-slate-400">
+                    <tr className="border-b border-blue-500/15 text-[11px] uppercase tracking-wider text-slate-500 dark:border-slate-400/15 dark:text-slate-400">
                       <th className="py-2 pr-3">Broker</th>
                       <th className="py-2 pr-3">Symbol</th>
                       <th className="py-2 pr-3">Exchange</th>
@@ -757,17 +757,17 @@ export const BrokersPage: React.FC<BrokersPageProps> = ({ paperCapital, onRefres
                       <th className="py-2 text-right">P&amp;L</th>
                     </tr>
                   </thead>
-                  <tbody className="divide-y divide-slate-400/10">
+                  <tbody className="divide-y divide-blue-500/10 dark:divide-slate-400/10">
                     {data.live_positions.map((p, i) => (
-                      <tr key={i} className="hover:bg-slate-400/5">
-                        <td className="py-2.5 pr-3 uppercase text-emerald-300">{p.broker}</td>
-                        <td className="py-2.5 pr-3 font-semibold text-white">{p.symbol}</td>
-                        <td className="py-2.5 pr-3 text-slate-400">{p.exchange}</td>
-                        <td className="py-2.5 pr-3 text-slate-400">{p.product}</td>
-                        <td className="py-2.5 pr-3 text-right text-slate-200">{p.qty}</td>
-                        <td className="py-2.5 pr-3 text-right text-slate-300">{p.avg_price.toFixed(2)}</td>
-                        <td className="py-2.5 pr-3 text-right text-slate-200">{p.ltp.toFixed(2)}</td>
-                        <td className={`py-2.5 text-right font-semibold ${p.pnl >= 0 ? 'text-emerald-300' : 'text-rose-400'}`}>
+                      <tr key={i} className="hover:bg-blue-500/5 dark:hover:bg-slate-400/5">
+                        <td className="py-2.5 pr-3 uppercase text-emerald-600 dark:text-emerald-300">{p.broker}</td>
+                        <td className="py-2.5 pr-3 font-semibold text-slate-900 dark:text-white">{p.symbol}</td>
+                        <td className="py-2.5 pr-3 text-slate-500 dark:text-slate-400">{p.exchange}</td>
+                        <td className="py-2.5 pr-3 text-slate-500 dark:text-slate-400">{p.product}</td>
+                        <td className="py-2.5 pr-3 text-right text-slate-800 dark:text-slate-200">{p.qty}</td>
+                        <td className="py-2.5 pr-3 text-right text-slate-700 dark:text-slate-300">{p.avg_price.toFixed(2)}</td>
+                        <td className="py-2.5 pr-3 text-right text-slate-800 dark:text-slate-200">{p.ltp.toFixed(2)}</td>
+                        <td className={`py-2.5 text-right font-semibold ${p.pnl >= 0 ? 'text-emerald-600 dark:text-emerald-300' : 'text-rose-600 dark:text-rose-400'}`}>
                           {formatINR(p.pnl, true)}
                         </td>
                       </tr>
@@ -785,7 +785,7 @@ export const BrokersPage: React.FC<BrokersPageProps> = ({ paperCapital, onRefres
               <div className="overflow-x-auto">
                 <table className="w-full text-left text-xs font-mono tabular-nums">
                   <thead>
-                    <tr className="border-b border-slate-400/15 text-[11px] uppercase tracking-wider text-slate-400">
+                    <tr className="border-b border-blue-500/15 text-[11px] uppercase tracking-wider text-slate-500 dark:border-slate-400/15 dark:text-slate-400">
                       <th className="py-2 pr-3">Symbol</th>
                       <th className="py-2 pr-3">Exchange</th>
                       <th className="py-2 pr-3 text-right">Qty</th>
@@ -794,7 +794,7 @@ export const BrokersPage: React.FC<BrokersPageProps> = ({ paperCapital, onRefres
                       <th className="py-2 text-right">P&amp;L</th>
                     </tr>
                   </thead>
-                  <tbody className="divide-y divide-slate-400/10">
+                  <tbody className="divide-y divide-blue-500/10 dark:divide-slate-400/10">
                     {data.live_holdings.map((h, i) => {
                       const sym = String(h.tradingsymbol ?? h.tradingSymbol ?? h.symbol ?? '—');
                       const exch = String(h.exchange ?? 'NSE');
@@ -803,13 +803,13 @@ export const BrokersPage: React.FC<BrokersPageProps> = ({ paperCapital, onRefres
                       const ltp = Number(h.last_price ?? h.ltp ?? 0);
                       const pnl = Number(h.pnl ?? h.profitandloss ?? (ltp - avg) * qty);
                       return (
-                        <tr key={i} className="hover:bg-slate-400/5">
-                          <td className="py-2.5 pr-3 font-semibold text-white">{sym}</td>
-                          <td className="py-2.5 pr-3 text-slate-400">{exch}</td>
-                          <td className="py-2.5 pr-3 text-right text-slate-200">{qty}</td>
-                          <td className="py-2.5 pr-3 text-right text-slate-300">{avg.toFixed(2)}</td>
-                          <td className="py-2.5 pr-3 text-right text-slate-200">{ltp.toFixed(2)}</td>
-                          <td className={`py-2.5 text-right font-semibold ${pnl >= 0 ? 'text-emerald-300' : 'text-rose-400'}`}>
+                        <tr key={i} className="hover:bg-blue-500/5 dark:hover:bg-slate-400/5">
+                          <td className="py-2.5 pr-3 font-semibold text-slate-900 dark:text-white">{sym}</td>
+                          <td className="py-2.5 pr-3 text-slate-500 dark:text-slate-400">{exch}</td>
+                          <td className="py-2.5 pr-3 text-right text-slate-800 dark:text-slate-200">{qty}</td>
+                          <td className="py-2.5 pr-3 text-right text-slate-700 dark:text-slate-300">{avg.toFixed(2)}</td>
+                          <td className="py-2.5 pr-3 text-right text-slate-800 dark:text-slate-200">{ltp.toFixed(2)}</td>
+                          <td className={`py-2.5 text-right font-semibold ${pnl >= 0 ? 'text-emerald-600 dark:text-emerald-300' : 'text-rose-600 dark:text-rose-400'}`}>
                             {formatINR(pnl, true)}
                           </td>
                         </tr>
@@ -819,7 +819,7 @@ export const BrokersPage: React.FC<BrokersPageProps> = ({ paperCapital, onRefres
                 </table>
               </div>
             ) : (
-              <div className="py-8 text-center text-xs text-slate-400">
+              <div className="py-8 text-center text-xs text-slate-500 dark:text-slate-400">
                 No live demat holdings fetched. Connect a broker API above to stream live holdings.
               </div>
             )}
@@ -832,7 +832,7 @@ export const BrokersPage: React.FC<BrokersPageProps> = ({ paperCapital, onRefres
               <div className="overflow-x-auto">
                 <table className="w-full text-left text-xs font-mono tabular-nums">
                   <thead>
-                    <tr className="border-b border-slate-400/15 text-[11px] uppercase tracking-wider text-slate-400">
+                    <tr className="border-b border-blue-500/15 text-[11px] uppercase tracking-wider text-slate-500 dark:border-slate-400/15 dark:text-slate-400">
                       <th className="py-2 pr-3">Order ID</th>
                       <th className="py-2 pr-3">Symbol</th>
                       <th className="py-2 pr-3">Side</th>
@@ -843,7 +843,7 @@ export const BrokersPage: React.FC<BrokersPageProps> = ({ paperCapital, onRefres
                       <th className="py-2 text-right">Action</th>
                     </tr>
                   </thead>
-                  <tbody className="divide-y divide-slate-400/10">
+                  <tbody className="divide-y divide-blue-500/10 dark:divide-slate-400/10">
                     {data.live_orders.map((o, i) => {
                       const orderId = String(o.order_id ?? o.orderId ?? o.orderid ?? '');
                       const sym = String(o.tradingsymbol ?? o.tradingSymbol ?? '—');
@@ -855,28 +855,28 @@ export const BrokersPage: React.FC<BrokersPageProps> = ({ paperCapital, onRefres
                       const brokerGuess = o.orderId ? 'dhan' : o.orderid ? 'angelone' : 'zerodha';
                       const canCancel = /open|pending|trigger/i.test(status) && Boolean(orderId);
                       return (
-                        <tr key={orderId || i} className="hover:bg-slate-400/5">
-                          <td className="py-2.5 pr-3 text-slate-400">#{orderId || i + 1}</td>
-                          <td className="py-2.5 pr-3 font-semibold text-white">{sym}</td>
-                          <td className={`py-2.5 pr-3 font-semibold ${side === 'BUY' ? 'text-emerald-300' : 'text-rose-400'}`}>
+                        <tr key={orderId || i} className="hover:bg-blue-500/5 dark:hover:bg-slate-400/5">
+                          <td className="py-2.5 pr-3 text-slate-500 dark:text-slate-400">#{orderId || i + 1}</td>
+                          <td className="py-2.5 pr-3 font-semibold text-slate-900 dark:text-white">{sym}</td>
+                          <td className={`py-2.5 pr-3 font-semibold ${side === 'BUY' ? 'text-emerald-600 dark:text-emerald-300' : 'text-rose-600 dark:text-rose-400'}`}>
                             {side}
                           </td>
-                          <td className="py-2.5 pr-3 text-slate-300">{oType}</td>
-                          <td className="py-2.5 pr-3 text-right text-slate-200">{qty}</td>
-                          <td className="py-2.5 pr-3 text-right text-slate-200">{price.toFixed(2)}</td>
-                          <td className="py-2.5 pr-3 text-slate-300">{status}</td>
+                          <td className="py-2.5 pr-3 text-slate-700 dark:text-slate-300">{oType}</td>
+                          <td className="py-2.5 pr-3 text-right text-slate-800 dark:text-slate-200">{qty}</td>
+                          <td className="py-2.5 pr-3 text-right text-slate-800 dark:text-slate-200">{price.toFixed(2)}</td>
+                          <td className="py-2.5 pr-3 text-slate-700 dark:text-slate-300">{status}</td>
                           <td className="py-2.5 text-right">
                             {canCancel ? (
                               <button
                                 type="button"
                                 onClick={() => handleCancelBrokerOrder(brokerGuess, orderId)}
                                 disabled={cancellingId === orderId}
-                                className="rounded border border-rose-400/40 bg-rose-400/10 px-2 py-0.5 text-[10px] font-semibold text-rose-300 hover:bg-rose-400/20"
+                                className="rounded border border-rose-500/40 bg-rose-500/10 px-2 py-0.5 text-[10px] font-semibold text-rose-700 hover:bg-rose-500/20 dark:border-rose-400/40 dark:bg-rose-400/10 dark:text-rose-300 dark:hover:bg-rose-400/20"
                               >
                                 {cancellingId === orderId ? 'Cancelling…' : 'Cancel'}
                               </button>
                             ) : (
-                              <span className="text-slate-500">—</span>
+                              <span className="text-slate-400 dark:text-slate-500">—</span>
                             )}
                           </td>
                         </tr>
@@ -886,7 +886,7 @@ export const BrokersPage: React.FC<BrokersPageProps> = ({ paperCapital, onRefres
                 </table>
               </div>
             ) : (
-              <div className="py-8 text-center text-xs text-slate-400">
+              <div className="py-8 text-center text-xs text-slate-500 dark:text-slate-400">
                 No live broker orders found for the current session.
               </div>
             )}
@@ -896,8 +896,8 @@ export const BrokersPage: React.FC<BrokersPageProps> = ({ paperCapital, onRefres
         {activeTab === 'paper' && (
           <form onSubmit={handleSavePaperCapital} className="flex flex-wrap items-end gap-4 py-2">
             <div>
-              <label htmlFor="paper-cap-input" className="mb-1.5 flex items-center gap-1.5 text-xs font-medium text-slate-300">
-                <KeyRound className="h-3.5 w-3.5 text-emerald-300" />
+              <label htmlFor="paper-cap-input" className="mb-1.5 flex items-center gap-1.5 text-xs font-medium text-slate-700 dark:text-slate-300">
+                <KeyRound className="h-3.5 w-3.5 text-emerald-600 dark:text-emerald-300" />
                 Paper Trading Capital (INR)
               </label>
               <input
@@ -907,7 +907,7 @@ export const BrokersPage: React.FC<BrokersPageProps> = ({ paperCapital, onRefres
                 step={10000}
                 value={paperAmount}
                 onChange={(e) => setPaperAmount(e.target.value)}
-                className="glass-input w-60 rounded-lg px-3 py-2 font-mono text-sm text-white"
+                className="glass-input w-60 rounded-lg px-3 py-2 font-mono text-sm text-slate-900 dark:text-white"
               />
             </div>
             <button
@@ -916,7 +916,7 @@ export const BrokersPage: React.FC<BrokersPageProps> = ({ paperCapital, onRefres
             >
               Update Paper Capital
             </button>
-            <p className="text-xs text-slate-400">
+            <p className="text-xs text-slate-500 dark:text-slate-400">
               Paper orders fill against live NIFTY / SENSEX &amp; INDIA VIX option pricing with full NSE/BSE statutory charges.
             </p>
           </form>

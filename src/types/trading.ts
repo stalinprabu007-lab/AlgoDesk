@@ -310,11 +310,21 @@ export interface BacktestResult {
 export interface StrategyPerformanceReport {
   slug: string;
   name: string;
+  filename?: string;
+  description?: string;
   index_symbol: 'NIFTY' | 'SENSEX' | string;
   timeframe: string;
   mode: 'LIVE' | 'PAPER' | 'PAUSED' | string;
   apply_on: string;
+  strike_mode?: string;
   lots: number;
+  target_pts?: number;
+  sl_pts?: number;
+  force_exit_time?: string;
+  max_trades_per_day?: number;
+  no_trade_start?: string;
+  no_trade_end?: string;
+  max_daily_loss?: number;
   total_trades: number;
   open_trades: number;
   closed_trades: number;

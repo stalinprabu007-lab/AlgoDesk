@@ -1,5 +1,6 @@
 import { jsPDF } from 'jspdf';
 import { BacktestResult, StrategyPerformanceReport } from '../types/trading';
+import { formatStrikeLabel, getItmDepth, getStrikeAnchor, getStrategyDisplayMeta } from './strategyMeta';
 
 export interface EquityPointInput {
   label: string;
@@ -29,6 +30,179 @@ export function formatPdfINR(value: number, signed = false, withDecimals = false
     return `Rs. ${formatted}`;
   }
   return `${safe < 0 ? '-' : ''}Rs. ${formatted}`;
+}
+
+export function sanitizePdfText(text: string): string {
+  return String(text || '')
+    .replace(/₹/g, 'Rs. ')
+    .replace(/Δ/g, 'D')
+    .replace(/≥/g, '>=')
+    .replace(/≤/g, '<=')
+    .replace(/[–—]/g, '-')
+    .replace(/→/g, '->')
+    .replace(/·/g, ' | ')
+    .replace(/\s+/g, ' ')
+    .trim();
+}
+
+export interface StrategyDetailsInput {
+  slug: string;
+  name: string;
+  filename?: string;
+  description?: string;
+  index_symbol?: string;
+  timeframe?: string;
+  mode?: string;
+  apply_on?: string;
+  strike_mode?: string;
+  lots?: number;
+  target_pts?: number;
+  sl_pts?: number;
+  force_exit_time?: string;
+  max_trades_per_day?: number;
+  no_trade_start?: string;
+  no_trade_end?: string;
+  max_daily_loss?: number;
+}
+
+export interface StrategyDetailsSummary {
+  rows: Array<{ label: string; value: string }>;
+  descriptionText: string;
+}
+
+export function buildStrategyDetailsSummary(input: StrategyDetailsInput): StrategyDetailsSummary {
+  const idx: 'NIFTY' | 'SENSEX' =
+    String(input.index_symbol || 'NIFTY').toUpperCase() === 'SENSEX' ? 'SENSEX' : 'NIFTY';
+  const tf = String(input.timeframe || '5m').toUpperCase();
+  const lots = Math.max(1, Number(input.lots || 1));
+  const lotUnits = idx === 'SENSEX' ? lots * 20 : lots * 65;
+  const applyRaw = String(input.apply_on || 'BOTH').toUpperCase();
+  const applyLabel = applyRaw === 'BOTH' ? 'Both CE & PE' : applyRaw;
+  const depth = getItmDepth(input.strike_mode);
+  const anchor = getStrikeAnchor(input.strike_mode, input.slug);
+  const strikeLabel = `${formatStrikeLabel(depth)} (${anchor} IST)`;
+
+  const meta = getStrategyDisplayMeta(
+    {
+      slug: input.slug,
+      target_pts: input.target_pts,
+      sl_pts: input.sl_pts,
+      index_symbol: idx,
+      strike_mode: input.strike_mode,
+    },
+    input.slug
+  );
+
+  const tgt = Number(input.target_pts ?? 0);
+  const sl = Number(input.sl_pts ?? 0);
+  let bracketRule = '';
+  if (meta.isRenko) {
+    bracketRule = `${meta.renkoRuleLabel} | Exit on 1st Red block close`;
+  } else if (meta.isPlaybook5m) {
+    const tStr = tgt > 0 ? `+${tgt} pts` : '1.5R';
+    const sStr = sl > 0 ? `-${sl} pts` : 'Swing Low';
+    bracketRule = `Target ${tStr} | SL ${sStr} | Trail +1R Breakeven & Trail`;
+  } else if (meta.isOrb30m) {
+    const tVal = tgt > 0 ? tgt : 30;
+    const sStr = sl > 0 ? `-${sl} pts` : 'Breakout Candle Low';
+    bracketRule = `Target +${tVal} pts | SL ${sStr} | ${meta.trailingSlLabel}`;
+  } else {
+    bracketRule = `Target +${tgt > 0 ? tgt : 20} pts | SL -${sl > 0 ? sl : 10} pts`;
+  }
+
+  const maxTrades = Math.min(2, Math.max(1, Number(input.max_trades_per_day ?? 2)));
+  const maxLoss = Number(input.max_daily_loss ?? 2600);
+  const ntzStart = input.no_trade_start || '11:00';
+  const ntzEnd = input.no_trade_end || '13:00';
+  const exitTime = input.force_exit_time || '15:10';
+  const scriptName = input.filename || `${input.slug}.py`;
+
+  const rawDesc =
+    (input.description && input.description.trim()) ||
+    (meta.isPlaybook5m ? meta.playbookBacktestDesc : '') ||
+    (meta.isRenko ? `${meta.renkoBacktestDesc}. Exits on 1st Red block close or daily risk/time cutoff.` : '') ||
+    `${input.name} automated ${tf} option buying strategy on ${idx} (${applyLabel}) with disciplined stop-loss, daily loss cap, and scheduled square-off.`;
+
+  return {
+    rows: [
+      {
+        label: 'Setup',
+        value: sanitizePdfText(`${idx} | ${tf} | ${applyLabel} | ${strikeLabel} | ${lots} lot(s) (${lotUnits} qty)`),
+      },
+      {
+        label: 'Script / Mode',
+        value: sanitizePdfText(`${scriptName}${input.mode ? ` | Mode: ${input.mode}` : ''}`),
+      },
+      {
+        label: 'Target & SL',
+        value: sanitizePdfText(bracketRule),
+      },
+      {
+        label: 'Risk & Session',
+        value: sanitizePdfText(
+          `Max ${maxTrades}/day | Daily Cap ${formatPdfINR(maxLoss)} | NTZ ${ntzStart}-${ntzEnd} | Force Exit ${exitTime} IST`
+        ),
+      },
+    ],
+    descriptionText: sanitizePdfText(rawDesc),
+  };
+}
+
+function drawStrategyDetailsBox(doc: jsPDF, startY: number, details: StrategyDetailsSummary): number {
+  const boxX = 12;
+  const boxW = 186;
+  const innerX = boxX + 4;
+  const valueOffset = 25;
+  const maxTextW = boxW - 8;
+  const maxValW = maxTextW - valueOffset;
+  const rowLineH = 4.0;
+  const descLineH = 3.8;
+
+  doc.setFont('helvetica', 'normal');
+  doc.setFontSize(7.5);
+  const splitRows = details.rows.map((row) => ({
+    label: row.label,
+    lines: doc.splitTextToSize(row.value, maxValW) as string[],
+  }));
+  const kvRowsH = splitRows.reduce((acc, r) => acc + Math.max(1, r.lines.length) * rowLineH + 0.5, 0);
+
+  doc.setFontSize(7.6);
+  const descLines: string[] = doc.splitTextToSize(`Rules: ${details.descriptionText}`, maxTextW);
+  const boxH = 10 + kvRowsH + descLines.length * descLineH + 3.5;
+
+  let y = startY;
+  if (y + boxH > 278) {
+    doc.addPage();
+    y = 14;
+  }
+
+  doc.setFillColor(248, 250, 252);
+  doc.setDrawColor(203, 213, 225);
+  doc.roundedRect(boxX, y, boxW, boxH, 2.5, 2.5, 'FD');
+
+  doc.setFont('helvetica', 'bold');
+  doc.setFontSize(9.2);
+  doc.setTextColor(15, 23, 42);
+  doc.text('Strategy Details & Rules', innerX, y + 6);
+
+  let curY = y + 11.2;
+  splitRows.forEach((row) => {
+    doc.setFont('helvetica', 'bold');
+    doc.setFontSize(7.5);
+    doc.setTextColor(71, 85, 105);
+    doc.text(`${row.label}:`, innerX, curY);
+    doc.setFont('helvetica', 'normal');
+    doc.setTextColor(15, 23, 42);
+    doc.text(row.lines, innerX + valueOffset, curY);
+    curY += Math.max(1, row.lines.length) * rowLineH + 0.5;
+  });
+
+  doc.setFont('helvetica', 'normal');
+  doc.setFontSize(7.5);
+  doc.setTextColor(51, 65, 85);
+  doc.text(descLines, innerX, curY + 0.6);
+
+  return y + boxH + 4;
 }
 
 export function buildEquityDiagramGeometry(
@@ -527,13 +701,38 @@ export function exportStrategyReportPdf(report: StrategyPerformanceReport): void
     },
   ]);
 
+  const detailsSummary = buildStrategyDetailsSummary({
+    slug: report.slug,
+    name: report.name,
+    filename: report.filename,
+    description: report.description,
+    index_symbol: report.index_symbol,
+    timeframe: report.timeframe,
+    mode: report.mode,
+    apply_on: report.apply_on,
+    strike_mode: report.strike_mode,
+    lots: report.lots,
+    target_pts: report.target_pts,
+    sl_pts: report.sl_pts,
+    force_exit_time: report.force_exit_time,
+    max_trades_per_day: report.max_trades_per_day,
+    no_trade_start: report.no_trade_start,
+    no_trade_end: report.no_trade_end,
+    max_daily_loss: report.max_daily_loss,
+  });
+  y = drawStrategyDetailsBox(doc, y, detailsSummary);
+
   // Diagram 1: Equity & Drawdown
+  if (y + 62 > 282) {
+    doc.addPage();
+    y = 14;
+  }
   drawEquityAndDrawdownChart(
     doc,
     12,
     y,
     186,
-    58,
+    56,
     `Performance Diagram · Equity Curve & Drawdown (${report.name})`,
     report.equity_curve.map((pt) => ({
       label: pt.date,
@@ -541,10 +740,14 @@ export function exportStrategyReportPdf(report: StrategyPerformanceReport): void
       drawdown: pt.drawdown,
     }))
   );
-  y += 62;
+  y += 60;
 
   // Diagram 2: Win Rate & Attribution
-  drawAttributionDiagram(doc, 12, y, 186, 51, {
+  if (y + 52 > 282) {
+    doc.addPage();
+    y = 14;
+  }
+  drawAttributionDiagram(doc, 12, y, 186, 50, {
     wins: report.wins,
     losses: report.losses,
     winRate: report.win_rate,
@@ -557,7 +760,7 @@ export function exportStrategyReportPdf(report: StrategyPerformanceReport): void
     ceTrades: report.ce_trades,
     peTrades: report.pe_trades,
   });
-  y += 57;
+  y += 55;
 
   drawTradesTable(
     doc,
@@ -590,16 +793,22 @@ export function exportBacktestReportPdf(
     slPts: number;
     isRenko?: boolean;
     isOrb30m?: boolean;
-    isIronCondor?: boolean;
     isPlaybook5m?: boolean;
+    filename?: string;
+    description?: string;
+    applyOn?: string;
+    strikeMode?: string;
+    forceExitTime?: string;
+    maxTradesPerDay?: number;
+    noTradeStart?: string;
+    noTradeEnd?: string;
+    maxDailyLoss?: number;
   }
 ): void {
   const doc = new jsPDF({ orientation: 'portrait', unit: 'mm', format: 'a4' });
 
   const bracketLabel = params.isRenko
     ? 'Renko Red Block Close'
-    : params.isIronCondor
-    ? `TGT +${params.targetPts}% Credit / SL Short Strike Breach`
     : params.isPlaybook5m
     ? `${params.targetPts > 0 ? `TGT +${params.targetPts} pts` : 'TGT 1.5R'} / ${
         params.slPts > 0 ? `SL -${params.slPts} pts` : 'SL Swing Low (+1R Trail)'
@@ -664,12 +873,36 @@ export function exportBacktestReportPdf(
     },
   ]);
 
+  const detailsSummary = buildStrategyDetailsSummary({
+    slug: result.strategy_slug,
+    name: strategyName,
+    filename: params.filename,
+    description: params.description,
+    index_symbol: result.index_symbol,
+    timeframe: result.timeframe || '5m',
+    apply_on: params.applyOn || 'BOTH',
+    strike_mode: params.strikeMode || 'ITM1_915',
+    lots: params.lots,
+    target_pts: params.targetPts,
+    sl_pts: params.slPts,
+    force_exit_time: params.forceExitTime,
+    max_trades_per_day: params.maxTradesPerDay,
+    no_trade_start: params.noTradeStart,
+    no_trade_end: params.noTradeEnd,
+    max_daily_loss: params.maxDailyLoss,
+  });
+  y = drawStrategyDetailsBox(doc, y, detailsSummary);
+
+  if (y + 62 > 282) {
+    doc.addPage();
+    y = 14;
+  }
   drawEquityAndDrawdownChart(
     doc,
     12,
     y,
     186,
-    58,
+    56,
     `Backtest Diagram · Equity Curve & Drawdown (${strategyName} · ${result.period})`,
     result.equity_curve.map((pt) => ({
       label: pt.date,
@@ -677,13 +910,17 @@ export function exportBacktestReportPdf(
       drawdown: pt.drawdown,
     }))
   );
-  y += 62;
+  y += 60;
 
   const targetCount = result.trades.filter((t) => t.reason === 'TARGET' || (t.reason === 'TRAIL_SL' && t.pnl > 0)).length;
   const slCount = result.trades.filter((t) => t.reason === 'SL' || t.reason === 'MAX_LOSS_CAP' || (t.reason === 'TRAIL_SL' && t.pnl <= 0)).length;
   const timeCount = result.trades.filter((t) => t.reason === 'TIME_1510' || t.reason === 'EOD').length;
   const otherCount = Math.max(0, result.trades.length - targetCount - slCount - timeCount);
 
+  if (y + 46 > 282) {
+    doc.addPage();
+    y = 14;
+  }
   drawAttributionDiagram(doc, 12, y, 186, 44, {
     wins: result.wins,
     losses: result.losses,
@@ -693,7 +930,7 @@ export function exportBacktestReportPdf(
     timeCount,
     otherCount,
   });
-  y += 50;
+  y += 49;
 
   drawTradesTable(
     doc,

@@ -222,13 +222,13 @@ export const SchedulesPage: React.FC<SchedulesPageProps> = ({
       {/* Header */}
       <div className="flex flex-wrap items-end justify-between gap-4">
         <div>
-          <div className="text-[11px] font-semibold uppercase tracking-[0.18em] text-emerald-300/90">
+          <div className="text-[11px] font-semibold uppercase tracking-[0.18em] text-emerald-600 dark:text-emerald-300/90">
             Run By Itself
           </div>
-          <h1 className="mt-1 font-display text-2xl font-bold tracking-tight text-white">
+          <h1 className="mt-1 font-display text-2xl font-bold tracking-tight text-slate-900 dark:text-white">
             Schedules
           </h1>
-          <p className="mt-1 max-w-2xl text-xs leading-relaxed text-slate-400">
+          <p className="mt-1 max-w-2xl text-xs leading-relaxed text-slate-500 dark:text-slate-400">
             Starts your daily broker login check and deploys chosen strategies automatically at the time you set (IST), once a day at most. If refused, the reason stays on its card.
           </p>
         </div>
@@ -237,9 +237,9 @@ export const SchedulesPage: React.FC<SchedulesPageProps> = ({
           <button
             type="button"
             onClick={onNavigateStrategies}
-            className="flex items-center gap-2 rounded-lg border border-slate-400/20 bg-slate-900/50 px-3.5 py-2 text-xs font-medium text-slate-200 hover:border-emerald-400/35 hover:text-white whitespace-nowrap shrink-0"
+            className="flex items-center gap-2 rounded-lg border border-slate-300 bg-white/85 px-3.5 py-2 text-xs font-medium text-slate-700 shadow-xs hover:border-emerald-500/45 hover:text-slate-900 dark:border-slate-400/20 dark:bg-slate-900/50 dark:text-slate-200 dark:shadow-none dark:hover:border-emerald-400/35 dark:hover:text-white whitespace-nowrap shrink-0"
           >
-            <Cpu className="h-3.5 w-3.5 text-slate-300" />
+            <Cpu className="h-3.5 w-3.5 text-slate-500 dark:text-slate-300" />
             <span>Strategies</span>
           </button>
 
@@ -260,40 +260,40 @@ export const SchedulesPage: React.FC<SchedulesPageProps> = ({
       {/* Summary KPIs */}
       <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
         <div className="glass-panel rounded-xl p-4">
-          <div className="flex items-center gap-2 text-[11px] font-medium uppercase tracking-wider text-slate-400">
-            <CalendarClock className="h-3.5 w-3.5 text-sky-300" />
+          <div className="flex items-center gap-2 text-[11px] font-medium uppercase tracking-wider text-slate-500 dark:text-slate-400">
+            <CalendarClock className="h-3.5 w-3.5 text-sky-600 dark:text-sky-300" />
             <span>Switched On</span>
           </div>
-          <div className="mt-2 font-mono text-2xl font-bold text-white tabular-nums">
+          <div className="mt-2 font-mono text-2xl font-bold text-slate-900 dark:text-white tabular-nums">
             {summary.switched_on} of {summary.total}
           </div>
-          <div className="mt-1 text-[11px] text-slate-400">active daily schedules</div>
+          <div className="mt-1 text-[11px] text-slate-500 dark:text-slate-400">active daily schedules</div>
         </div>
 
         <div className="glass-panel rounded-xl p-4">
-          <div className="flex items-center gap-2 text-[11px] font-medium uppercase tracking-wider text-slate-400">
-            <Play className="h-3.5 w-3.5 text-emerald-300" />
+          <div className="flex items-center gap-2 text-[11px] font-medium uppercase tracking-wider text-slate-500 dark:text-slate-400">
+            <Play className="h-3.5 w-3.5 text-emerald-600 dark:text-emerald-300" />
             <span>Ran Today</span>
           </div>
-          <div className="mt-2 font-mono text-2xl font-bold text-emerald-300 tabular-nums">
+          <div className="mt-2 font-mono text-2xl font-bold text-emerald-600 dark:text-emerald-300 tabular-nums">
             {summary.ran_today}
           </div>
-          <div className="mt-1 text-[11px] text-slate-400">once a day at most</div>
+          <div className="mt-1 text-[11px] text-slate-500 dark:text-slate-400">once a day at most</div>
         </div>
 
         <div className="glass-panel rounded-xl p-4">
-          <div className="flex items-center gap-2 text-[11px] font-medium uppercase tracking-wider text-slate-400">
-            <AlertTriangle className="h-3.5 w-3.5 text-rose-400" />
+          <div className="flex items-center gap-2 text-[11px] font-medium uppercase tracking-wider text-slate-500 dark:text-slate-400">
+            <AlertTriangle className="h-3.5 w-3.5 text-rose-600 dark:text-rose-400" />
             <span>Refused Last Time</span>
           </div>
           <div
             className={`mt-2 font-mono text-2xl font-bold tabular-nums ${
-              summary.refused_last_time > 0 ? 'text-rose-400' : 'text-white'
+              summary.refused_last_time > 0 ? 'text-rose-600 dark:text-rose-400' : 'text-slate-900 dark:text-white'
             }`}
           >
             {summary.refused_last_time}
           </div>
-          <div className="mt-1 text-[11px] text-slate-400">the reason is on its card</div>
+          <div className="mt-1 text-[11px] text-slate-500 dark:text-slate-400">the reason is on its card</div>
         </div>
       </div>
 
@@ -301,8 +301,8 @@ export const SchedulesPage: React.FC<SchedulesPageProps> = ({
         <div
           className={`rounded-xl border px-4 py-2.5 text-xs ${
             banner.tone === 'ok'
-              ? 'border-emerald-400/35 bg-emerald-400/10 text-emerald-200'
-              : 'border-rose-400/35 bg-rose-500/10 text-rose-300'
+              ? 'border-emerald-500/35 bg-emerald-50 text-emerald-700 dark:border-emerald-400/35 dark:bg-emerald-400/10 dark:text-emerald-200'
+              : 'border-rose-500/35 bg-rose-50 text-rose-700 dark:border-rose-400/35 dark:bg-rose-500/10 dark:text-rose-300'
           }`}
         >
           {banner.text}
@@ -318,11 +318,11 @@ export const SchedulesPage: React.FC<SchedulesPageProps> = ({
         </div>
       ) : schedules.length === 0 ? (
         <div className="glass-panel rounded-2xl px-6 py-12 text-center">
-          <CalendarClock className="mx-auto h-9 w-9 text-emerald-300/80" />
-          <h2 className="mt-3 font-display text-base font-semibold text-white">
+          <CalendarClock className="mx-auto h-9 w-9 text-emerald-600 dark:text-emerald-300/80" />
+          <h2 className="mt-3 font-display text-base font-semibold text-slate-900 dark:text-white">
             No daily auto-launch schedules configured
           </h2>
-          <p className="mx-auto mt-1.5 max-w-md text-xs leading-relaxed text-slate-400">
+          <p className="mx-auto mt-1.5 max-w-md text-xs leading-relaxed text-slate-500 dark:text-slate-400">
             Eliminate manual morning logins. Create a schedule to verify your Angel One session and deploy PAPER or LIVE strategies automatically before market open.
           </p>
           <div className="mt-5 flex flex-wrap items-center justify-center gap-3">
@@ -330,7 +330,7 @@ export const SchedulesPage: React.FC<SchedulesPageProps> = ({
               type="button"
               disabled={saving}
               onClick={handleQuickCreatePreset}
-              className="rounded-lg border border-emerald-400/35 bg-emerald-400/12 px-4 py-2 text-xs font-semibold text-emerald-200 hover:bg-emerald-400/20 disabled:opacity-50 whitespace-nowrap shrink-0"
+              className="rounded-lg border border-emerald-500/40 bg-emerald-50 px-4 py-2 text-xs font-semibold text-emerald-700 hover:bg-emerald-100 dark:border-emerald-400/35 dark:bg-emerald-400/12 dark:text-emerald-200 dark:hover:bg-emerald-400/20 disabled:opacity-50 whitespace-nowrap shrink-0"
             >
               Quick Add: 09:10 IST Paper Launch
             </button>
@@ -362,9 +362,9 @@ export const SchedulesPage: React.FC<SchedulesPageProps> = ({
               >
                 <div className="flex min-w-0 flex-1 items-start gap-4">
                   {/* IST Time Column */}
-                  <div className="flex h-16 w-20 shrink-0 flex-col items-center justify-center rounded-xl border border-emerald-400/20 bg-[#050C1B]/80 font-mono tabular-nums">
-                    <span className="text-base font-bold text-white">{sch.time_hhmm}</span>
-                    <span className="mt-0.5 text-[10px] font-semibold tracking-wider text-emerald-300">
+                  <div className="flex h-16 w-20 shrink-0 flex-col items-center justify-center rounded-xl border border-emerald-500/25 bg-emerald-50/70 dark:border-emerald-400/20 dark:bg-[#050C1B]/80 font-mono tabular-nums">
+                    <span className="text-base font-bold text-slate-900 dark:text-white">{sch.time_hhmm}</span>
+                    <span className="mt-0.5 text-[10px] font-semibold tracking-wider text-emerald-600 dark:text-emerald-300">
                       IST
                     </span>
                   </div>
@@ -372,8 +372,8 @@ export const SchedulesPage: React.FC<SchedulesPageProps> = ({
                   {/* Schedule Metadata */}
                   <div className="min-w-0 flex-1 space-y-2">
                     <div className="flex flex-wrap items-center gap-x-3 gap-y-1">
-                      <h3 className="text-sm font-bold text-white">{sch.name}</h3>
-                      <span className="text-xs text-slate-400">{scopeText}</span>
+                      <h3 className="text-sm font-bold text-slate-900 dark:text-white">{sch.name}</h3>
+                      <span className="text-xs text-slate-500 dark:text-slate-400">{scopeText}</span>
                     </div>
 
                     {/* Weekday Matrix (flat semantic indicators, no rounded pill capsules) */}
@@ -388,8 +388,8 @@ export const SchedulesPage: React.FC<SchedulesPageProps> = ({
                             key={day}
                             className={`rounded px-2 py-0.5 border ${
                               active
-                                ? 'border-emerald-400/40 bg-emerald-400/15 text-emerald-200'
-                                : 'border-slate-400/12 bg-[#050C1B]/60 text-slate-500'
+                                ? 'border-emerald-500/40 bg-emerald-500/15 text-emerald-700 dark:border-emerald-400/40 dark:bg-emerald-400/15 dark:text-emerald-200'
+                                : 'border-slate-300/70 bg-slate-100/80 text-slate-400 dark:border-slate-400/12 dark:bg-[#050C1B]/60 dark:text-slate-500'
                             }`}
                           >
                             {day}
@@ -403,38 +403,38 @@ export const SchedulesPage: React.FC<SchedulesPageProps> = ({
                       {hasRefused ? (
                         <div className="space-y-0.5">
                           <div className="flex flex-wrap items-center gap-2 font-mono text-[11px]">
-                            <span className="font-bold text-rose-400">● REFUSED</span>
+                            <span className="font-bold text-rose-600 dark:text-rose-400">● REFUSED</span>
                             {sch.last_run_at && (
-                              <span className="text-slate-400 tabular-nums">{sch.last_run_at}</span>
+                              <span className="text-slate-500 dark:text-slate-400 tabular-nums">{sch.last_run_at}</span>
                             )}
                           </div>
                           {sch.last_reason && (
-                            <p className="text-rose-200/90">{sch.last_reason}</p>
+                            <p className="text-rose-700 dark:text-rose-200/90">{sch.last_reason}</p>
                           )}
                         </div>
                       ) : hasRan ? (
                         <div className="space-y-0.5">
                           <div className="flex flex-wrap items-center gap-2 font-mono text-[11px]">
-                            <span className="font-bold text-emerald-300">
+                            <span className="font-bold text-emerald-600 dark:text-emerald-300">
                               {sch.ran_today ? '● RAN TODAY' : '● LAST RAN'}
                             </span>
                             {sch.last_run_at && (
-                              <span className="text-slate-400 tabular-nums">{sch.last_run_at}</span>
+                              <span className="text-slate-500 dark:text-slate-400 tabular-nums">{sch.last_run_at}</span>
                             )}
                           </div>
                           {sch.last_reason && (
-                            <p className="text-slate-300">{sch.last_reason}</p>
+                            <p className="text-slate-600 dark:text-slate-300">{sch.last_reason}</p>
                           )}
                         </div>
                       ) : (
-                        <span className="text-slate-400">Not run yet</span>
+                        <span className="text-slate-500 dark:text-slate-400">Not run yet</span>
                       )}
                     </div>
                   </div>
                 </div>
 
                 {/* Action Controls */}
-                <div className="flex flex-wrap items-center gap-2 border-t border-slate-400/12 pt-3 sm:border-t-0 sm:pt-0 shrink-0">
+                <div className="flex flex-wrap items-center gap-2 border-t border-blue-500/12 dark:border-slate-400/12 pt-3 sm:border-t-0 sm:pt-0 shrink-0">
                   <button
                     type="button"
                     role="switch"
@@ -444,16 +444,16 @@ export const SchedulesPage: React.FC<SchedulesPageProps> = ({
                     onClick={() => handleToggleEnabled(sch)}
                     className={`flex items-center gap-2 rounded-lg border px-2.5 py-1.5 font-mono text-xs font-semibold transition-colors disabled:opacity-50 whitespace-nowrap shrink-0 ${
                       sch.enabled
-                        ? 'border-emerald-400/40 bg-emerald-400/15 text-emerald-200'
-                        : 'border-slate-400/20 bg-[#050C1B]/80 text-slate-400 hover:text-slate-200'
+                        ? 'border-emerald-500/45 bg-emerald-500/15 text-emerald-700 dark:border-emerald-400/40 dark:bg-emerald-400/15 dark:text-emerald-200'
+                        : 'border-slate-300 bg-slate-100/85 text-slate-500 hover:text-slate-800 dark:border-slate-400/20 dark:bg-[#050C1B]/80 dark:text-slate-400 dark:hover:text-slate-200'
                     }`}
                   >
                     <span
                       className={`inline-flex h-4 w-7 items-center rounded-full p-0.5 transition-colors ${
-                        sch.enabled ? 'bg-emerald-400 justify-end' : 'bg-slate-600 justify-start'
+                        sch.enabled ? 'bg-emerald-500 dark:bg-emerald-400 justify-end' : 'bg-slate-300 dark:bg-slate-600 justify-start'
                       }`}
                     >
-                      <span className="h-3 w-3 rounded-full bg-[#05101F]" />
+                      <span className="h-3 w-3 rounded-full bg-white dark:bg-[#05101F]" />
                     </span>
                     <span>{sch.enabled ? 'ON' : 'OFF'}</span>
                   </button>
@@ -463,7 +463,7 @@ export const SchedulesPage: React.FC<SchedulesPageProps> = ({
                     aria-label={`Run schedule '${sch.name}' now`}
                     disabled={isBusy}
                     onClick={() => handleRunNow(sch)}
-                    className="flex items-center gap-1.5 rounded-lg border border-emerald-400/35 bg-emerald-400/10 px-3 py-1.5 text-xs font-semibold text-emerald-200 hover:bg-emerald-400/20 disabled:opacity-50 whitespace-nowrap shrink-0"
+                    className="flex items-center gap-1.5 rounded-lg border border-emerald-500/40 bg-emerald-50 px-3 py-1.5 text-xs font-semibold text-emerald-700 hover:bg-emerald-100 dark:border-emerald-400/35 dark:bg-emerald-400/10 dark:text-emerald-200 dark:hover:bg-emerald-400/20 disabled:opacity-50 whitespace-nowrap shrink-0"
                   >
                     <Play className="h-3.5 w-3.5" />
                     <span>Run now</span>
@@ -477,7 +477,7 @@ export const SchedulesPage: React.FC<SchedulesPageProps> = ({
                       setEditing(sch);
                       setModalOpen(true);
                     }}
-                    className="flex items-center gap-1.5 rounded-lg border border-slate-400/20 bg-slate-900/50 px-3 py-1.5 text-xs font-medium text-slate-200 hover:border-emerald-400/35 hover:text-white disabled:opacity-50 whitespace-nowrap shrink-0"
+                    className="flex items-center gap-1.5 rounded-lg border border-slate-300 bg-white/85 px-3 py-1.5 text-xs font-medium text-slate-700 shadow-xs hover:border-emerald-500/45 hover:text-slate-900 dark:border-slate-400/20 dark:bg-slate-900/50 dark:text-slate-200 dark:shadow-none dark:hover:border-emerald-400/35 dark:hover:text-white disabled:opacity-50 whitespace-nowrap shrink-0"
                   >
                     <Pencil className="h-3.5 w-3.5" />
                     <span>Edit</span>
@@ -488,7 +488,7 @@ export const SchedulesPage: React.FC<SchedulesPageProps> = ({
                     aria-label={`Delete schedule '${sch.name}'`}
                     disabled={isBusy}
                     onClick={() => setDeleteTarget(sch)}
-                    className="flex items-center gap-1.5 rounded-lg border border-rose-400/25 bg-rose-500/10 px-3 py-1.5 text-xs font-medium text-rose-300 hover:border-rose-400/45 hover:bg-rose-500/20 disabled:opacity-50 whitespace-nowrap shrink-0"
+                    className="flex items-center gap-1.5 rounded-lg border border-rose-500/35 bg-rose-50 px-3 py-1.5 text-xs font-medium text-rose-700 hover:border-rose-500/55 hover:bg-rose-100 dark:border-rose-400/25 dark:bg-rose-500/10 dark:text-rose-300 dark:hover:border-rose-400/45 dark:hover:bg-rose-500/20 disabled:opacity-50 whitespace-nowrap shrink-0"
                   >
                     <Trash2 className="h-3.5 w-3.5" />
                     <span>Delete</span>
@@ -515,24 +515,24 @@ export const SchedulesPage: React.FC<SchedulesPageProps> = ({
 
       {/* In-App Delete Confirmation Modal */}
       {deleteTarget && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-[#020612]/80 p-4 backdrop-blur-sm">
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/45 dark:bg-[#020612]/80 p-4 backdrop-blur-sm">
           <div
             role="dialog"
             aria-modal="true"
             aria-labelledby="delete-schedule-title"
-            className="glass-panel w-full max-w-md rounded-xl border border-rose-400/35 p-6"
+            className="glass-panel w-full max-w-md rounded-xl border border-rose-500/35 dark:border-rose-400/35 p-6 text-slate-900 dark:text-[#EDF4FF]"
           >
-            <h2 id="delete-schedule-title" className="text-base font-bold text-rose-300">
+            <h2 id="delete-schedule-title" className="text-base font-bold text-rose-600 dark:text-rose-300">
               Delete schedule &ldquo;{deleteTarget.name}&rdquo;?
             </h2>
-            <p className="mt-2 text-xs leading-relaxed text-slate-300">
+            <p className="mt-2 text-xs leading-relaxed text-slate-600 dark:text-slate-300">
               This removes the scheduled {deleteTarget.time_hhmm} IST automation. Running strategies will remain in their current state.
             </p>
             <div className="mt-5 flex justify-end gap-3">
               <button
                 type="button"
                 onClick={() => setDeleteTarget(null)}
-                className="rounded-lg border border-slate-400/20 bg-slate-900/50 px-4 py-2 text-xs font-medium text-slate-300 hover:text-white"
+                className="rounded-lg border border-slate-300 bg-white/85 px-4 py-2 text-xs font-medium text-slate-700 shadow-xs hover:border-emerald-500/45 hover:text-slate-900 dark:border-slate-400/20 dark:bg-slate-900/50 dark:text-slate-300 dark:shadow-none dark:hover:text-white"
               >
                 Cancel
               </button>
@@ -540,7 +540,7 @@ export const SchedulesPage: React.FC<SchedulesPageProps> = ({
                 type="button"
                 disabled={busyId === deleteTarget.id}
                 onClick={confirmDelete}
-                className="rounded-lg bg-rose-500 px-4 py-2 text-xs font-semibold text-white hover:bg-rose-400 disabled:opacity-50"
+                className="rounded-lg bg-rose-600 px-4 py-2 text-xs font-semibold text-white hover:bg-rose-500 disabled:opacity-50"
               >
                 {busyId === deleteTarget.id ? 'Deleting…' : 'Delete Schedule'}
               </button>

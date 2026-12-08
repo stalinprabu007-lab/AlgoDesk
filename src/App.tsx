@@ -183,7 +183,7 @@ export default function App() {
 
   if (authChecking) {
     return (
-      <div className="navy-canvas flex min-h-screen items-center justify-center text-sm text-slate-300">
+      <div className="navy-canvas flex min-h-screen items-center justify-center text-sm text-slate-600 dark:text-slate-300">
         Verifying session…
       </div>
     );
@@ -200,7 +200,7 @@ export default function App() {
   }
 
   return (
-    <div className="navy-canvas flex h-screen overflow-hidden text-[#EBF2FF]">
+    <div className="navy-canvas flex h-screen overflow-hidden text-slate-900 dark:text-[#EDF4FF]">
       <Sidebar
         activeRoute={route}
         onNavigate={(r) => setRoute(r)}
@@ -225,7 +225,7 @@ export default function App() {
         <main className="flex-1 overflow-y-auto p-4 lg:p-6">
           {!dashboard ? (
             <div className="space-y-4">
-              <div className="h-8 w-56 animate-pulse rounded bg-[#12203B]" />
+              <div className="h-8 w-56 animate-pulse rounded bg-slate-200 dark:bg-[#12203B]" />
               <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-5">
                 {[1, 2, 3, 4, 5].map((i) => (
                   <div key={i} className="glass-panel h-28 animate-pulse rounded-xl" />
@@ -308,24 +308,24 @@ export default function App() {
       />
 
       {killModalOpen && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-[#020612]/80 backdrop-blur-sm p-4">
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/45 dark:bg-[#020612]/80 backdrop-blur-sm p-4">
           <div
             role="dialog"
             aria-modal="true"
             aria-labelledby="kill-switch-title"
-            className="glass-panel w-full max-w-md rounded-xl border border-rose-400/35 p-6"
+            className="glass-panel w-full max-w-md rounded-xl border border-rose-500/35 dark:border-rose-400/35 p-6"
           >
-            <h2 id="kill-switch-title" className="text-base font-bold text-rose-300">
+            <h2 id="kill-switch-title" className="text-base font-bold text-rose-600 dark:text-rose-300">
               Activate Emergency Kill Switch?
             </h2>
-            <p className="mt-2 text-xs leading-relaxed text-slate-300">
+            <p className="mt-2 text-xs leading-relaxed text-slate-600 dark:text-slate-300">
               This immediately pauses all running LIVE and PAPER Python strategies and squares off all open positions at current market prices.
             </p>
             <div className="mt-5 flex justify-end gap-3">
               <button
                 type="button"
                 onClick={() => setKillModalOpen(false)}
-                className="rounded-lg border border-slate-400/20 bg-slate-900/50 px-4 py-2 text-xs font-medium text-slate-300 hover:text-white"
+                className="rounded-lg border border-slate-300 dark:border-slate-400/20 bg-white dark:bg-slate-900/50 px-4 py-2 text-xs font-medium text-slate-700 dark:text-slate-300 hover:text-slate-900 dark:hover:text-white"
               >
                 Cancel
               </button>
@@ -333,7 +333,7 @@ export default function App() {
                 type="button"
                 onClick={handleKillSwitch}
                 disabled={killing}
-                className="rounded-lg bg-rose-500 px-4 py-2 text-xs font-semibold text-white hover:bg-rose-400 disabled:opacity-50"
+                className="rounded-lg bg-gradient-to-b from-rose-500 to-rose-600 px-4 py-2 text-xs font-semibold text-white shadow-[inset_0_1px_0_rgba(255,255,255,0.4)] hover:brightness-110 disabled:opacity-50"
               >
                 {killing ? 'Halting…' : 'Confirm Kill Switch'}
               </button>

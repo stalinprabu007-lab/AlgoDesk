@@ -42,29 +42,13 @@ export function withItmDepth(
   return depth === 0 ? `ATM_${anchorSuffix}` : `ITM${depth}_${anchorSuffix}`;
 }
 
-export type CondorDelta = 10 | 15 | 20;
-
-export function getCondorDelta(strikeMode?: string): CondorDelta {
-  const s = String(strikeMode || '').trim().toUpperCase();
-  if (s.includes('DELTA_10') || s === '10') return 10;
-  if (s.includes('DELTA_20') || s === '20') return 20;
-  return 15;
-}
-
-export function withCondorDelta(delta: CondorDelta): string {
-  return `DELTA_${delta}`;
-}
-
 export interface StrategyDisplayMeta {
   isRenko: boolean;
   isAtrRenko: boolean;
   isPdcRenkoAtr: boolean;
   isSensex5Block: boolean;
   isOrb30m: boolean;
-  isVwapEma: boolean;
-  isIronCondor: boolean;
   isPlaybook5m: boolean;
-  condorShortLabel: string;
   trailingSlLabel: string;
   renkoShortLabel: string;
   renkoRuleLabel: string;
@@ -78,8 +62,6 @@ export function getStrategyDisplayMeta(
   fallbackSlug?: string
 ): StrategyDisplayMeta {
   const slug = st?.slug || fallbackSlug || '';
-  const idxSym = String(st?.index_symbol || 'NIFTY').toUpperCase();
-  const isIronCondor = slug === 'iron_condor_15d';
   const isPlaybook5m = isPlaybook5mSlug(slug);
   const isPdcRenkoAtr = slug === 'pdc_renko_atr_5m' || slug === 'sensex_pdc_renko_atr_5m';
   const isAtrRenko = slug === 'renko_atr_5m' || isPdcRenkoAtr;
@@ -88,9 +70,7 @@ export function getStrategyDisplayMeta(
   const isRenko2_10 = slug === 'renko_2_10_block_size';
   const isRenko2 = slug === 'renko_2_blocks' || slug === 'renko_2_blocks_15m';
   const isOrb30m = slug === 'orb_30m';
-  const isVwapEma = slug === 'vwap_ema_pullback';
   const isRenko =
-    !isIronCondor &&
     !isPlaybook5m &&
     (isAtrRenko ||
       isSensex5Block ||
@@ -101,10 +81,6 @@ export function getStrategyDisplayMeta(
       slug === 'renko_3_blocks_15m' ||
       (st ? (st.target_pts ?? 0) <= 0 && (st.sl_pts ?? 0) <= 0 : false));
 
-  const deltaTier = getCondorDelta(st?.strike_mode);
-  const wingDelta = deltaTier === 10 ? 3 : 5;
-  const condorShortLabel = `${deltaTier}Δ / ${wingDelta}Δ Wings`;
-
   let trailingSlLabel = '';
   if (isPlaybook5m) {
     trailingSlLabel = '1.5R TGT · Swing SL · Trail +1R';
@@ -113,12 +89,6 @@ export function getStrategyDisplayMeta(
     const trig = Math.max(14, Number((tgt * 0.8).toFixed(1)));
     const gap = Math.max(8, Number((tgt * 0.4).toFixed(1)));
     trailingSlLabel = `Trail @+${trig}->Peak-${gap} (min BE+2)`;
-  } else if (isVwapEma) {
-    const defaultTgt = idxSym === 'SENSEX' ? 25 : 11;
-    const tgt = (st?.target_pts ?? 0) > 0 ? Number(st?.target_pts) : defaultTgt;
-    const trig = Math.max(3.5, Number((tgt * 0.59).toFixed(1)));
-    const lock = idxSym === 'SENSEX' ? 3 : 1.5;
-    trailingSlLabel = `Trail BE+${lock} @+${trig}`;
   }
 
   const renkoShortLabel = isAtrRenko ? 'Red Close ATR14' : 'Red Close 10pt';
@@ -175,10 +145,7 @@ export function getStrategyDisplayMeta(
     isPdcRenkoAtr,
     isSensex5Block,
     isOrb30m,
-    isVwapEma,
-    isIronCondor,
     isPlaybook5m,
-    condorShortLabel,
     trailingSlLabel,
     renkoShortLabel,
     renkoRuleLabel,
@@ -187,4 +154,10 @@ export function getStrategyDisplayMeta(
     playbookBacktestDesc,
   };
 }
-
+export function patchStrategyList(
+  strategies: StrategyRecord[],
+  slug: string,
+  patch: Partial<StrategyRecord>
+): StrategyRecord[] {
+  return strategies.map((item) => (item.slug === slug ? { ...item, ...patch } : item));
+}

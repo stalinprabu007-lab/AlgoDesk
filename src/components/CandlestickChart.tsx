@@ -1,6 +1,7 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { OhlcCandle, OptionChartIndicators, PositionRecord } from '../types/trading';
 import { computePriceBounds } from '../utils/formatting';
+import { useTheme } from '../utils/ThemeContext';
 import {
   ChartWindow,
   clampChartWindow,
@@ -50,6 +51,8 @@ export const CandlestickChart: React.FC<CandlestickChartProps> = ({
   defaultVisible = 48,
   toolbarExtra,
 }) => {
+  const { theme } = useTheme();
+  const isDark = theme === 'dark';
   const containerRef = useRef<HTMLDivElement | null>(null);
   const svgRef = useRef<SVGSVGElement | null>(null);
 
@@ -61,15 +64,13 @@ export const CandlestickChart: React.FC<CandlestickChartProps> = ({
   const [overlays, setOverlays] = useState<IndicatorState>({
     ema9:
       strategySlug === 'ema_crossover_vwap' ||
-      strategySlug === 'vwap_ema_pullback' ||
       strategySlug === 'ema9_ema20_vwap_rsi_5m' ||
       strategySlug === 'supertrend_ema_rsi_5m' ||
       strategySlug === 'pdh_pdl_retest_5m' ||
       !strategySlug,
-    ema21: strategySlug === 'ema_crossover_vwap' || strategySlug === 'vwap_ema_pullback' || !strategySlug,
+    ema21: strategySlug === 'ema_crossover_vwap' || !strategySlug,
     vwap:
       strategySlug === 'ema_crossover_vwap' ||
-      strategySlug === 'vwap_ema_pullback' ||
       strategySlug === 'ema9_ema20_vwap_rsi_5m' ||
       strategySlug === 'bb_squeeze_breakout_5m' ||
       strategySlug === 'option_orb_retest_5m' ||
@@ -92,15 +93,13 @@ export const CandlestickChart: React.FC<CandlestickChartProps> = ({
       ...prev,
       ema9:
         strategySlug === 'ema_crossover_vwap' ||
-        strategySlug === 'vwap_ema_pullback' ||
         strategySlug === 'ema9_ema20_vwap_rsi_5m' ||
         strategySlug === 'supertrend_ema_rsi_5m' ||
         strategySlug === 'pdh_pdl_retest_5m' ||
         !strategySlug,
-      ema21: strategySlug === 'ema_crossover_vwap' || strategySlug === 'vwap_ema_pullback' || !strategySlug,
+      ema21: strategySlug === 'ema_crossover_vwap' || !strategySlug,
       vwap:
         strategySlug === 'ema_crossover_vwap' ||
-        strategySlug === 'vwap_ema_pullback' ||
         strategySlug === 'ema9_ema20_vwap_rsi_5m' ||
         strategySlug === 'bb_squeeze_breakout_5m' ||
         strategySlug === 'option_orb_retest_5m' ||
@@ -597,7 +596,7 @@ export const CandlestickChart: React.FC<CandlestickChartProps> = ({
       className="relative w-full select-none"
     >
       {visibleCandles.length === 0 ? (
-        <div className="flex h-[320px] items-center justify-center text-sm text-slate-400">
+        <div className="flex h-[320px] items-center justify-center text-sm text-slate-500 dark:text-slate-400">
           Waiting for live candle data…
         </div>
       ) : (
@@ -612,11 +611,11 @@ export const CandlestickChart: React.FC<CandlestickChartProps> = ({
                 onClick={() => toggleOverlay('ema9')}
                 className={`inline-flex items-center gap-1.5 rounded border px-2 py-0.5 text-[11px] font-mono transition-colors ${
                   overlays.ema9
-                    ? 'border-emerald-500/40 bg-emerald-500/10 text-emerald-300'
-                    : 'border-slate-400/20 bg-[#050C1B]/75 text-slate-400 hover:text-slate-200'
+                    ? 'border-emerald-500/45 bg-emerald-500/12 text-emerald-700 dark:border-emerald-500/40 dark:bg-emerald-500/10 dark:text-emerald-300'
+                    : 'border-slate-300 dark:border-slate-400/20 bg-white/80 dark:bg-[#050C1B]/75 text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-200'
                 }`}
               >
-                <span className="inline-block h-0.5 w-2.5 bg-emerald-400" />
+                <span className="inline-block h-0.5 w-2.5 bg-emerald-500 dark:bg-emerald-400" />
                 EMA 9
               </button>
               <button
@@ -625,11 +624,11 @@ export const CandlestickChart: React.FC<CandlestickChartProps> = ({
                 onClick={() => toggleOverlay('ema21')}
                 className={`inline-flex items-center gap-1.5 rounded border px-2 py-0.5 text-[11px] font-mono transition-colors ${
                   overlays.ema21
-                    ? 'border-rose-500/40 bg-rose-500/10 text-rose-300'
-                    : 'border-slate-400/20 bg-[#050C1B]/75 text-slate-400 hover:text-slate-200'
+                    ? 'border-rose-500/45 bg-rose-500/12 text-rose-700 dark:border-rose-500/40 dark:bg-rose-500/10 dark:text-rose-300'
+                    : 'border-slate-300 dark:border-slate-400/20 bg-white/80 dark:bg-[#050C1B]/75 text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-200'
                 }`}
               >
-                <span className="inline-block h-0.5 w-2.5 bg-rose-400" />
+                <span className="inline-block h-0.5 w-2.5 bg-rose-500 dark:bg-rose-400" />
                 EMA 21
               </button>
               <button
@@ -638,11 +637,11 @@ export const CandlestickChart: React.FC<CandlestickChartProps> = ({
                 onClick={() => toggleOverlay('vwap')}
                 className={`inline-flex items-center gap-1.5 rounded border px-2 py-0.5 text-[11px] font-mono transition-colors ${
                   overlays.vwap
-                    ? 'border-amber-500/40 bg-amber-500/10 text-amber-300'
-                    : 'border-slate-400/20 bg-[#050C1B]/75 text-slate-400 hover:text-slate-200'
+                    ? 'border-amber-500/45 bg-amber-500/12 text-amber-700 dark:border-amber-500/40 dark:bg-amber-500/10 dark:text-amber-300'
+                    : 'border-slate-300 dark:border-slate-400/20 bg-white/80 dark:bg-[#050C1B]/75 text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-200'
                 }`}
               >
-                <span className="inline-block h-0.5 w-2.5 bg-amber-400" />
+                <span className="inline-block h-0.5 w-2.5 bg-amber-500 dark:bg-amber-400" />
                 VWAP
               </button>
               {hasPdhPdl && (
@@ -652,8 +651,8 @@ export const CandlestickChart: React.FC<CandlestickChartProps> = ({
                   onClick={() => toggleOverlay('pdhPdl')}
                   className={`inline-flex items-center gap-1.5 rounded border px-2 py-0.5 text-[11px] font-mono transition-colors ${
                     overlays.pdhPdl
-                      ? 'border-emerald-500/40 bg-emerald-500/10 text-emerald-300'
-                      : 'border-slate-400/20 bg-[#050C1B]/75 text-slate-400 hover:text-slate-200'
+                      ? 'border-emerald-500/45 bg-emerald-500/12 text-emerald-700 dark:border-emerald-500/40 dark:bg-emerald-500/10 dark:text-emerald-300'
+                      : 'border-slate-300 dark:border-slate-400/20 bg-white/80 dark:bg-[#050C1B]/75 text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-200'
                   }`}
                 >
                   PDH/PDL
@@ -666,8 +665,8 @@ export const CandlestickChart: React.FC<CandlestickChartProps> = ({
                   onClick={() => toggleOverlay('orb')}
                   className={`inline-flex items-center gap-1.5 rounded border px-2 py-0.5 text-[11px] font-mono transition-colors ${
                     overlays.orb
-                      ? 'border-emerald-500/40 bg-emerald-500/10 text-emerald-300'
-                      : 'border-slate-400/20 bg-[#050C1B]/75 text-slate-400 hover:text-slate-200'
+                      ? 'border-emerald-500/45 bg-emerald-500/12 text-emerald-700 dark:border-emerald-500/40 dark:bg-emerald-500/10 dark:text-emerald-300'
+                      : 'border-slate-300 dark:border-slate-400/20 bg-white/80 dark:bg-[#050C1B]/75 text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-200'
                   }`}
                 >
                   {orbLabel}
@@ -679,8 +678,8 @@ export const CandlestickChart: React.FC<CandlestickChartProps> = ({
                 onClick={() => toggleOverlay('volume')}
                 className={`inline-flex items-center gap-1 rounded border px-2 py-0.5 text-[11px] font-mono transition-colors ${
                   overlays.volume
-                    ? 'border-sky-500/40 bg-sky-500/10 text-sky-300'
-                    : 'border-slate-400/20 bg-[#050C1B]/75 text-slate-400 hover:text-slate-200'
+                    ? 'border-sky-500/45 bg-sky-500/12 text-sky-700 dark:border-sky-500/40 dark:bg-sky-500/10 dark:text-sky-300'
+                    : 'border-slate-300 dark:border-slate-400/20 bg-white/80 dark:bg-[#050C1B]/75 text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-200'
                 }`}
               >
                 Vol
@@ -692,8 +691,8 @@ export const CandlestickChart: React.FC<CandlestickChartProps> = ({
                   onClick={() => toggleOverlay('brackets')}
                   className={`inline-flex items-center gap-1 rounded border px-2 py-0.5 text-[11px] font-mono transition-colors ${
                     overlays.brackets
-                      ? 'border-sky-500/40 bg-sky-500/10 text-sky-300'
-                      : 'border-slate-400/20 bg-[#050C1B]/75 text-slate-400 hover:text-slate-200'
+                      ? 'border-sky-500/45 bg-sky-500/12 text-sky-700 dark:border-sky-500/40 dark:bg-sky-500/10 dark:text-sky-300'
+                      : 'border-slate-300 dark:border-slate-400/20 bg-white/80 dark:bg-[#050C1B]/75 text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-200'
                   }`}
                 >
                   Target & SL
@@ -705,49 +704,42 @@ export const CandlestickChart: React.FC<CandlestickChartProps> = ({
           {/* OHLC + Active Target / Entry / Stop-Loss Top Readout */}
           <div className="mb-1.5 flex flex-wrap items-center justify-between gap-2 px-1 text-xs">
             <div className="flex flex-wrap items-center gap-3 font-mono tabular-nums">
-              <span className="font-semibold text-slate-100">{contractSymbol}</span>
+              <span className="font-semibold text-slate-900 dark:text-slate-100">{contractSymbol}</span>
               {activeCandle && (
                 <>
-                  <span className="text-slate-400">{activeCandle.time}</span>
-                  <span className="text-slate-400">
-                    O <span className="text-slate-200">{activeCandle.open.toFixed(2)}</span>
+                  <span className="text-slate-500 dark:text-slate-400">{activeCandle.time}</span>
+                  <span className="text-slate-500 dark:text-slate-400">
+                    O <span className="text-slate-800 dark:text-slate-200">{activeCandle.open.toFixed(2)}</span>
                   </span>
-                  <span className="text-slate-400">
-                    H <span className="text-slate-200">{activeCandle.high.toFixed(2)}</span>
+                  <span className="text-slate-500 dark:text-slate-400">
+                    H <span className="text-slate-800 dark:text-slate-200">{activeCandle.high.toFixed(2)}</span>
                   </span>
-                  <span className="text-slate-400">
-                    L <span className="text-slate-200">{activeCandle.low.toFixed(2)}</span>
+                  <span className="text-slate-500 dark:text-slate-400">
+                    L <span className="text-slate-800 dark:text-slate-200">{activeCandle.low.toFixed(2)}</span>
                   </span>
-                  <span className="text-slate-400">
+                  <span className="text-slate-500 dark:text-slate-400">
                     C{' '}
-                    <span className={activeCandle.close >= activeCandle.open ? 'text-emerald-400' : 'text-rose-400'}>
+                    <span className={activeCandle.close >= activeCandle.open ? 'text-emerald-600 dark:text-emerald-400' : 'text-rose-600 dark:text-rose-400'}>
                       {activeCandle.close.toFixed(2)}
                     </span>
                   </span>
                 </>
               )}
               {overlays.brackets && activeBracket && (
-                <span className="text-slate-400">
+                <span className="text-slate-500 dark:text-slate-400">
                   {activeBracket.isPlanned ? 'Plan' : 'Trade'}{' '}
-                  <span className="text-sky-300">Entry {activeBracket.entry.toFixed(2)}</span>
+                  <span className="text-sky-600 dark:text-sky-300">Entry {activeBracket.entry.toFixed(2)}</span>
                   {activeBracket.target > 0 && activeBracket.sl > 0 ? (
                     <>
                       {' · '}
-                      <span className="text-emerald-400">Target {activeBracket.target.toFixed(2)}</span>
+                      <span className="text-emerald-600 dark:text-emerald-400">Target {activeBracket.target.toFixed(2)}</span>
                       {' · '}
-                      <span className="text-rose-400">SL {activeBracket.sl.toFixed(2)}</span>
-                    </>
-                  ) : strategySlug === 'iron_condor_15d' ? (
-                    <>
-                      {' · '}
-                      <span className="text-emerald-400">Target Debit {activeBracket.target.toFixed(2)}</span>
-                      {' · '}
-                      <span className="text-rose-400">SL Short Breach</span>
+                      <span className="text-rose-600 dark:text-rose-400">SL {activeBracket.sl.toFixed(2)}</span>
                     </>
                   ) : (
                     <>
                       {' · '}
-                      <span className="text-emerald-400">Exit on Red Block Close</span>
+                      <span className="text-emerald-600 dark:text-emerald-400">Exit on Red Block Close</span>
                     </>
                   )}
                 </span>
@@ -760,7 +752,7 @@ export const CandlestickChart: React.FC<CandlestickChartProps> = ({
 
           {/* Interactive Chart Canvas */}
           <div
-            className={`relative w-full touch-none rounded-lg border border-slate-400/15 bg-[#050C1B]/70 ${
+            className={`relative w-full touch-none rounded-lg border border-blue-500/20 bg-white/85 dark:border-slate-400/15 dark:bg-[#050C1B]/70 ${
               draggingMode === 'yaxis' || hoverAxis === 'yaxis'
                 ? 'cursor-ns-resize'
                 : draggingMode === 'xaxis' || hoverAxis === 'xaxis'
@@ -820,16 +812,16 @@ export const CandlestickChart: React.FC<CandlestickChartProps> = ({
                       x2={width - padRight}
                       y1={y}
                       y2={y}
-                      stroke="rgba(148, 163, 184, 0.14)"
+                      stroke={isDark ? 'rgba(148, 163, 184, 0.14)' : 'rgba(100, 116, 139, 0.16)'}
                       strokeWidth={1}
                       strokeDasharray="2 3"
                     />
                     <text
                       x={width - padRight + 8}
                       y={y + 3.5}
-                      fill="#7B8494"
+                      fill={isDark ? '#7B8494' : '#475569'}
                       fontSize="10"
-                      fontFamily="JetBrains Mono, monospace"
+                      fontFamily="Roboto Mono, monospace"
                     >
                       {tick.toFixed(1)}
                     </text>
@@ -851,7 +843,7 @@ export const CandlestickChart: React.FC<CandlestickChartProps> = ({
                         x2={bx}
                         y1={padTop}
                         y2={height - padBottom}
-                        stroke="#2B3340"
+                        stroke={isDark ? '#2B3340' : '#CBD5E1'}
                         strokeWidth={1}
                         strokeDasharray="4 4"
                       />
@@ -863,7 +855,7 @@ export const CandlestickChart: React.FC<CandlestickChartProps> = ({
                 {/* Active / Planned Target, Entry, Stop-Loss Zones */}
                 {overlays.brackets && activeBracket && bracketGeom && (
                   <g>
-                    {activeBracket.target > 0 && (activeBracket.sl > 0 || strategySlug === 'iron_condor_15d') && (
+                    {activeBracket.target > 0 && activeBracket.sl > 0 && (
                       <>
                         {/* Green Target Box */}
                         <rect
@@ -873,15 +865,13 @@ export const CandlestickChart: React.FC<CandlestickChartProps> = ({
                           height={Math.max(2, Math.abs(yOf(activeBracket.entry) - yOf(activeBracket.target)))}
                           fill={activeBracket.isPlanned ? 'rgba(34, 197, 94, 0.09)' : 'rgba(34, 197, 94, 0.14)'}
                         />
-                        {activeBracket.sl > 0 && (
-                          <rect
-                            x={bracketGeom.xStart}
-                            y={Math.min(yOf(activeBracket.entry), yOf(activeBracket.sl))}
-                            width={Math.max(8, bracketGeom.xEnd - bracketGeom.xStart)}
-                            height={Math.max(2, Math.abs(yOf(activeBracket.sl) - yOf(activeBracket.entry)))}
-                            fill={activeBracket.isPlanned ? 'rgba(239, 68, 68, 0.09)' : 'rgba(239, 68, 68, 0.14)'}
-                          />
-                        )}
+                        <rect
+                          x={bracketGeom.xStart}
+                          y={Math.min(yOf(activeBracket.entry), yOf(activeBracket.sl))}
+                          width={Math.max(8, bracketGeom.xEnd - bracketGeom.xStart)}
+                          height={Math.max(2, Math.abs(yOf(activeBracket.sl) - yOf(activeBracket.entry)))}
+                          fill={activeBracket.isPlanned ? 'rgba(239, 68, 68, 0.09)' : 'rgba(239, 68, 68, 0.14)'}
+                        />
 
                         {/* Target line */}
                         <line
@@ -893,45 +883,37 @@ export const CandlestickChart: React.FC<CandlestickChartProps> = ({
                           strokeWidth={1.3}
                           strokeDasharray={activeBracket.isPlanned ? '4 3' : undefined}
                         />
-                        {activeBracket.sl > 0 && (
-                          <line
-                            x1={padLeft}
-                            x2={width - padRight}
-                            y1={yOf(activeBracket.sl)}
-                            y2={yOf(activeBracket.sl)}
-                            stroke="#EF4444"
-                            strokeWidth={1.3}
-                            strokeDasharray={activeBracket.isPlanned ? '4 3' : undefined}
-                          />
-                        )}
+                        <line
+                          x1={padLeft}
+                          x2={width - padRight}
+                          y1={yOf(activeBracket.sl)}
+                          y2={yOf(activeBracket.sl)}
+                          stroke="#EF4444"
+                          strokeWidth={1.3}
+                          strokeDasharray={activeBracket.isPlanned ? '4 3' : undefined}
+                        />
 
                         {/* Inline Zone Labels */}
                         <text
                           x={bracketGeom.xStart + 6}
-                          y={
-                            strategySlug === 'iron_condor_15d'
-                              ? yOf(activeBracket.target) + 11
-                              : yOf(activeBracket.target) - 4
-                          }
-                          fill="#4ADE80"
+                          y={yOf(activeBracket.target) - 4}
+                          fill={isDark ? '#4ADE80' : '#047857'}
                           fontSize="9.5"
-                          fontFamily="JetBrains Mono, monospace"
+                          fontFamily="Roboto Mono, monospace"
                           fontWeight="600"
                         >
                           Target {activeBracket.target.toFixed(1)}
                         </text>
-                        {activeBracket.sl > 0 && (
-                          <text
-                            x={bracketGeom.xStart + 6}
-                            y={yOf(activeBracket.sl) + 11}
-                            fill="#F87171"
-                            fontSize="9.5"
-                            fontFamily="JetBrains Mono, monospace"
-                            fontWeight="600"
-                          >
-                            Stop Loss {activeBracket.sl.toFixed(1)}
-                          </text>
-                        )}
+                        <text
+                          x={bracketGeom.xStart + 6}
+                          y={yOf(activeBracket.sl) + 11}
+                          fill={isDark ? '#F87171' : '#DC2626'}
+                          fontSize="9.5"
+                          fontFamily="Roboto Mono, monospace"
+                          fontWeight="600"
+                        >
+                          Stop Loss {activeBracket.sl.toFixed(1)}
+                        </text>
                       </>
                     )}
 
@@ -942,7 +924,7 @@ export const CandlestickChart: React.FC<CandlestickChartProps> = ({
                         x2={width - padRight}
                         y1={yOf(activeBracket.entry)}
                         y2={yOf(activeBracket.entry)}
-                        stroke="#38BDF8"
+                        stroke="#0284C7"
                         strokeWidth={1.3}
                         strokeDasharray={activeBracket.isPlanned ? '3 3' : undefined}
                       />
@@ -951,13 +933,13 @@ export const CandlestickChart: React.FC<CandlestickChartProps> = ({
                     {/* Entry Candle Arrow Marker */}
                     {bracketGeom.hasMatchedEntryBar && (
                       <g transform={`translate(${bracketGeom.entryCenterX}, ${yOf(activeBracket.entry)})`}>
-                        <polygon points="0,-5 -5,5 5,5" fill="#38BDF8" />
+                        <polygon points="0,-5 -5,5 5,5" fill="#0284C7" />
                         <text
                           x={8}
                           y={3}
-                          fill="#7DD3FC"
+                          fill={isDark ? '#7DD3FC' : '#0369A1'}
                           fontSize="9.5"
-                          fontFamily="JetBrains Mono, monospace"
+                          fontFamily="Roboto Mono, monospace"
                           fontWeight="700"
                         >
                           {activeBracket.side === 'SELL' ? 'SELL' : 'BUY'} {activeBracket.entry.toFixed(1)}
@@ -1097,9 +1079,9 @@ export const CandlestickChart: React.FC<CandlestickChartProps> = ({
                       x={x}
                       y={height - 6}
                       textAnchor="middle"
-                      fill={isSession ? '#94A3B8' : '#6E7787'}
+                      fill={isSession ? (isDark ? '#94A3B8' : '#334155') : isDark ? '#6E7787' : '#64748B'}
                       fontSize="10"
-                      fontFamily="JetBrains Mono, monospace"
+                      fontFamily="Roboto Mono, monospace"
                     >
                       {label}
                     </text>
@@ -1236,7 +1218,7 @@ export const CandlestickChart: React.FC<CandlestickChartProps> = ({
                       textAnchor="middle"
                       fill={b.textColor}
                       fontSize="9.5"
-                      fontFamily="JetBrains Mono, monospace"
+                      fontFamily="Roboto Mono, monospace"
                       fontWeight={b.fontWeight}
                     >
                       {b.label}
@@ -1269,8 +1251,8 @@ export const CandlestickChart: React.FC<CandlestickChartProps> = ({
                         strokeDasharray="3 3"
                       />
                       <g transform={`translate(${width - padRight + 2}, ${clampAxisTagY(hoverPriceY) - 9})`}>
-                        <rect width={74} height={18} rx={3} fill="#1E293B" stroke="#475569" strokeWidth={0.7} />
-                        <text x={37} y={12} textAnchor="middle" fill="#E2E8F0" fontSize="9.5" fontFamily="JetBrains Mono, monospace">
+                        <rect width={74} height={18} rx={3} fill={isDark ? '#1E293B' : '#0F172A'} stroke="#475569" strokeWidth={0.7} />
+                        <text x={37} y={12} textAnchor="middle" fill="#F8FAFC" fontSize="9.5" fontFamily="Roboto Mono, monospace">
                           {priceOfY(hoverPriceY).toFixed(1)}
                         </text>
                       </g>

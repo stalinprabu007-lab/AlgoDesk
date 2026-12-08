@@ -11,9 +11,20 @@
     <meta name="twitter:card" content="summary_large_image" />
     <link rel="preconnect" href="https://fonts.googleapis.com" />
     <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
-    <link href="https://fonts.googleapis.com/css2?family=JetBrains+Mono:wght@400;500;600;700&family=Outfit:wght@500;600;700&family=Plus+Jakarta+Sans:wght@400;500;600;700&display=swap" rel="stylesheet" />
+    <link href="https://fonts.googleapis.com/css2?family=Roboto+Mono:wght@400;500;600;700&family=Roboto:wght@400;500;700&display=swap" rel="stylesheet" />
+    <script>
+      (function () {
+        try {
+          var t = localStorage.getItem('algodesk_theme');
+          var isLight = t === 'light';
+          document.documentElement.classList.toggle('dark', !isLight);
+          document.documentElement.style.colorScheme = isLight ? 'light' : 'dark';
+          document.documentElement.setAttribute('data-theme', isLight ? 'light' : 'dark');
+        } catch (e) {}
+      })();
+    </script>
   </head>
-  <body class="bg-[#050A17] text-[#EBF2FF] antialiased selection:bg-emerald-400/25 selection:text-emerald-200">
+  <body class="bg-[#F6F9FF] text-slate-900 dark:bg-[#040916] dark:text-[#EDF4FF] antialiased selection:bg-emerald-500/25 selection:text-emerald-900 dark:selection:text-emerald-200">
     <div id="root"></div>
     <script type="module" src="/src/main.tsx"></script>
   </body>

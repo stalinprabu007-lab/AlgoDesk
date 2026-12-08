@@ -20,6 +20,8 @@ LEGACY_DEFAULT_SLUGS = (
     "prev_day_hl",
     "renko_3_blocks",
     "renko_2_blocks",
+    "vwap_ema_pullback",
+    "iron_condor_15d",
 )
 
 DEFAULT_STRATEGIES = [
@@ -195,70 +197,6 @@ def evaluate_signal(option_candles, indicators, params):
             "entry_at": "open",
             "sl_price": sl_low,
             "reason": f"5m close ({prev['close']:.2f}) > 30m High ({orb_30m_high:.2f}) -> enter next candle · SL Low {sl_low:.2f} · Trail @+24 -> +30 TGT",
-        }
-    return None
-''',
-    },
-    {
-        "slug": "vwap_ema_pullback",
-        "name": "VWAP + EMA Pullback",
-        "index_symbol": "NIFTY",
-        "filename": "vwap_ema_pullback.py",
-        "description": "15m Nifty ITM2 CE/PE (09:15 close). Trend filter EMA9 > EMA21 & Close > VWAP: enters next bar open after VWAP pullback reclaim above prior high. +11 TGT · -12 SL · Trail BE+1.5 @ +6.5 · 2 lots · ₹1,800 cap.",
-        "mode": "PAPER",
-        "lots": 2,
-        "target_pct": 11.0,
-        "sl_pct": 12.0,
-        "target_pts": 11.0,
-        "sl_pts": 12.0,
-        "apply_on": "BOTH",
-        "strike_mode": "ITM2_915",
-        "force_exit_time": "15:10",
-        "max_trades_per_day": 2,
-        "no_trade_start": "11:00",
-        "no_trade_end": "13:00",
-        "max_daily_loss": 1800.0,
-        "timeframe": "15m",
-        "code_text": '''# vwap_ema_pullback.py — VWAP + EMA Pullback (High Win-Rate Minimal-Loss Scalp) · ITM2 · 2 Lots
-def evaluate_signal(option_candles, indicators, params):
-    """
-    Underlying: Nifty 50 | Timeframe: 15m | Strike: ITM2 from 09:15 close (CE & PE)
-    Trend Filter: EMA9 > EMA21 & rising EMA9 >= prev EMA9 & Close > VWAP & Close > EMA9
-    Setup: Pullback dips into/below VWAP (prev or prior bar low <= VWAP), followed by green reclaim candle closing above prior bar high (>= 09:45)
-    Entry: Next 15m candle open (Aggressive Limit)
-    Exit: +11 pts Target | -12 pts SL | Trail BE Lock (+1.5 pts @ +6.5 pts peak gain) | ₹1,800 Max Daily Loss | Max 2 trades/day
-    """
-    if len(option_candles) < 5:
-        return None
-    ema9 = indicators.get("ema9") or []
-    ema21 = indicators.get("ema21") or []
-    vwap = indicators.get("vwap") or []
-    if len(ema9) < len(option_candles) or len(ema21) < len(option_candles) or len(vwap) < len(option_candles):
-        return None
-    p_idx = len(option_candles) - 2
-    prev = option_candles[p_idx]
-    before_prev = option_candles[p_idx - 1]
-    prev_hhmm = str(prev.get("hhmm") or str(prev.get("time", "")).split(" ")[-1])
-    if prev_hhmm < "09:45":
-        return None
-    e9 = float(ema9[p_idx])
-    e21 = float(ema21[p_idx])
-    vw = float(vwap[p_idx])
-    e9_prev = float(ema9[p_idx - 1])
-    if (
-        e9 > e21
-        and e9 > e9_prev
-        and prev["close"] > vw
-        and prev["close"] > e9
-        and prev["close"] > prev["open"]
-        and min(prev["low"], before_prev["low"]) <= vw
-        and prev["close"] > before_prev["high"]
-    ):
-        return {
-            "side": "BUY",
-            "entry_at": "open",
-            "reason": f"15m VWAP ({vw:.2f}) pullback reclaim · EMA9 ({e9:.2f}) > EMA21 ({e21:.2f}) · Trail BE+1.5 @+6.5 -> +11 TGT",
-            "strength": (prev["close"] - vw) + (e9 - e21),
         }
     return None
 ''',
@@ -695,60 +633,6 @@ def evaluate_signal(option_candles, indicators, params):
             "reason": f"PDC Red + 1st ATR14 ({atr_sz:.2f}pt) block Green -> Buy 2nd green block @ {option_candles[-1]['close']:.2f}",
         }
     return None
-''',
-    },
-    {
-        "slug": "iron_condor_15d",
-        "name": "Iron Condor (15 Delta Wings)",
-        "index_symbol": "NIFTY",
-        "filename": "iron_condor_15d.py",
-        "description": "15m Nifty Weekly Iron Condor (15Δ Short Strangle + 5Δ Outer Protective Wings). Sells ~15Δ OTM CE & PE + buys ~5Δ hedge wings at 09:45 when DTE ≥ 1.5d. Exits @ 45% credit profit target, short strike breach, or expiry 15:10 · 2 lots · ₹5,000 cap.",
-        "mode": "PAPER",
-        "lots": 2,
-        "target_pct": 45.0,
-        "sl_pct": 0.0,
-        "target_pts": 45.0,
-        "sl_pts": 0.0,
-        "apply_on": "BOTH",
-        "strike_mode": "DELTA_15",
-        "force_exit_time": "15:10",
-        "max_trades_per_day": 1,
-        "no_trade_start": "11:00",
-        "no_trade_end": "13:00",
-        "max_daily_loss": 5000.0,
-        "timeframe": "15m",
-        "code_text": '''# iron_condor_15d.py — Weekly 15-Delta Iron Condor with 5-Delta Protective Wings · 2 Lots
-SHORT_DELTA = 0.15
-WING_DELTA = 0.05
-TARGET_CREDIT_PCT = 45.0
-
-def evaluate_signal(option_candles, indicators, params):
-    """
-    Underlying: Nifty 50 / SENSEX | Timeframe: 15m | Defined-Risk 4-Leg Spread
-    Short Core: SELL ~15-Delta OTM CE & SELL ~15-Delta OTM PE (theta decay sweet spot)
-    Hedge Wings: BUY ~5-Delta further-OTM CE & BUY ~5-Delta further-OTM PE (tail protection + NSE margin benefit)
-    Entry: After 09:45 IST when DTE >= 1.5 days and no active condor spread is open
-    Exit: 45% net credit capture (Profit Target), Spot touching Short CE/PE strike (SL), Max Daily Loss ₹5,000, or Expiry 15:10
-    """
-    spot = float((indicators or {}).get("spot") or 0.0)
-    dte_days = float((indicators or {}).get("dte_days") or 0.0)
-    if spot <= 0 or dte_days < 1.5:
-        return None
-    short_ce = indicators.get("short_ce")
-    short_pe = indicators.get("short_pe")
-    wing_ce = indicators.get("wing_ce")
-    wing_pe = indicators.get("wing_pe")
-    net_credit = float(indicators.get("net_credit") or 0.0)
-    if not (short_ce and short_pe and wing_ce and wing_pe) or net_credit <= 0:
-        return None
-    return {
-        "side": "IRON_CONDOR",
-        "net_credit": net_credit,
-        "reason": (
-            f"15Δ Iron Condor · SELL {short_pe}PE/{short_ce}CE + BUY {wing_pe}PE/{wing_ce}CE Wings "
-            f"· Net Credit ₹{net_credit:.2f} · TGT {TARGET_CREDIT_PCT:.0f}% Credit"
-        ),
-    }
 ''',
     },
     {

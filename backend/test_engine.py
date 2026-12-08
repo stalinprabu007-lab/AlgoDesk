@@ -128,7 +128,6 @@ class TestGammaDeskPythonEngine(unittest.TestCase):
                         "orm_breakout_15m",
                         "nifty_breakout_bot",
                         "orb_30m",
-                        "vwap_ema_pullback",
                         "renko_3_blocks_15m",
                         "renko_2_blocks_15m",
                         "renko_3_10_block_size",
@@ -137,7 +136,6 @@ class TestGammaDeskPythonEngine(unittest.TestCase):
                         "pdc_renko_atr_5m",
                         "sensex_renko_5_10_block_size",
                         "sensex_pdc_renko_atr_5m",
-                        "iron_condor_15d",
                         "ema9_ema20_vwap_rsi_5m",
                         "bb_squeeze_breakout_5m",
                         "option_orb_retest_5m",
@@ -196,12 +194,6 @@ class TestGammaDeskPythonEngine(unittest.TestCase):
                 self.assertEqual(by_slug["orb_30m"]["max_daily_loss"], 2600.0)
                 self.assertEqual(by_slug["orb_30m"]["max_trades_per_day"], 2)
                 self.assertEqual(by_slug["orb_30m"]["force_exit_time"], "15:10")
-                self.assertEqual(by_slug["vwap_ema_pullback"]["name"], "VWAP + EMA Pullback")
-                self.assertEqual(by_slug["vwap_ema_pullback"]["timeframe"], "15m")
-                self.assertEqual(by_slug["vwap_ema_pullback"]["strike_mode"], "ITM2_915")
-                self.assertEqual(by_slug["vwap_ema_pullback"]["target_pts"], 11.0)
-                self.assertEqual(by_slug["vwap_ema_pullback"]["sl_pts"], 12.0)
-                self.assertEqual(by_slug["vwap_ema_pullback"]["max_daily_loss"], 1800.0)
 
                 # Renko strategies: 09:15 ITM1 CE & PE, target_pts=0 / sl_pts=0 (duplicates renko_3_blocks/renko_2_blocks removed)
                 for r_slug, r_name, r_tf in (
@@ -225,18 +217,30 @@ class TestGammaDeskPythonEngine(unittest.TestCase):
                     self.assertEqual(by_slug[r_slug]["force_exit_time"], "15:10")
                 self.assertIn("renko_3_blocks", db.LEGACY_DEFAULT_SLUGS)
                 self.assertIn("renko_2_blocks", db.LEGACY_DEFAULT_SLUGS)
+                self.assertIn("vwap_ema_pullback", db.LEGACY_DEFAULT_SLUGS)
+                self.assertIn("iron_condor_15d", db.LEGACY_DEFAULT_SLUGS)
 
-                ic_row = by_slug["iron_condor_15d"]
-                self.assertEqual(ic_row["name"], "Iron Condor (15 Delta Wings)")
-                self.assertEqual(ic_row["timeframe"], "15m")
-                self.assertEqual(ic_row["apply_on"], "BOTH")
-                self.assertEqual(ic_row["strike_mode"], "DELTA_15")
-                self.assertEqual(ic_row["lots"], 2)
-                self.assertEqual(ic_row["target_pts"], 45.0)
-                self.assertEqual(ic_row["sl_pts"], 0.0)
-                self.assertEqual(ic_row["max_trades_per_day"], 1)
-                self.assertEqual(ic_row["max_daily_loss"], 5000.0)
-                self.assertEqual(ic_row["force_exit_time"], "15:10")
+                # Verify legacy migration removes pre-existing vwap_ema_pullback & iron_condor_15d rows on init_db()
+                ts_now = db.now_ist_iso()
+                for legacy_slug in ("vwap_ema_pullback", "iron_condor_15d"):
+                    conn.execute(
+                        """
+                        INSERT INTO strategies
+                        (user_id, slug, name, index_symbol, filename, description, mode, lots,
+                         target_pct, sl_pct, target_pts, sl_pts, apply_on, strike_mode,
+                         force_exit_time, max_trades_per_day, no_trade_start, no_trade_end,
+                         max_daily_loss, timeframe, code_text, created_at, updated_at)
+                        VALUES (?, ?, ?, 'NIFTY', ?, 'legacy', 'PAPER', 2, 0, 0, 11, 12, 'BOTH', 'ITM1_915', '15:10', 2, '11:00', '13:00', 2600, '15m', 'pass', ?, ?)
+                        """,
+                        (created["user"]["id"], legacy_slug, legacy_slug, f"{legacy_slug}.py", ts_now, ts_now),
+                    )
+                conn.commit()
+                db.init_db()
+                rem_legacy = conn.execute(
+                    "SELECT slug FROM strategies WHERE user_id = ? AND slug IN ('vwap_ema_pullback', 'iron_condor_15d')",
+                    (created["user"]["id"],),
+                ).fetchall()
+                self.assertEqual(rem_legacy, [])
 
                 prim = conn.execute(
                     "SELECT broker_code FROM broker_connections WHERE user_id = ? AND is_primary = 1",
@@ -1023,11 +1027,21 @@ def evaluate_signal(option_candles, indicators, params):
         strat = {
             "slug": "orb_breakout",
             "name": "ORB Breakout 5M",
+            "filename": "orb_breakout.py",
+            "description": "5m Nifty ITM1 CE/PE opening range breakout above 09:15 high.",
             "index_symbol": "NIFTY",
             "timeframe": "5m",
             "mode": "PAPER",
             "apply_on": "BOTH",
+            "strike_mode": "ITM1_915",
             "lots": 2,
+            "target_pts": 20.0,
+            "sl_pts": 10.0,
+            "force_exit_time": "15:10",
+            "max_trades_per_day": 2,
+            "no_trade_start": "11:00",
+            "no_trade_end": "13:00",
+            "max_daily_loss": 2600.0,
         }
         positions = [
             {
@@ -1068,6 +1082,16 @@ def evaluate_signal(option_candles, indicators, params):
             },
         ]
         rep = engine._compute_strategy_report(strat, positions, "2026-11-28")
+        self.assertEqual(rep["filename"], "orb_breakout.py")
+        self.assertIn("09:15", rep["description"])
+        self.assertEqual(rep["strike_mode"], "ITM1_915")
+        self.assertEqual(rep["target_pts"], 20.0)
+        self.assertEqual(rep["sl_pts"], 10.0)
+        self.assertEqual(rep["force_exit_time"], "15:10")
+        self.assertEqual(rep["max_trades_per_day"], 2)
+        self.assertEqual(rep["no_trade_start"], "11:00")
+        self.assertEqual(rep["no_trade_end"], "13:00")
+        self.assertEqual(rep["max_daily_loss"], 2600.0)
         self.assertEqual(rep["closed_trades"], 2)
         self.assertEqual(rep["wins"], 1)
         self.assertEqual(rep["losses"], 1)
@@ -3362,100 +3386,6 @@ def evaluate_signal(option_candles, indicators, params):
             finally:
                 db.DB_PATH = orig_db
 
-    def test_vwap_ema_pullback_strategy_signals_and_backtest(self) -> None:
-        from datetime import datetime
-        from unittest import mock
-
-        today_str = "2026-12-03"
-        # Construct realistic 15m session bars (09:15..13:45, >=10 bars so session EMA9 & EMA21 diverge cleanly):
-        # Morning drift keeps VWAP/EMAs well-defined; 13:15 dips low <= VWAP;
-        # 13:30 green candle reclaims above VWAP & EMA9 & closes > 13:15 high -> enters 13:45 open -> hits +11 Target
-        raw_bars = [
-            ("09:15", 192.0, 195.0, 190.0, 193.0, 900),
-            ("09:30", 193.0, 196.0, 191.0, 194.5, 950),
-            ("09:45", 194.5, 197.0, 192.5, 196.0, 1000),
-            ("10:00", 196.0, 198.5, 194.0, 197.0, 950),
-            ("10:15", 197.0, 199.0, 195.0, 198.0, 900),
-            ("10:30", 198.0, 200.0, 196.0, 199.0, 900),
-            ("10:45", 199.0, 201.0, 197.0, 200.0, 950),
-            ("11:00", 200.0, 202.0, 198.0, 201.0, 800),
-            ("12:30", 201.0, 204.0, 199.5, 203.0, 1000),
-            ("12:45", 203.0, 207.0, 202.0, 206.0, 1100),
-            ("13:00", 206.0, 209.0, 204.5, 208.0, 1200),
-            # 13:15 pullback dips below VWAP (~200) to 198.0
-            ("13:15", 208.0, 208.0, 197.0, 200.5, 900),
-            # 13:30 green reclaim closes 211.0 > VWAP, > EMA9, > 13:15 high (208.0) with rising EMA9 > EMA21
-            ("13:30", 200.5, 212.0, 200.0, 211.0, 1600),
-            # 13:45 entry at open 211.5 (+0.5 slip = 212.0), target 223.0 -> hits high 225.0
-            ("13:45", 211.5, 225.0, 209.0, 223.5, 1700),
-            # 14:00 follow-through bar so 13:45 is not skipped as the final session candle
-            ("14:00", 223.5, 224.0, 221.0, 222.0, 1000),
-        ]
-        bars = [
-            {
-                "ts": int(datetime.strptime(f"{today_str} {hm}", "%Y-%m-%d %H:%M").replace(tzinfo=market_data.IST).timestamp()),
-                "time": f"{today_str} {hm}",
-                "hhmm": hm,
-                "date": today_str,
-                "open": o,
-                "high": h,
-                "low": l,
-                "close": c,
-                "volume": v,
-            }
-            for hm, o, h, l, c, v in raw_bars
-        ]
-        inds = market_data.compute_option_indicators(bars, None)
-        p_idx = 12  # 13:30 completed candle
-        self.assertGreater(inds["ema9"][p_idx], inds["ema21"][p_idx])
-        self.assertGreater(inds["ema9"][p_idx], inds["ema9"][p_idx - 1])
-        self.assertGreater(bars[p_idx]["close"], inds["vwap"][p_idx])
-        self.assertLessEqual(bars[p_idx - 1]["low"], inds["vwap"][p_idx])
-
-        sig = market_data.evaluate_option_strategy("vwap_ema_pullback", bars, 13, inds)
-        self.assertIsNotNone(sig)
-        self.assertEqual(sig["side"], "BUY")
-        self.assertEqual(sig["entry_at"], "open")
-        self.assertIn("VWAP", sig["reason"])
-
-        spot_bars = [
-            {"ts": b["ts"], "time": b["time"], "hhmm": b["hhmm"], "date": today_str, "open": 25000.0 + i * 25.0, "high": 25040.0 + i * 25.0, "low": 24990.0 + i * 25.0, "close": 25020.0 + i * 25.0, "volume": 1000}
-            for i, b in enumerate(bars)
-        ]
-        vix_bars = [{"ts": 1, "time": today_str, "date": today_str, "open": 14.0, "high": 14.0, "low": 14.0, "close": 14.0, "volume": 0}]
-        with mock.patch.object(
-            market_data,
-            "fetch_yahoo_chart",
-            side_effect=lambda sym, interval="15m", range_str="60d", ttl_seconds=60: (
-                {"price": 14.0, "candles": vix_bars} if sym == "^INDIAVIX" else {"price": spot_bars[-1]["close"], "candles": spot_bars}
-            ),
-        ), mock.patch.object(
-            market_data,
-            "_spot_to_option_candles",
-            return_value=bars,
-        ):
-            bt = market_data.run_backtest(
-                strategy_slug="vwap_ema_pullback",
-                index_symbol="NIFTY",
-                period="1M",
-                target_pts=11.0,
-                sl_pts=12.0,
-                lots=2,
-                slippage_pts=0.5,
-                max_daily_loss=1800.0,
-                apply_on="CE",
-                timeframe="15m",
-                strike_mode="ITM2_915",
-            )
-        self.assertEqual(len(bt["trades"]), 1)
-        tr = bt["trades"][0]
-        self.assertEqual(tr["entry_time"], "13:45")
-        self.assertEqual(tr["entry"], 212.0)
-        self.assertEqual(tr["target"], 223.0)
-        self.assertEqual(tr["sl"], 200.0)
-        self.assertEqual(tr["reason"], "TARGET")
-        self.assertGreater(tr["pnl"], 1200.0)
-
     def test_orb_30m_trailing_sl_backtest_and_live_mtm_lock(self) -> None:
         from datetime import datetime
         from unittest import mock
@@ -3742,172 +3672,18 @@ def evaluate_signal(option_candles, indicators, params):
             finally:
                 db.DB_PATH = orig_db
 
-    def test_iron_condor_15d_strike_selection_backtest_and_hedged_execution(self) -> None:
-        from datetime import datetime, timedelta
-        from unittest import mock
+    def test_manual_unhedged_sell_blocked_by_default(self) -> None:
+        import engine
 
-        # 1. Strike selection on NIFTY and SENSEX orders strikes and hits ~15Δ short / ~5Δ wings
-        for idx, spot in (("NIFTY", 25000.0), ("SENSEX", 82000.0)):
-            ic = market_data.select_iron_condor_strikes(spot, idx, iv=0.145, t_years=3.0 / 365.0)
-            self.assertLess(ic["wing_pe"], ic["short_pe"])
-            self.assertLess(ic["short_pe"], ic["atm"])
-            self.assertLess(ic["atm"], ic["short_ce"])
-            self.assertLess(ic["short_ce"], ic["wing_ce"])
-            self.assertAlmostEqual(ic["short_ce_delta"], 0.15, delta=0.06)
-            self.assertAlmostEqual(ic["short_pe_delta"], 0.15, delta=0.06)
-            self.assertAlmostEqual(ic["wing_ce_delta"], 0.05, delta=0.04)
-            self.assertAlmostEqual(ic["wing_pe_delta"], 0.05, delta=0.04)
-            self.assertGreater(ic["net_credit"], 2.0)
-
-        # 2. 4-leg statutory charges calculation
-        chg = market_data.calculate_iron_condor_charges(
-            {"short_ce": 42.0, "short_pe": 38.0, "wing_ce": 11.0, "wing_pe": 10.0},
-            {"short_ce": 18.0, "short_pe": 16.0, "wing_ce": 3.0, "wing_pe": 2.5},
-            qty=130,
-            brokerage_per_order=20.0,
-        )
-        self.assertGreater(chg["brokerage"], 150.0)
-        self.assertGreater(chg["stt"], 0.0)
-        self.assertGreater(chg["total"], chg["brokerage"])
-
-        # 3. Synthetic multi-day backtest covering both TARGET (theta decay) & SL (short strike breach)
-        # Week 1: Wed Dec 9 -> Tue Dec 15 (NIFTY Tuesday expiry) flat spot captures 45% credit TARGET
-        # Week 2: Wed Dec 16 -> Thu Dec 17 spot spike above short_ce triggers SL
-        d_w1_wed = datetime(2026, 12, 9, 9, 15, tzinfo=market_data.IST)
-        d_w1_fri = datetime(2026, 12, 11, 9, 15, tzinfo=market_data.IST)
-        d_w1_mon = datetime(2026, 12, 14, 9, 15, tzinfo=market_data.IST)
-        d_w1_tue = datetime(2026, 12, 15, 9, 15, tzinfo=market_data.IST)
-        d_w2_wed = datetime(2026, 12, 16, 9, 15, tzinfo=market_data.IST)
-        d_w2_thu = datetime(2026, 12, 17, 9, 15, tzinfo=market_data.IST)
-
-        def _make_day(day_dt: datetime, prices: list[float]) -> list[dict]:
-            out = []
-            times = ["09:15", "09:45", "11:00", "13:30", "15:00"]
-            for hhmm, p in zip(times, prices):
-                hh, mm = map(int, hhmm.split(":"))
-                ts_dt = day_dt.replace(hour=hh, minute=mm)
-                out.append(
-                    {
-                        "ts": int(ts_dt.timestamp()),
-                        "time": f"{day_dt.strftime('%Y-%m-%d')} {hhmm}",
-                        "hhmm": hhmm,
-                        "date": day_dt.strftime("%Y-%m-%d"),
-                        "open": p,
-                        "high": p + 12.0,
-                        "low": p - 12.0,
-                        "close": p,
-                        "volume": 1000,
-                    }
-                )
-            return out
-
-        sessions = {
-            d_w1_wed.strftime("%Y-%m-%d"): _make_day(d_w1_wed, [25000.0, 25000.0, 25005.0, 24998.0, 25002.0]),
-            d_w1_fri.strftime("%Y-%m-%d"): _make_day(d_w1_fri, [25002.0, 25000.0, 25004.0, 24999.0, 25000.0]),
-            d_w1_mon.strftime("%Y-%m-%d"): _make_day(d_w1_mon, [25000.0, 25000.0, 25002.0, 24998.0, 25000.0]),
-            d_w1_tue.strftime("%Y-%m-%d"): _make_day(d_w1_tue, [25000.0, 25000.0, 25000.0, 25000.0, 25000.0]),
-            d_w2_wed.strftime("%Y-%m-%d"): _make_day(d_w2_wed, [25000.0, 25000.0, 25005.0, 25002.0, 25000.0]),
-            d_w2_thu.strftime("%Y-%m-%d"): _make_day(d_w2_thu, [25000.0, 25020.0, 25950.0, 25980.0, 25990.0]),
-        }
-        vix_map = {k: 14.5 for k in sessions}
-        bt_res = market_data._run_iron_condor_backtest(
-            strategy_slug="iron_condor_15d",
-            idx="NIFTY",
-            norm_period="1M",
-            intraday_tf="15m",
-            strike_mode="DELTA_15",
-            data_source="unit_test",
-            coverage_note="unit test",
-            all_sessions=sessions,
-            session_dates=sorted(sessions.keys()),
-            vix_by_date=vix_map,
-            default_vix=14.5,
-            target_pts=45.0,
-            slippage_pts=0.2,
-            brokerage_per_order=20.0,
-            force_exit_time="15:10",
-            max_daily_loss=5000.0,
-            qty=130,
-        )
-        reasons = [t["reason"] for t in bt_res["trades"]]
-        self.assertIn("TARGET", reasons)
-        self.assertIn("SL", reasons)
-        self.assertGreater(len(bt_res["replay_candles"]), 0)
-
-        # 4. Engine 4-leg execution order (BUY wings first, SELL short second) & atomic MTM exit
         with tempfile.TemporaryDirectory() as tmpdir:
             orig_db = db.DB_PATH
-            db.DB_PATH = os.path.join(tmpdir, "ic_exec.db")
+            db.DB_PATH = os.path.join(tmpdir, "sell_guard.db")
             try:
                 db.init_db()
-                created = db.create_user("ic@gammadesk.in", "Condor User", "Secret123!")
+                created = db.create_user("guard@gammadesk.in", "Guard User", "Secret123!")
                 uid = created["user"]["id"]
                 conn = db.get_conn()
                 try:
-                    st = conn.execute(
-                        "SELECT * FROM strategies WHERE user_id = ? AND slug = 'iron_condor_15d'",
-                        (uid,),
-                    ).fetchone()
-                    init_cap = float(conn.execute("SELECT paper_capital FROM users WHERE id = ?", (uid,)).fetchone()["paper_capital"])
-
-                    scan_res = {
-                        "condor": {
-                            "short_ce": 25450,
-                            "short_pe": 24550,
-                            "wing_ce": 25750,
-                            "wing_pe": 24250,
-                            "wing_width_ce": 300,
-                            "wing_width_pe": 300,
-                            "legs": [
-                                {"side": "SELL", "strike": 25450, "option_type": "CE", "ltp": 45.0},
-                                {"side": "SELL", "strike": 24550, "option_type": "PE", "ltp": 43.0},
-                                {"side": "BUY", "strike": 25750, "option_type": "CE", "ltp": 12.0},
-                                {"side": "BUY", "strike": 24250, "option_type": "PE", "ltp": 11.0},
-                            ],
-                        }
-                    }
-
-                    ltp_entry_map = {
-                        (25450, "CE"): 45.0,
-                        (24550, "PE"): 43.0,
-                        (25750, "CE"): 12.0,
-                        (24250, "PE"): 11.0,
-                    }
-
-                    def _mock_ltp(idx, strike, opt_type, **kwargs):
-                        return ltp_entry_map.get((int(strike), str(opt_type)), 10.0), "unit"
-
-                    fixed_ic_now = datetime(2026, 12, 7, 11, 30, tzinfo=market_data.IST)
-                    with mock.patch.object(db, "now_ist", return_value=fixed_ic_now), mock.patch.object(
-                        market_data, "is_indian_market_open", return_value=(True, "Open")
-                    ), mock.patch.object(
-                        live_feed.live_stream, "get_option_ltp", side_effect=_mock_ltp
-                    ), mock.patch.object(
-                        live_feed.live_stream, "get_snapshot", return_value={"tickers": {"NIFTY": {"price": 25000.0}, "SENSEX": {"price": 82000.0}}}
-                    ):
-                        placed = engine._place_iron_condor_order_group(conn, uid, st, scan_res, "angelone", enforce_market_hours=False)
-                        conn.commit()
-
-                    rows = conn.execute(
-                        "SELECT id, side, strike, option_type, spread_group, status, target_price, sl_price FROM positions WHERE user_id = ? ORDER BY id ASC",
-                        (uid,),
-                    ).fetchall()
-                    self.assertEqual(len(rows), 4)
-                    # First two placed legs must be BUY protective wings before SELL short core
-                    self.assertEqual([r["side"] for r in rows], ["BUY", "BUY", "SELL", "SELL"])
-                    sg_set = {r["spread_group"] for r in rows}
-                    self.assertEqual(len(sg_set), 1)
-                    self.assertEqual(list(sg_set)[0], placed["spread_group"])
-
-                    # Check logical trade count = 1 across 4 legs
-                    pos_dicts = [dict(r) for r in conn.execute("SELECT * FROM positions WHERE user_id = ?", (uid,)).fetchall()]
-                    self.assertEqual(len(engine._group_positions_for_stats(pos_dicts)), 1)
-                    with mock.patch.object(db, "now_ist", return_value=fixed_ic_now):
-                        can_open, reason_msg = market_data.can_open_strategy_trade_today(pos_dicts, 1)
-                    self.assertFalse(can_open)
-                    self.assertIn("open", reason_msg.lower())
-
-                    # Manual unhedged SELL remains blocked
                     with self.assertRaises(ValueError):
                         engine._place_order_core(
                             conn,
@@ -3923,38 +3699,6 @@ def evaluate_signal(option_candles, indicators, params):
                             },
                             enforce_market_hours=False,
                         )
-
-                    # Simulate spread decay hitting <= 45% credit target (net debit <= target_debit)
-                    ltp_decay_map = {
-                        (25450, "CE"): 18.0,
-                        (24550, "PE"): 17.0,
-                        (25750, "CE"): 4.0,
-                        (24250, "PE"): 3.0,
-                    }
-
-                    def _mock_ltp_decay(idx, strike, opt_type, **kwargs):
-                        return ltp_decay_map.get((int(strike), str(opt_type)), 5.0), "unit"
-
-                    with mock.patch.object(db, "now_ist", return_value=fixed_ic_now), mock.patch.object(
-                        market_data, "is_indian_market_open", return_value=(True, "Open")
-                    ), mock.patch.object(
-                        live_feed.live_stream, "get_option_ltp", side_effect=_mock_ltp_decay
-                    ), mock.patch.object(
-                        live_feed.live_stream, "get_snapshot", return_value={"tickers": {"NIFTY": {"price": 25010.0}, "SENSEX": {"price": 82000.0}}}
-                    ):
-                        engine._mark_to_market_paper_positions(conn, uid)
-                        conn.commit()
-
-                    closed_rows = conn.execute(
-                        "SELECT status, exit_reason, realized_pnl, charges FROM positions WHERE user_id = ? ORDER BY id ASC",
-                        (uid,),
-                    ).fetchall()
-                    self.assertTrue(all(r["status"] == "CLOSED" for r in closed_rows))
-                    self.assertTrue(all(r["exit_reason"] == "TARGET" for r in closed_rows))
-                    total_net_pnl = sum(float(r["realized_pnl"]) for r in closed_rows)
-                    self.assertGreater(total_net_pnl, 3000.0)
-                    final_cap = float(conn.execute("SELECT paper_capital FROM users WHERE id = ?", (uid,)).fetchone()["paper_capital"])
-                    self.assertAlmostEqual(final_cap - init_cap, total_net_pnl, delta=1.0)
                 finally:
                     conn.close()
             finally:
