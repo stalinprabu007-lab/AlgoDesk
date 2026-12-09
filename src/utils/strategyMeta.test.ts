@@ -3,6 +3,8 @@ import assert from 'node:assert/strict';
 import {
   formatStrikeLabel,
   getItmDepth,
+  getPlaybookRLabel,
+  getPlaybookTrailBadge,
   getStrategyDisplayMeta,
   patchStrategyList,
   PLAYBOOK_5M_SLUGS,
@@ -22,8 +24,8 @@ test('getStrategyDisplayMeta identifies orb_30m trailing SL proportional to targ
   assert.equal(meta.trailingSlLabel, 'Trail @+24->Peak-12 (min BE+2)');
 });
 
-test('getStrategyDisplayMeta identifies all 5 Playbook 5M strategies and does not misclassify as Renko when target_pts=0 & sl_pts=0', () => {
-  assert.equal(PLAYBOOK_5M_SLUGS.length, 5);
+test('getStrategyDisplayMeta identifies all 6 Playbook 5M strategies including Option PDH+PDL+PULLBACK without misclassifying as Renko', () => {
+  assert.equal(PLAYBOOK_5M_SLUGS.length, 6);
   for (const slug of PLAYBOOK_5M_SLUGS) {
     const meta = getStrategyDisplayMeta({
       slug,
@@ -34,7 +36,15 @@ test('getStrategyDisplayMeta identifies all 5 Playbook 5M strategies and does no
     });
     assert.equal(meta.isPlaybook5m, true);
     assert.equal(meta.isRenko, false);
-    assert.equal(meta.trailingSlLabel, '1.5R TGT · Swing SL · Trail +1R');
+    if (slug === 'option_pdh_pdl_pullback') {
+      assert.equal(getPlaybookRLabel(slug), '1:2R');
+      assert.equal(getPlaybookTrailBadge(slug), 'Trail +0.80R');
+      assert.equal(meta.trailingSlLabel, '1:2R TGT · Tight Swing SL · Trail +0.80R BE');
+    } else {
+      assert.equal(getPlaybookRLabel(slug), '1.5R');
+      assert.equal(getPlaybookTrailBadge(slug), 'Trail +1R');
+      assert.equal(meta.trailingSlLabel, '1.5R TGT · Swing SL · Trail +1R');
+    }
     assert.ok(meta.playbookRuleLabel.length > 0);
     assert.ok(meta.playbookBacktestDesc.length > 0);
   }

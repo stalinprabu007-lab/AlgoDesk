@@ -22,6 +22,8 @@ LEGACY_DEFAULT_SLUGS = (
     "renko_2_blocks",
     "vwap_ema_pullback",
     "iron_condor_15d",
+    "pdc_renko_atr_5m",
+    "sensex_pdc_renko_atr_5m",
 )
 
 DEFAULT_STRATEGIES = [
@@ -486,53 +488,6 @@ def evaluate_signal(option_candles, indicators, params):
 ''',
     },
     {
-        "slug": "pdc_renko_atr_5m",
-        "name": "PDC_Renko_ATR_5M",
-        "index_symbol": "NIFTY",
-        "filename": "pdc_renko_atr_5m.py",
-        "description": "5m Nifty ITM1 CE/PE (09:15 close). ATR(14) Renko blocks: if previous day candle closes red & current day 1st block is green, buy 2nd green block. SL & Target once red closes. 2 lots · ₹2,600 cap.",
-        "mode": "PAPER",
-        "lots": 2,
-        "target_pct": 0.0,
-        "sl_pct": 0.0,
-        "target_pts": 0.0,
-        "sl_pts": 0.0,
-        "apply_on": "BOTH",
-        "strike_mode": "ITM1_915",
-        "force_exit_time": "15:10",
-        "max_trades_per_day": 2,
-        "no_trade_start": "11:00",
-        "no_trade_end": "13:00",
-        "max_daily_loss": 2600.0,
-        "timeframe": "5m",
-        "code_text": '''# pdc_renko_atr_5m.py — PDC_Renko_ATR_5M (Prev Day Red + 1st Block Green -> Buy 2nd Block) · 2 Lots
-ATR_PERIOD = 14
-
-def evaluate_signal(option_candles, indicators, params):
-    """
-    Underlying: Nifty 50 | Timeframe: 5m | Strike: ITM1 (09:15 close)
-    Renko Block Size: ATR(14) on 5m Option chart (CE & PE)
-    Condition: Previous day candle closed red (PDC < PDO)
-    Entry: Current day very 1st Renko block is green -> Buy 2nd green block (Aggressive Limit)
-    Exit: Both SL and Target exit once 1st Red block closes (or ₹2,600 max daily loss / 15:10 exit)
-    """
-    if not option_candles or not indicators.get("prev_day_red"):
-        return None
-    bricks = indicators.get("renko_atr_bricks") or []
-    if len(bricks) < 2 or bricks[0]["dir"] != 1 or bricks[1]["dir"] != 1:
-        return None
-    last_bar_idx = len(option_candles) - 1
-    prev_bricks = [b for b in bricks if b["bar_idx"] < last_bar_idx]
-    atr_sz = float(indicators.get("renko_atr_brick_size") or indicators.get("atr14") or 10.0)
-    if (last_bar_idx == 0 and len(bricks) >= 2) or (len(prev_bricks) < 2 <= len(bricks)):
-        return {
-            "side": "BUY",
-            "reason": f"PDC Red + 1st ATR14 ({atr_sz:.2f}pt) block Green -> Buy 2nd green block @ {option_candles[-1]['close']:.2f}",
-        }
-    return None
-''',
-    },
-    {
         "slug": "sensex_renko_5_10_block_size",
         "name": "SENSEX_Renko_5_10-Block Size",
         "index_symbol": "SENSEX",
@@ -584,53 +539,6 @@ def evaluate_signal(option_candles, indicators, params):
         return {
             "side": "BUY",
             "reason": f"5 continuous 10pt Green Renko blocks -> 6th green block entry @ {option_candles[-1]['close']:.2f}",
-        }
-    return None
-''',
-    },
-    {
-        "slug": "sensex_pdc_renko_atr_5m",
-        "name": "SENSEX_PDC_Renko_ATR_5M",
-        "index_symbol": "SENSEX",
-        "filename": "sensex_pdc_renko_atr_5m.py",
-        "description": "5m SENSEX ITM1 CE/PE (09:15 close). ATR(14) Renko blocks: if previous day candle closes red & current day 1st block is green, buy 2nd green block. SL & Target once red closes. 2 lots · ₹2,600 cap.",
-        "mode": "PAPER",
-        "lots": 2,
-        "target_pct": 0.0,
-        "sl_pct": 0.0,
-        "target_pts": 0.0,
-        "sl_pts": 0.0,
-        "apply_on": "BOTH",
-        "strike_mode": "ITM1_915",
-        "force_exit_time": "15:10",
-        "max_trades_per_day": 2,
-        "no_trade_start": "11:00",
-        "no_trade_end": "13:00",
-        "max_daily_loss": 2600.0,
-        "timeframe": "5m",
-        "code_text": '''# sensex_pdc_renko_atr_5m.py — SENSEX_PDC_Renko_ATR_5M (Prev Day Red + 1st Block Green -> Buy 2nd Block) · 2 Lots
-ATR_PERIOD = 14
-
-def evaluate_signal(option_candles, indicators, params):
-    """
-    Underlying: SENSEX | Timeframe: 5m | Strike: ITM1/2/3 (09:15 close)
-    Renko Block Size: ATR(14) on 5m Option chart (CE & PE)
-    Condition: Previous day candle closed red (PDC < PDO)
-    Entry: Current day very 1st Renko block is green -> Buy 2nd green block (Aggressive Limit)
-    Exit: Both SL and Target exit once 1st Red block closes (or ₹2,600 max daily loss / 15:10 exit)
-    """
-    if not option_candles or not indicators.get("prev_day_red"):
-        return None
-    bricks = indicators.get("renko_atr_bricks") or []
-    if len(bricks) < 2 or bricks[0]["dir"] != 1 or bricks[1]["dir"] != 1:
-        return None
-    last_bar_idx = len(option_candles) - 1
-    prev_bricks = [b for b in bricks if b["bar_idx"] < last_bar_idx]
-    atr_sz = float(indicators.get("renko_atr_brick_size") or indicators.get("atr14") or 10.0)
-    if (last_bar_idx == 0 and len(bricks) >= 2) or (len(prev_bricks) < 2 <= len(bricks)):
-        return {
-            "side": "BUY",
-            "reason": f"PDC Red + 1st ATR14 ({atr_sz:.2f}pt) block Green -> Buy 2nd green block @ {option_candles[-1]['close']:.2f}",
         }
     return None
 ''',
@@ -874,6 +782,56 @@ def evaluate_signal(option_candles, indicators, params):
     if prev["close"] > vw[p] and e9[p] > e20[p] and rsi[p] > 55.0 and prev["close"] > bprev["high"]:
         swing_lo = min(c["low"] for c in option_candles[max(0, p - 3) : p + 1])
         return {"side": "BUY", "entry_at": "open", "sl_price": swing_lo, "reason": f"Spot PDH/PDL retest + Option VWAP/EMA/RSI {rsi[p]:.1f}"}
+    return None
+''',
+    },
+    {
+        "slug": "option_pdh_pdl_pullback",
+        "name": "Option PDH+PDL+PULLBACK",
+        "index_symbol": "NIFTY",
+        "filename": "option_pdh_pdl_pullback.py",
+        "description": "Direct CE/PE Option Chart 3-Setup Pullback: (1) PDL Support Bounce, (2) PDL Breakout + Retest, (3) PDH Breakout + Retest with EMA9 > EMA20, Option Close > VWAP, 55 <= RSI(14) <= 70 & Vol >= SMA20 (09:30–14:30, max 2/day). Tight Swing-Low SL · Min 1:2 Target · Trailing SL (+0.80R BE, +1.05R lock, +1.40R trail).",
+        "mode": "PAPER",
+        "lots": 1,
+        "target_pct": 0.0,
+        "sl_pct": 0.0,
+        "target_pts": 0.0,
+        "sl_pts": 0.0,
+        "apply_on": "BOTH",
+        "strike_mode": "ATM_915",
+        "force_exit_time": "15:15",
+        "max_trades_per_day": 2,
+        "no_trade_start": "14:30",
+        "no_trade_end": "15:30",
+        "max_daily_loss": 1200.0,
+        "timeframe": "5m",
+        "code_text": '''# option_pdh_pdl_pullback.py — Option PDH+PDL+PULLBACK · Direct CE & PE · Min 1:2R · Trailing SL
+def evaluate_signal(option_candles, indicators, params):
+    """
+    Chart: Direct CE & PE Option 5m Chart (uses contract's own previous-day PDH & PDL)
+    Setups (applied independently on CE -> Buy CE and PE -> Buy PE):
+      1. PDL Support Bounce: pulls back to option PDL without breakdown + bullish close > PDL
+      2. PDL Breakout + Retest: closes above option PDL (Vol >= SMA20) -> pulls back holding PDL -> bullish reclaim
+      3. PDH Breakout + Retest: closes above option PDH (Vol >= SMA20) -> pulls back holding PDH -> bullish reclaim
+    Confluence: EMA9 > EMA20 (rising), Option Close > VWAP, 55 <= RSI(14) <= 70 (rising), Higher Low, Close > Prior High
+    Risk: Tight Swing-Low SL (scaled cap for minimum loss) | Min 1:2 Target | Trailing SL (+0.80R BE, +1.05R lock, +1.40R trail)
+    """
+    pdh = indicators.get("pdh")
+    pdl = indicators.get("pdl")
+    if not (pdh and pdl) or float(pdh) <= float(pdl) or len(option_candles) < 6:
+        return None
+    prev = option_candles[-2]
+    bprev = option_candles[-3]
+    p = len(option_candles) - 2
+    vw = indicators.get("vwap") or []
+    rsi = indicators.get("rsi14") or []
+    e9 = indicators.get("ema9") or []
+    e20 = indicators.get("ema20") or []
+    if min(len(vw), len(rsi), len(e9), len(e20)) <= p:
+        return None
+    if e9[p] > e20[p] and prev["close"] > vw[p] and 55.0 <= rsi[p] <= 70.0 and prev["close"] > prev["open"] and prev["close"] > bprev["high"]:
+        swing_lo = min(c["low"] for c in option_candles[max(0, p - 4) : p + 1])
+        return {"side": "BUY", "entry_at": "open", "sl_price": swing_lo, "reason": f"Option PDH/PDL pullback + EMA/VWAP/RSI {rsi[p]:.1f}"}
     return None
 ''',
     },
@@ -1331,6 +1289,11 @@ def _migrate_strategies_schema_and_defaults(conn: sqlite3.Connection) -> None:
                     ),
                 )
             elif st["slug"] == "orb_30m" and "Trailing SL" not in (existing["description"] or ""):
+                conn.execute(
+                    "UPDATE strategies SET description = ?, code_text = ?, updated_at = ? WHERE id = ?",
+                    (st["description"], st["code_text"], ts, existing["id"]),
+                )
+            elif st["slug"] == "option_pdh_pdl_pullback" and "42 <= RSI(14) <= 78" in (existing["description"] or ""):
                 conn.execute(
                     "UPDATE strategies SET description = ?, code_text = ?, updated_at = ? WHERE id = ?",
                     (st["description"], st["code_text"], ts, existing["id"]),

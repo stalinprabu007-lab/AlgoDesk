@@ -7,6 +7,8 @@ import { exportBacktestReportPdf } from '../utils/pdfReport';
 import {
   formatStrikeLabel,
   getItmDepth,
+  getPlaybookRLabel,
+  getPlaybookTrailBadge,
   getStrikeAnchor,
   getStrategyDisplayMeta,
   isPlaybook5mSlug,
@@ -314,7 +316,7 @@ export const BacktestPage: React.FC<BacktestPageProps> = ({ strategies, initialS
                 <div className="mb-1 flex items-center justify-between font-mono text-[11px]">
                   <span className="font-sans uppercase tracking-wider text-slate-500 dark:text-slate-400">Target</span>
                   <span className="font-semibold text-emerald-600 dark:text-emerald-300">
-                    {isPlaybook5m && targetPts <= 0 ? 'Auto 1.5R' : `+${targetPts} pts`}
+                    {isPlaybook5m && targetPts <= 0 ? `Auto ${getPlaybookRLabel(selectedSlug)}` : `+${targetPts} pts`}
                   </span>
                 </div>
                 <input
@@ -333,7 +335,7 @@ export const BacktestPage: React.FC<BacktestPageProps> = ({ strategies, initialS
                   <div className="mb-1 flex items-center justify-between font-mono text-[11px]">
                     <span className="font-sans uppercase tracking-wider text-slate-500 dark:text-slate-400">Stop-Loss</span>
                     <span className="font-semibold text-rose-600 dark:text-rose-400">
-                      {isPlaybook5m && slPts <= 0 ? 'Swing Low + Trail +1R' : `-${slPts} pts`}
+                      {isPlaybook5m && slPts <= 0 ? `Swing Low + ${getPlaybookTrailBadge(selectedSlug)}` : `-${slPts} pts`}
                     </span>
                   </div>
                   <input
@@ -369,7 +371,7 @@ export const BacktestPage: React.FC<BacktestPageProps> = ({ strategies, initialS
                       ? 'Renko Red Close · ATR14'
                       : 'Renko Red Close · 10pt'
                     : isPlaybook5m
-                    ? `${targetPts > 0 ? `TGT +${targetPts}` : '1.5R'} / ${slPts > 0 ? `SL -${slPts}` : 'Swing'} · Trail +1R`
+                    ? `${targetPts > 0 ? `TGT +${targetPts}` : getPlaybookRLabel(selectedSlug)} / ${slPts > 0 ? `SL -${slPts}` : 'Swing'} · ${getPlaybookTrailBadge(selectedSlug)}`
                     : isOrb30m && slPts <= 0
                     ? `TGT +${targetPts} / B/O Low · Trail`
                     : trailingSlLabel

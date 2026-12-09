@@ -8,10 +8,19 @@ export const PLAYBOOK_5M_SLUGS = [
   'option_orb_retest_5m',
   'supertrend_ema_rsi_5m',
   'pdh_pdl_retest_5m',
+  'option_pdh_pdl_pullback',
 ] as const;
 
 export function isPlaybook5mSlug(slug?: string): boolean {
   return Boolean(slug && (PLAYBOOK_5M_SLUGS as readonly string[]).includes(slug));
+}
+
+export function getPlaybookRLabel(slug?: string): string {
+  return slug === 'option_pdh_pdl_pullback' ? '1:2R' : '1.5R';
+}
+
+export function getPlaybookTrailBadge(slug?: string): string {
+  return slug === 'option_pdh_pdl_pullback' ? 'Trail +0.80R' : 'Trail +1R';
 }
 
 export function formatStrikeLabel(depth: ItmDepth): string {
@@ -82,7 +91,9 @@ export function getStrategyDisplayMeta(
       (st ? (st.target_pts ?? 0) <= 0 && (st.sl_pts ?? 0) <= 0 : false));
 
   let trailingSlLabel = '';
-  if (isPlaybook5m) {
+  if (slug === 'option_pdh_pdl_pullback') {
+    trailingSlLabel = '1:2R TGT · Tight Swing SL · Trail +0.80R BE';
+  } else if (isPlaybook5m) {
     trailingSlLabel = '1.5R TGT · Swing SL · Trail +1R';
   } else if (isOrb30m) {
     const tgt = (st?.target_pts ?? 0) > 0 ? Number(st?.target_pts) : 30;
@@ -137,6 +148,10 @@ export function getStrategyDisplayMeta(
     playbookRuleLabel = 'Spot PDH/PDL Retest + Option VWAP/RSI';
     playbookBacktestDesc =
       'NIFTY Spot 5m breaks & retests PDH above Spot VWAP & RSI > 55 (CE) or PDL breakdown below Spot VWAP & RSI < 45 (PE), confirmed by the chosen option premium chart above VWAP with EMA9 > EMA20 & RSI > 55 (09:30–14:30). Swing-low SL + 1.5R target + +1R trail.';
+  } else if (slug === 'option_pdh_pdl_pullback') {
+    playbookRuleLabel = 'Option PDH/PDL + Pullback + EMA/VWAP/RSI';
+    playbookBacktestDesc =
+      'Direct CE/PE Option chart 3-setup playbook using contract PDH/PDL: (1) PDL Support Bounce, (2) PDL Breakout + Retest, (3) PDH Breakout + Retest with EMA9 > EMA20, Option Close > VWAP, 55 <= RSI(14) <= 70, Vol >= SMA20 & higher-low confirmation (09:30–14:30, max 2/day). Tight Swing-Low SL, min 1:2 target & multi-step Trailing SL (+0.80R BE, +1.05R lock, +1.40R peak trail).';
   }
 
   return {

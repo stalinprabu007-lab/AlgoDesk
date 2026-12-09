@@ -1854,6 +1854,7 @@ _BUILTIN_HEADERS = {
     "option_orb_retest_5m": "# option_orb_retest_5m.py — Option Premium ORB + Retest (5M)",
     "supertrend_ema_rsi_5m": "# supertrend_ema_rsi_5m.py — Supertrend + EMA 20 + RSI (5M)",
     "pdh_pdl_retest_5m": "# pdh_pdl_retest_5m.py — Spot PDH/PDL Retest + Option VWAP/RSI (5M)",
+    "option_pdh_pdl_pullback": "# option_pdh_pdl_pullback.py — Option PDH+PDL+PULLBACK",
 }
 
 IRON_CONDOR_SLUGS = ("iron_condor_15d",)
@@ -1864,9 +1865,24 @@ PLAYBOOK_5M_SLUGS = (
     "option_orb_retest_5m",
     "supertrend_ema_rsi_5m",
     "pdh_pdl_retest_5m",
+    "option_pdh_pdl_pullback",
 )
 
 TRAILING_SL_SLUGS = ("orb_30m", "vwap_ema_pullback") + PLAYBOOK_5M_SLUGS
+
+
+def playbook_r_multiple(slug: str) -> float:
+    return 2.0 if str(slug or "").strip() == "option_pdh_pdl_pullback" else 1.5
+
+
+def playbook_risk_cap(slug: str, entry_price: float, atr14: float = 10.0) -> float | None:
+    """
+    Returns an option-premium & ATR proportional risk cap for minimum-loss playbook entries.
+    """
+    if str(slug or "").strip() != "option_pdh_pdl_pullback":
+        return None
+    safe_atr = max(4.0, float(atr14 or 10.0))
+    return round(max(8.0, min(float(entry_price) * 0.075, 1.4 * safe_atr)), 2)
 
 
 def resolve_playbook_risk_targets(
@@ -1876,9 +1892,10 @@ def resolve_playbook_risk_targets(
     target_pts: float = 0.0,
     sl_pts: float = 0.0,
     r_multiple: float = 1.5,
+    max_risk_cap: float | None = None,
 ) -> tuple[float, float, float]:
     """
-    Computes structural Swing-Low Stop-Loss and 1.5R Target for the 5 playbook strategies.
+    Computes structural Swing-Low Stop-Loss and R-multiple Target (1.5R or 1:2R) for playbook strategies.
     Returns (target_price, sl_price, risk_pts).
     """
     safe_atr = max(4.0, float(atr14 or 10.0))
@@ -1888,6 +1905,9 @@ def resolve_playbook_risk_targets(
         raw_risk = entry_price - float(raw_sl_price or (entry_price - safe_atr))
         min_risk = max(3.0, round(0.45 * safe_atr, 2))
         max_risk = max(12.0, round(min(entry_price * 0.25, 2.2 * safe_atr), 2))
+        if max_risk_cap is not None and float(max_risk_cap) > 0:
+            min_risk = max(3.0, round(0.40 * safe_atr, 2))
+            max_risk = max(min_risk, min(float(max_risk_cap), round(min(entry_price * 0.18, 1.8 * safe_atr), 2)))
         clamped_risk = min(max_risk, max(min_risk, raw_risk))
         sl_price = round(max(0.05, entry_price - clamped_risk), 2)
     risk_pts = round(max(1.0, entry_price - sl_price), 2)
@@ -1933,6 +1953,7 @@ def compute_trailing_sl(
     target_pts: float = 0.0,
     index_symbol: str = "NIFTY",
     risk_pts: float = 0.0,
+    trail_mode: str | None = None,
 ) -> float:
     """
     Monotonically raises stop-loss to protect favorable moves without premature whipsaw:
@@ -1945,7 +1966,7 @@ def compute_trailing_sl(
     """
     if entry_price <= 0 or peak_price <= entry_price:
         return round(float(current_sl or 0.0), 2)
-    slug = str(strategy_slug or "").strip()
+    slug = str(trail_mode or strategy_slug or "").strip()
     gain = float(peak_price) - float(entry_price)
     new_sl = float(current_sl or 0.0)
     idx_up = str(index_symbol or "NIFTY").upper()
@@ -1966,6 +1987,20 @@ def compute_trailing_sl(
         be_lock = 3.0 if idx_up == "SENSEX" else 1.5
         if gain >= be_trig:
             candidate = float(entry_price) + be_lock
+            new_sl = max(new_sl, round(candidate, 2))
+    elif slug == "option_pdh_pdl_pullback":
+        eff_risk = float(risk_pts) if float(risk_pts or 0.0) > 0 else (
+            round(float(target_pts) / 2.0, 2) if float(target_pts or 0.0) > 0 else 0.0
+        )
+        if eff_risk > 0 and gain >= 0.80 * eff_risk:
+            be_lock = round(max(1.0, 0.12 * eff_risk), 2)
+            candidate = float(entry_price) + be_lock
+            if gain >= 1.05 * eff_risk:
+                candidate = max(candidate, round(float(entry_price) + max(1.5, 0.35 * eff_risk), 2))
+            if gain >= 1.40 * eff_risk:
+                candidate = max(candidate, round(float(peak_price) - 0.50 * eff_risk, 2))
+            if float(target_pts or 0.0) > 0:
+                candidate = min(candidate, float(entry_price) + float(target_pts) - 0.5)
             new_sl = max(new_sl, round(candidate, 2))
     elif slug in PLAYBOOK_5M_SLUGS:
         eff_risk = float(risk_pts) if float(risk_pts or 0.0) > 0 else (
@@ -2054,6 +2089,7 @@ def run_custom_code_signal(
             "sl_price": res.get("sl_price"),
             "target_price": res.get("target_price"),
             "risk_pts": res.get("risk_pts"),
+            "trail_mode": res.get("trail_mode"),
         }
     return None
 
@@ -2551,6 +2587,141 @@ def evaluate_option_strategy(
                 "risk_pts": r_pts,
                 "reason": f"Spot {lvl_lbl} retest + {chosen_dir} Opt VWAP/EMA9>20/RSI {r_val:.1f} · SL {sl_p:.2f} · 1.5R {tgt_p:.2f}",
                 "strength": (float(prev["close"]) - vw) + (r_val - 55.0) * 0.4,
+            }
+
+        if slug == "option_pdh_pdl_pullback":
+            pdh = indicators.get("pdh")
+            pdl = indicators.get("pdl")
+            vwap = indicators.get("vwap") or []
+            rsi14 = indicators.get("rsi14") or []
+            ema9 = indicators.get("ema9") or []
+            ema20 = indicators.get("ema20") or indicators.get("ema21") or []
+            vol_sma20 = indicators.get("vol_sma20") or []
+            if not (pdh and pdl) or float(pdh) <= float(pdl):
+                return None
+            if min(len(vwap), len(rsi14), len(ema9), len(ema20), len(vol_sma20)) <= p_idx or p_idx < 4:
+                return None
+            pdh_v = float(pdh)
+            pdl_v = float(pdl)
+            # Reject oversized spike bars and sideways EMA chop
+            if p_range > 2.2 * atr_p:
+                return None
+            cross_w = max(1, p_idx - 7)
+            crosses = sum(
+                1
+                for k in range(cross_w, p_idx + 1)
+                if (ema9[k] > ema20[k]) != (ema9[k - 1] > ema20[k - 1])
+            )
+            if crosses >= 3:
+                return None
+            vw = float(vwap[p_idx])
+            r_val = float(rsi14[p_idx])
+            r_prev = float(rsi14[p_idx - 1])
+            e9 = float(ema9[p_idx])
+            e20 = float(ema20[p_idx])
+            # Precision confluence: Option Close > VWAP, EMA9 > EMA20 & rising, RSI 55..70 & rising, higher-low structure, bullish bar clearing prior high
+            if not (
+                float(prev["close"]) > vw
+                and e9 > e20
+                and e9 > float(ema9[p_idx - 1])
+                and 55.0 <= r_val <= 70.0
+                and r_val > r_prev
+                and float(prev["close"]) > float(prev["open"])
+                and float(prev["close"]) > float(before_prev["high"])
+            ):
+                return None
+            win_lo_rec = min(float(c["low"]) for c in option_candles[max(0, p_idx - 2) : p_idx + 1])
+            win_lo_ear = min(float(c["low"]) for c in option_candles[max(0, p_idx - 6) : max(1, p_idx - 2)])
+            if win_lo_rec < win_lo_ear * 0.996:
+                return None
+
+            setup_label = ""
+            swing_lo = None
+            lb_start = max(0, p_idx - 8)
+
+            # Setup 3: PDH Breakout + Retest (Direct Option Chart)
+            pdh_bo_bars = [
+                k
+                for k in range(lb_start, p_idx)
+                if float(option_candles[k]["close"]) > pdh_v
+                and float(option_candles[k]["close"]) > float(option_candles[k]["open"])
+                and (k == 0 or float(option_candles[k - 1]["close"]) <= pdh_v * 1.004)
+                and float(option_candles[k].get("volume") or 0.0) >= float(vol_sma20[k])
+            ]
+            if pdh_bo_bars:
+                bo_k = pdh_bo_bars[-1]
+                retest_bars = option_candles[bo_k + 1 : p_idx + 1]
+                if (
+                    retest_bars
+                    and any(float(b["low"]) <= pdh_v * 1.018 for b in retest_bars)
+                    and all(float(b["close"]) >= pdh_v * 0.994 for b in retest_bars)
+                    and float(prev["close"]) > pdh_v
+                ):
+                    setup_label = f"PDH ({pdh_v:.2f}) Breakout + Retest"
+                    swing_lo = min(float(b["low"]) for b in retest_bars) - 0.05 * atr_p
+
+            # Setup 2: PDL Breakout + Retest (Direct Option Chart)
+            if not setup_label:
+                pdl_bo_bars = [
+                    k
+                    for k in range(lb_start, p_idx)
+                    if float(option_candles[k]["close"]) > pdl_v
+                    and float(option_candles[k]["close"]) > float(option_candles[k]["open"])
+                    and (k == 0 or float(option_candles[k - 1]["close"]) <= pdl_v * 1.004)
+                    and float(option_candles[k].get("volume") or 0.0) >= float(vol_sma20[k])
+                ]
+                if pdl_bo_bars:
+                    bo_k = pdl_bo_bars[-1]
+                    retest_bars = option_candles[bo_k + 1 : p_idx + 1]
+                    if (
+                        retest_bars
+                        and any(float(b["low"]) <= pdl_v * 1.018 for b in retest_bars)
+                        and all(float(b["close"]) >= pdl_v * 0.994 for b in retest_bars)
+                        and float(prev["close"]) > pdl_v
+                        and float(prev["close"]) < pdh_v * 1.01
+                    ):
+                        setup_label = f"PDL ({pdl_v:.2f}) Breakout + Retest"
+                        swing_lo = min(float(b["low"]) for b in retest_bars) - 0.05 * atr_p
+
+            # Setup 1: PDL Support Bounce (Direct Option Chart)
+            if not setup_label:
+                sb_start = max(0, p_idx - 5)
+                sb_bars = option_candles[sb_start : p_idx + 1]
+                deep_break = any(float(b["close"]) < pdl_v * 0.99 for b in sb_bars)
+                if (
+                    sb_bars
+                    and not deep_break
+                    and any(float(b["low"]) <= pdl_v * 1.015 for b in sb_bars)
+                    and float(prev["close"]) > pdl_v
+                ):
+                    setup_label = f"PDL ({pdl_v:.2f}) Support Bounce"
+                    swing_lo = min(float(b["low"]) for b in sb_bars) - 0.05 * atr_p
+
+            if not setup_label or swing_lo is None:
+                return None
+
+            # Tight SL bound for minimum single-trade loss
+            if (entry_ref - swing_lo) > max(15.0, min(entry_ref * 0.22, 2.4 * atr_p)):
+                return None
+
+            risk_cap = playbook_risk_cap(slug, entry_ref, atr_p)
+            tgt_p, sl_p, r_pts = resolve_playbook_risk_targets(
+                entry_ref,
+                swing_lo,
+                atr_p,
+                t_pts,
+                s_pts,
+                r_multiple=2.0,
+                max_risk_cap=risk_cap,
+            )
+            return {
+                "side": "BUY",
+                "entry_at": "open",
+                "sl_price": sl_p,
+                "target_price": tgt_p,
+                "risk_pts": r_pts,
+                "reason": f"{setup_label} · EMA9>20 · Opt > VWAP ({vw:.2f}) · RSI {r_val:.1f} · SL {sl_p:.2f} (-{r_pts:.1f}) · 1:2R {tgt_p:.2f}",
+                "strength": (float(prev["close"]) - vw) + max(0.0, r_val - 55.0) * 0.4 + (3.0 if "PDH" in setup_label else 1.5),
             }
 
         return None
@@ -3678,14 +3849,16 @@ def run_backtest(
                             vw_s = o_ind.get("vwap") or []
                             if or_hi_v and float(bar["close"]) < float(or_hi_v) * 0.992 and (bar_idx >= len(vw_s) or float(bar["close"]) < float(vw_s[bar_idx])):
                                 playbook_reversal = True
-                        elif strategy_slug in ("ema9_ema20_vwap_rsi_5m", "pdh_pdl_retest_5m"):
+                        elif strategy_slug in ("ema9_ema20_vwap_rsi_5m", "pdh_pdl_retest_5m", "option_pdh_pdl_pullback"):
                             vw_s = o_ind.get("vwap") or []
                             e9_s = o_ind.get("ema9") or []
                             e20_s = o_ind.get("ema20") or o_ind.get("ema21") or []
+                            rsi_s = o_ind.get("rsi14") or []
                             if (
                                 bar_idx < min(len(vw_s), len(e9_s), len(e20_s))
                                 and float(bar["close"]) < float(vw_s[bar_idx])
                                 and float(e9_s[bar_idx]) < float(e20_s[bar_idx])
+                                and (strategy_slug != "option_pdh_pdl_pullback" or bar_idx >= len(rsi_s) or float(rsi_s[bar_idx]) < 48.0)
                             ):
                                 playbook_reversal = True
 
@@ -3723,6 +3896,7 @@ def run_backtest(
                             target_pts=eff_tgt_pts,
                             index_symbol=idx,
                             risk_pts=float(open_trade.get("risk_pts") or 0.0),
+                            trail_mode=open_trade.get("trail_mode"),
                         )
 
                 if exit_opt is not None:
@@ -3773,7 +3947,15 @@ def run_backtest(
                 entry_bar = opt_series[chosen_type][bar_idx]
                 base_px = entry_bar["open"] if chosen_sig.get("entry_at") == "open" else entry_bar["close"]
                 entry_opt = round(base_px + slippage_pts, 2)
-                is_renko_dynamic = strategy_slug in RENKO_BUILTIN_SLUGS or (not is_playbook_bt and target_pts <= 0 and sl_pts <= 0)
+                sig_has_targets = bool(
+                    chosen_sig.get("target_price") is not None
+                    and float(chosen_sig.get("target_price") or 0.0) > 0
+                    and chosen_sig.get("sl_price") is not None
+                    and float(chosen_sig.get("sl_price") or 0.0) > 0
+                )
+                is_renko_dynamic = strategy_slug in RENKO_BUILTIN_SLUGS or (
+                    not is_playbook_bt and not sig_has_targets and target_pts <= 0 and sl_pts <= 0
+                )
                 risk_pts_v = 0.0
                 if is_renko_dynamic:
                     tgt_price = 0.0
@@ -3786,15 +3968,26 @@ def run_backtest(
                         opt_inds[chosen_type].get("atr14") or 10.0,
                         target_pts,
                         sl_pts,
+                        r_multiple=playbook_r_multiple(strategy_slug),
+                        max_risk_cap=playbook_risk_cap(strategy_slug, entry_opt, opt_inds[chosen_type].get("atr14") or 10.0),
                     )
                 else:
-                    tgt_price = round(entry_opt + target_pts, 2)
-                    if chosen_sig.get("sl_price") is not None and float(chosen_sig.get("sl_price") or 0.0) > 0:
-                        sl_price = round(max(0.05, float(chosen_sig["sl_price"])), 2)
-                    elif sl_pts > 0:
+                    if target_pts > 0:
+                        tgt_price = round(entry_opt + target_pts, 2)
+                    elif chosen_sig.get("target_price") is not None and float(chosen_sig.get("target_price") or 0.0) > 0:
+                        tgt_price = round(float(chosen_sig["target_price"]), 2)
+                    else:
+                        tgt_price = 0.0
+                    if sl_pts > 0:
                         sl_price = round(max(0.05, entry_opt - sl_pts), 2)
+                    elif chosen_sig.get("sl_price") is not None and float(chosen_sig.get("sl_price") or 0.0) > 0:
+                        sl_price = round(max(0.05, float(chosen_sig["sl_price"])), 2)
                     else:
                         sl_price = round(max(0.05, entry_opt * 0.85), 2)
+                    if chosen_sig.get("risk_pts") is not None and float(chosen_sig.get("risk_pts") or 0.0) > 0:
+                        risk_pts_v = round(float(chosen_sig["risk_pts"]), 2)
+                    elif entry_opt > sl_price > 0:
+                        risk_pts_v = round(max(1.0, entry_opt - sl_price), 2)
                 open_trade = {
                     "option_type": chosen_type,
                     "contract": format_contract_symbol(idx, itm1[chosen_type], chosen_type),
@@ -3804,6 +3997,7 @@ def run_backtest(
                     "sl": sl_price,
                     "peak": entry_opt,
                     "risk_pts": risk_pts_v,
+                    "trail_mode": chosen_sig.get("trail_mode"),
                 }
                 # If entered at candle open, evaluate intra-bar SL / Max-Loss / Target on this bar
                 if chosen_sig.get("entry_at") == "open" and not is_renko_dynamic:
@@ -3830,6 +4024,7 @@ def run_backtest(
                             target_pts=eff_tgt_pts,
                             index_symbol=idx,
                             risk_pts=risk_pts_v,
+                            trail_mode=open_trade.get("trail_mode"),
                         )
 
     wins = [t for t in trades if t["pnl"] > 0]

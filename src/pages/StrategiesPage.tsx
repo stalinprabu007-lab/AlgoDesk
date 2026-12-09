@@ -17,6 +17,8 @@ import { formatINR, formatSignedINR } from '../utils/formatting';
 import {
   formatStrikeLabel,
   getItmDepth,
+  getPlaybookRLabel,
+  getPlaybookTrailBadge,
   getStrategyDisplayMeta,
   isPlaybook5mSlug,
   ItmDepth,
@@ -697,9 +699,9 @@ export const StrategiesPage: React.FC<StrategiesPageProps> = ({
                           <span className="font-semibold text-emerald-600 dark:text-emerald-300 whitespace-nowrap">{meta.renkoShortLabel}</span>
                         ) : meta.isPlaybook5m ? (
                           <span className="whitespace-nowrap">
-                            {(st.target_pts ?? 0) > 0 ? `+${st.target_pts}` : '1.5R'}/
+                            {(st.target_pts ?? 0) > 0 ? `+${st.target_pts}` : getPlaybookRLabel(st.slug)}/
                             {(st.sl_pts ?? 0) > 0 ? `-${st.sl_pts}` : 'Swing'} ·{' '}
-                            <span className="font-semibold text-emerald-600 dark:text-emerald-300">Trail +1R</span>
+                            <span className="font-semibold text-emerald-600 dark:text-emerald-300">{getPlaybookTrailBadge(st.slug)}</span>
                           </span>
                         ) : st.slug === 'orb_30m' && (st.sl_pts ?? 0) <= 0 ? (
                           <span className="whitespace-nowrap">
@@ -1005,7 +1007,7 @@ export const StrategiesPage: React.FC<StrategiesPageProps> = ({
                 </div>
                 <div>
                   <label htmlFor="edit-target-pts" className="mb-1 block text-xs text-slate-500 dark:text-slate-400">
-                    {`Profit Target (Pts${editing.slug.includes('renko') ? ', 0 = Red Close' : isPlaybook5mSlug(editing.slug) ? ', 0 = 1.5R' : ''})`}
+                    {`Profit Target (Pts${editing.slug.includes('renko') ? ', 0 = Red Close' : isPlaybook5mSlug(editing.slug) ? `, 0 = ${getPlaybookRLabel(editing.slug)}` : ''})`}
                   </label>
                   <input
                     id="edit-target-pts"

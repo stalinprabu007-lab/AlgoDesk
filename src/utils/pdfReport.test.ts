@@ -72,6 +72,27 @@ test('buildStrategyDetailsSummary produces complete ASCII strategy details for P
   });
   assert.match(renko.rows[2].value, /ATR\(14\) \| 3G -> 4th Green Entry \| Exit on 1st Red block close/);
   assert.match(renko.descriptionText, /continuous green blocks/);
+
+  const optPdh = buildStrategyDetailsSummary({
+    slug: 'option_pdh_pdl_pullback',
+    name: 'Option PDH+PDL+PULLBACK',
+    filename: 'option_pdh_pdl_pullback.py',
+    index_symbol: 'NIFTY',
+    timeframe: '5m',
+    mode: 'PAPER',
+    apply_on: 'BOTH',
+    strike_mode: 'ATM_915',
+    lots: 1,
+    target_pts: 0,
+    sl_pts: 0,
+    force_exit_time: '15:15',
+    max_trades_per_day: 2,
+    no_trade_start: '14:30',
+    no_trade_end: '15:30',
+    max_daily_loss: 1200,
+  });
+  assert.match(optPdh.rows[2].value, /Target 1:2R \| SL Swing Low \| Trail \+0\.80R Breakeven & Trail/);
+  assert.match(optPdh.descriptionText, /PDL Support Bounce/);
 });
 
 test('buildEquityDiagramGeometry scales equity line and drawdown bars within plot bounds', () => {

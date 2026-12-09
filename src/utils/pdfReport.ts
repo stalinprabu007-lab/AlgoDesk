@@ -1,6 +1,13 @@
 import { jsPDF } from 'jspdf';
 import { BacktestResult, StrategyPerformanceReport } from '../types/trading';
-import { formatStrikeLabel, getItmDepth, getStrikeAnchor, getStrategyDisplayMeta } from './strategyMeta';
+import {
+  formatStrikeLabel,
+  getItmDepth,
+  getPlaybookRLabel,
+  getPlaybookTrailBadge,
+  getStrikeAnchor,
+  getStrategyDisplayMeta,
+} from './strategyMeta';
 
 export interface EquityPointInput {
   label: string;
@@ -99,9 +106,10 @@ export function buildStrategyDetailsSummary(input: StrategyDetailsInput): Strate
   if (meta.isRenko) {
     bracketRule = `${meta.renkoRuleLabel} | Exit on 1st Red block close`;
   } else if (meta.isPlaybook5m) {
-    const tStr = tgt > 0 ? `+${tgt} pts` : '1.5R';
+    const tStr = tgt > 0 ? `+${tgt} pts` : getPlaybookRLabel(input.slug);
     const sStr = sl > 0 ? `-${sl} pts` : 'Swing Low';
-    bracketRule = `Target ${tStr} | SL ${sStr} | Trail +1R Breakeven & Trail`;
+    const trailStr = getPlaybookTrailBadge(input.slug);
+    bracketRule = `Target ${tStr} | SL ${sStr} | ${trailStr} Breakeven & Trail`;
   } else if (meta.isOrb30m) {
     const tVal = tgt > 0 ? tgt : 30;
     const sStr = sl > 0 ? `-${sl} pts` : 'Breakout Candle Low';
@@ -810,8 +818,8 @@ export function exportBacktestReportPdf(
   const bracketLabel = params.isRenko
     ? 'Renko Red Block Close'
     : params.isPlaybook5m
-    ? `${params.targetPts > 0 ? `TGT +${params.targetPts} pts` : 'TGT 1.5R'} / ${
-        params.slPts > 0 ? `SL -${params.slPts} pts` : 'SL Swing Low (+1R Trail)'
+    ? `${params.targetPts > 0 ? `TGT +${params.targetPts} pts` : `TGT ${getPlaybookRLabel(result.strategy_slug)}`} / ${
+        params.slPts > 0 ? `SL -${params.slPts} pts` : `SL Swing Low (${getPlaybookTrailBadge(result.strategy_slug)})`
       }`
     : params.isOrb30m && params.slPts <= 0
     ? `TGT +${params.targetPts} pts / SL Breakout Low`

@@ -76,8 +76,9 @@ export const CandlestickChart: React.FC<CandlestickChartProps> = ({
       strategySlug === 'option_orb_retest_5m' ||
       strategySlug === 'supertrend_ema_rsi_5m' ||
       strategySlug === 'pdh_pdl_retest_5m' ||
+      strategySlug === 'option_pdh_pdl_pullback' ||
       !strategySlug,
-    pdhPdl: strategySlug === 'prev_day_hl',
+    pdhPdl: strategySlug === 'prev_day_hl' || strategySlug === 'option_pdh_pdl_pullback',
     orb:
       strategySlug === 'orb_breakout' ||
       strategySlug === 'orm_breakout_15m' ||
@@ -105,8 +106,9 @@ export const CandlestickChart: React.FC<CandlestickChartProps> = ({
         strategySlug === 'option_orb_retest_5m' ||
         strategySlug === 'supertrend_ema_rsi_5m' ||
         strategySlug === 'pdh_pdl_retest_5m' ||
+        strategySlug === 'option_pdh_pdl_pullback' ||
         !strategySlug,
-      pdhPdl: strategySlug === 'prev_day_hl',
+      pdhPdl: strategySlug === 'prev_day_hl' || strategySlug === 'option_pdh_pdl_pullback',
       orb:
         strategySlug === 'orb_breakout' ||
         strategySlug === 'orm_breakout_15m' ||

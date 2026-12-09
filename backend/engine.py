@@ -564,12 +564,13 @@ def _mark_to_market_paper_positions(conn, user_id: int, *, only_mode: str | None
         )
 
         strat_row = conn.execute(
-            "SELECT force_exit_time, max_daily_loss, timeframe, target_pts FROM strategies WHERE user_id = ? AND slug = ?",
+            "SELECT force_exit_time, max_daily_loss, timeframe, target_pts, code_text FROM strategies WHERE user_id = ? AND slug = ?",
             (user_id, row["strategy_slug"]),
         ).fetchone()
         force_exit_time = strat_row["force_exit_time"] if strat_row and strat_row["force_exit_time"] else "15:10"
         max_daily_loss = float(strat_row["max_daily_loss"]) if strat_row and strat_row["max_daily_loss"] else 2600.0
         st_target_pts = float(strat_row["target_pts"]) if strat_row and strat_row["target_pts"] is not None else 0.0
+        st_code_text = str(strat_row["code_text"] or "") if strat_row and "code_text" in strat_row.keys() else ""
 
         realized_row = conn.execute(
             "SELECT COALESCE(SUM(realized_pnl), 0.0) AS r_pnl FROM positions WHERE user_id = ? AND strategy_slug = ? AND session_date = ? AND status = 'CLOSED'",
@@ -669,7 +670,10 @@ def _mark_to_market_paper_positions(conn, user_id: int, *, only_mode: str | None
             )
         else:
             eff_tgt_pts = (target_p - entry_p) if target_p > entry_p else st_target_pts
-            eff_risk_pts = round((target_p - entry_p) / 1.5, 2) if (row["strategy_slug"] in market_data.PLAYBOOK_5M_SLUGS and target_p > entry_p) else 0.0
+            custom_trail_mode = "option_pdh_pdl_pullback" if "option_pdh_pdl_pullback" in st_code_text else None
+            pb_r_mult = market_data.playbook_r_multiple(custom_trail_mode or row["strategy_slug"])
+            is_pb_or_custom_trail = row["strategy_slug"] in market_data.PLAYBOOK_5M_SLUGS or custom_trail_mode is not None
+            eff_risk_pts = round((target_p - entry_p) / pb_r_mult, 2) if (is_pb_or_custom_trail and target_p > entry_p) else 0.0
             trailed_sl = market_data.compute_trailing_sl(
                 row["strategy_slug"],
                 entry_p,
@@ -678,6 +682,7 @@ def _mark_to_market_paper_positions(conn, user_id: int, *, only_mode: str | None
                 target_pts=eff_tgt_pts,
                 index_symbol=idx,
                 risk_pts=eff_risk_pts,
+                trail_mode=custom_trail_mode,
             )
             if trailed_sl > sl_p:
                 conn.execute(
@@ -857,8 +862,14 @@ def _place_order_core(conn, user_id: int, body: dict, *, enforce_market_hours: b
     target_pts = body.get("target_pts")
     sl_pts = body.get("sl_pts")
     is_playbook_5m = strategy_slug in market_data.PLAYBOOK_5M_SLUGS
+    has_sig_targets = float(body.get("target_price") or 0.0) > 0 and float(body.get("sl_price") or 0.0) > 0
     is_renko_dynamic = strategy_slug in market_data.RENKO_BUILTIN_SLUGS or (
-        (not is_playbook_5m) and target_pts is not None and float(target_pts) <= 0 and sl_pts is not None and float(sl_pts) <= 0
+        (not is_playbook_5m)
+        and (not has_sig_targets)
+        and target_pts is not None
+        and float(target_pts) <= 0
+        and sl_pts is not None
+        and float(sl_pts) <= 0
     )
     if is_renko_dynamic:
         default_tgt = 0.0
@@ -871,6 +882,8 @@ def _place_order_core(conn, user_id: int, body: dict, *, enforce_market_hours: b
             atr14=10.0,
             target_pts=float(target_pts or 0.0),
             sl_pts=float(sl_pts or 0.0),
+            r_multiple=market_data.playbook_r_multiple(strategy_slug),
+            max_risk_cap=market_data.playbook_risk_cap(strategy_slug, fill_price, 10.0),
         )
         default_tgt = pb_tgt
         default_sl = pb_sl
@@ -2861,7 +2874,7 @@ class RequestHandler(BaseHTTPRequestHandler):
                         f"Strategy updated · mode {mode} · {strike_mode} · {lots} lot(s) · TGT {target_pts:.0f}% Credit · Cap ₹{max_daily_loss:,.0f} · Exit {force_exit_time}"
                         if slug in market_data.IRON_CONDOR_SLUGS
                         else (
-                            f"Strategy updated · mode {mode} · {itm_lbl} · {lots} lot(s) · TGT {'1.5R' if target_pts <= 0 else f'+{target_pts:.0f} pts'} · SL {'Swing Low' if sl_pts <= 0 else f'-{sl_pts:.0f} pts'} · Exit {force_exit_time}"
+                            f"Strategy updated · mode {mode} · {itm_lbl} · {lots} lot(s) · TGT {('1:2R' if market_data.playbook_r_multiple(slug) >= 2.0 else '1.5R') if target_pts <= 0 else f'+{target_pts:.0f} pts'} · SL {'Swing Low' if sl_pts <= 0 else f'-{sl_pts:.0f} pts'} · Exit {force_exit_time}"
                             if slug in market_data.PLAYBOOK_5M_SLUGS
                             else f"Strategy updated · mode {mode} · {itm_lbl} · {lots} lot(s) · TGT +{target_pts:.0f} pts · SL -{sl_pts:.0f} pts · Exit {force_exit_time}"
                         )

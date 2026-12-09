@@ -133,14 +133,13 @@ class TestGammaDeskPythonEngine(unittest.TestCase):
                         "renko_3_10_block_size",
                         "renko_2_10_block_size",
                         "renko_atr_5m",
-                        "pdc_renko_atr_5m",
                         "sensex_renko_5_10_block_size",
-                        "sensex_pdc_renko_atr_5m",
                         "ema9_ema20_vwap_rsi_5m",
                         "bb_squeeze_breakout_5m",
                         "option_orb_retest_5m",
                         "supertrend_ema_rsi_5m",
                         "pdh_pdl_retest_5m",
+                        "option_pdh_pdl_pullback",
                     ],
                 )
                 by_slug = {r["slug"]: dict(r) for r in rows}
@@ -150,7 +149,8 @@ class TestGammaDeskPythonEngine(unittest.TestCase):
                     self.assertEqual(by_slug[pb_slug]["strike_mode"], "ATM_915")
                     self.assertEqual(by_slug[pb_slug]["force_exit_time"], "15:15")
                     self.assertEqual(by_slug[pb_slug]["max_trades_per_day"], 2)
-                    self.assertEqual(by_slug[pb_slug]["max_daily_loss"], 1500.0)
+                    expected_cap = 1200.0 if pb_slug == "option_pdh_pdl_pullback" else 1500.0
+                    self.assertEqual(by_slug[pb_slug]["max_daily_loss"], expected_cap)
                     self.assertEqual(by_slug[pb_slug]["lots"], 1)
                     self.assertEqual(by_slug[pb_slug]["target_pts"], 0.0)
                     self.assertEqual(by_slug[pb_slug]["sl_pts"], 0.0)
@@ -202,9 +202,7 @@ class TestGammaDeskPythonEngine(unittest.TestCase):
                     ("renko_3_10_block_size", "Renko_3_10-Block Size", "5m"),
                     ("renko_2_10_block_size", "Renko_2_10-Block Size", "5m"),
                     ("renko_atr_5m", "Renko_ATR_5M", "5m"),
-                    ("pdc_renko_atr_5m", "PDC_Renko_ATR_5M", "5m"),
                     ("sensex_renko_5_10_block_size", "SENSEX_Renko_5_10-Block Size", "5m"),
-                    ("sensex_pdc_renko_atr_5m", "SENSEX_PDC_Renko_ATR_5M", "5m"),
                 ):
                     self.assertEqual(by_slug[r_slug]["name"], r_name)
                     self.assertEqual(by_slug[r_slug]["timeframe"], r_tf)
@@ -219,10 +217,12 @@ class TestGammaDeskPythonEngine(unittest.TestCase):
                 self.assertIn("renko_2_blocks", db.LEGACY_DEFAULT_SLUGS)
                 self.assertIn("vwap_ema_pullback", db.LEGACY_DEFAULT_SLUGS)
                 self.assertIn("iron_condor_15d", db.LEGACY_DEFAULT_SLUGS)
+                self.assertIn("pdc_renko_atr_5m", db.LEGACY_DEFAULT_SLUGS)
+                self.assertIn("sensex_pdc_renko_atr_5m", db.LEGACY_DEFAULT_SLUGS)
 
-                # Verify legacy migration removes pre-existing vwap_ema_pullback & iron_condor_15d rows on init_db()
+                # Verify legacy migration removes pre-existing legacy rows on init_db()
                 ts_now = db.now_ist_iso()
-                for legacy_slug in ("vwap_ema_pullback", "iron_condor_15d"):
+                for legacy_slug in ("vwap_ema_pullback", "iron_condor_15d", "pdc_renko_atr_5m", "sensex_pdc_renko_atr_5m"):
                     conn.execute(
                         """
                         INSERT INTO strategies
@@ -237,7 +237,7 @@ class TestGammaDeskPythonEngine(unittest.TestCase):
                 conn.commit()
                 db.init_db()
                 rem_legacy = conn.execute(
-                    "SELECT slug FROM strategies WHERE user_id = ? AND slug IN ('vwap_ema_pullback', 'iron_condor_15d')",
+                    "SELECT slug FROM strategies WHERE user_id = ? AND slug IN ('vwap_ema_pullback', 'iron_condor_15d', 'pdc_renko_atr_5m', 'sensex_pdc_renko_atr_5m')",
                     (created["user"]["id"],),
                 ).fetchall()
                 self.assertEqual(rem_legacy, [])
@@ -730,7 +730,8 @@ def evaluate_signal(option_candles, indicators, params):
                 self.assertEqual(migrated_rows["renko_3_blocks_15m"], "Renko 3 Blocks 15M")
                 self.assertEqual(migrated_rows["renko_2_blocks_15m"], "Renko 2 Blocks 15M")
                 self.assertEqual(migrated_rows["sensex_renko_5_10_block_size"], "SENSEX_Renko_5_10-Block Size")
-                self.assertEqual(migrated_rows["sensex_pdc_renko_atr_5m"], "SENSEX_PDC_Renko_ATR_5M")
+                self.assertNotIn("pdc_renko_atr_5m", migrated_rows)
+                self.assertNotIn("sensex_pdc_renko_atr_5m", migrated_rows)
 
                 with mock.patch.object(market_data, "get_live_market_snapshot", return_value=snap):
                     engine._place_order_core(
@@ -3753,10 +3754,17 @@ def evaluate_signal(option_candles, indicators, params):
         self.assertEqual(st_res["dir"][-1], 1)
         self.assertLess(st_res["line"][-1], st_candles[-1]["close"])
 
-        # 3. Trailing SL +1R progression for PLAYBOOK_5M_SLUGS
+        # 3. Trailing SL progression for PLAYBOOK_5M_SLUGS
         for pb_slug in market_data.PLAYBOOK_5M_SLUGS:
-            self.assertEqual(market_data.compute_trailing_sl(pb_slug, 100.0, 90.0, 105.0, risk_pts=10.0), 90.0)
-            self.assertEqual(market_data.compute_trailing_sl(pb_slug, 100.0, 90.0, 111.0, risk_pts=10.0), 101.5)
+            if pb_slug == "option_pdh_pdl_pullback":
+                # +0.80R BE lock -> +1.05R lock -> +1.40R peak trail
+                self.assertEqual(market_data.compute_trailing_sl(pb_slug, 100.0, 90.0, 107.0, risk_pts=10.0), 90.0)
+                self.assertEqual(market_data.compute_trailing_sl(pb_slug, 100.0, 90.0, 108.0, risk_pts=10.0), 101.2)
+                self.assertEqual(market_data.compute_trailing_sl(pb_slug, 100.0, 101.2, 110.5, risk_pts=10.0), 103.5)
+                self.assertEqual(market_data.compute_trailing_sl(pb_slug, 100.0, 103.5, 115.0, risk_pts=10.0), 110.0)
+            else:
+                self.assertEqual(market_data.compute_trailing_sl(pb_slug, 100.0, 90.0, 105.0, risk_pts=10.0), 90.0)
+                self.assertEqual(market_data.compute_trailing_sl(pb_slug, 100.0, 90.0, 111.0, risk_pts=10.0), 101.5)
 
         def _make_bars(specs, start_min=9 * 60 + 15, date_str="2026-12-04"):
             out = []
@@ -3942,6 +3950,369 @@ def evaluate_signal(option_candles, indicators, params):
         self.assertEqual(bt["strike_mode"], "ATM_915")
         self.assertEqual(bt["timeframe"], "5m")
         self.assertIn("option_or_high", bt["replay_indicators"])
+
+    def test_option_pdh_pdl_pullback_all_setups_filters_and_trailing_sl(self):
+        def _make_bars(specs, start_min=9 * 60 + 15, date_str="2026-12-04"):
+            out = []
+            for k, (o, h, l, c, v) in enumerate(specs):
+                tot = start_min + k * 5
+                out.append(
+                    {
+                        "ts": 1764820000 + k * 300,
+                        "date": date_str,
+                        "hhmm": f"{tot // 60:02d}:{tot % 60:02d}",
+                        "time": f"{date_str} {tot // 60:02d}:{tot % 60:02d}",
+                        "open": float(o),
+                        "high": float(h),
+                        "low": float(l),
+                        "close": float(c),
+                        "volume": int(v),
+                    }
+                )
+            return out
+
+        # Previous day option bars: PDL = 100.0, PDH = 120.0
+        prev_opt = _make_bars(
+            [
+                (112, 120.0, 108.0, 114, 1000),
+                (114, 115.0, 105.0, 106, 1000),
+            ]
+            + [
+                (102, 104.0, 100.0, 101.5, 1000),
+                (101.5, 103.0, 100.0, 102.0, 1000),
+            ]
+            * 9,
+            start_min=13 * 60 + 30,
+            date_str="2026-12-03",
+        )
+
+        # Setup 1: PDL Support Bounce on CE chart (tests PDL=100 support without breakdown + bullish reclaim above EMA9>20, VWAP & RSI 55..70)
+        s1_specs = [
+            (102.0, 103.5, 100.2, 101.8, 1000),  # 09:15 touch PDL=100
+            (101.8, 104.2, 101.0, 103.8, 1100),  # 09:20
+            (103.8, 106.0, 103.0, 105.5, 1300),  # 09:25
+            (105.5, 107.8, 104.8, 107.2, 1500),  # 09:30
+            (107.2, 108.8, 106.2, 108.2, 1600),  # 09:35 hold above EMA/VWAP
+            (108.2, 112.0, 107.8, 111.5, 2200),  # 09:40 bullish confirmation > prior high 108.8
+            (111.5, 113.5, 111.0, 113.0, 1400),  # 09:45 next open entry
+        ]
+        s1_bars = _make_bars(s1_specs)
+        s1_inds = market_data.compute_option_indicators(s1_bars, prev_opt)
+        self.assertAlmostEqual(s1_inds["pdh"], 120.0, places=2)
+        self.assertAlmostEqual(s1_inds["pdl"], 100.0, places=2)
+        sig1 = market_data.evaluate_option_strategy("option_pdh_pdl_pullback", s1_bars, len(s1_bars) - 1, s1_inds)
+        self.assertIsNotNone(sig1)
+        self.assertIn("PDL (100.00) Support Bounce", sig1["reason"])
+        self.assertEqual(sig1["entry_at"], "open")
+        entry1 = s1_bars[-1]["open"]
+        risk1 = round(entry1 - sig1["sl_price"], 2)
+        self.assertLessEqual(risk1, 12.0)
+        self.assertAlmostEqual(sig1["target_price"], round(entry1 + 2.0 * risk1, 2), places=2)
+
+        # Setup 2: PDL Breakout + Retest on PE chart (starts below PDL=100 -> breaks >100 with Vol>=SMA20 -> pulls back holding PDL -> bullish confirm)
+        s2_specs = [
+            (98.5, 99.6, 98.0, 99.2, 1000),     # 09:15 open below PDL 100
+            (99.2, 100.2, 98.8, 99.8, 1050),    # 09:20
+            (99.8, 100.4, 99.4, 99.9, 1100),    # 09:25 still <= PDL 100
+            (99.9, 106.2, 99.7, 105.8, 2200),   # 09:30 bullish breakout close > PDL 100 with strong vol
+            (105.8, 106.2, 100.8, 104.2, 1300), # 09:35 pullback/retest toward PDL without closing below
+            (104.2, 111.0, 103.8, 110.5, 2400), # 09:40 bullish reclaim > prior high 106.2
+            (110.5, 112.5, 110.0, 112.0, 1300), # 09:45 next open entry
+        ]
+        s2_bars = _make_bars(s2_specs)
+        s2_inds = market_data.compute_option_indicators(s2_bars, prev_opt)
+        sig2 = market_data.evaluate_option_strategy("option_pdh_pdl_pullback", s2_bars, len(s2_bars) - 1, s2_inds)
+        self.assertIsNotNone(sig2)
+        self.assertIn("PDL (100.00) Breakout + Retest", sig2["reason"])
+        self.assertAlmostEqual(sig2["target_price"] - s2_bars[-1]["open"], 2.0 * (s2_bars[-1]["open"] - sig2["sl_price"]), places=2)
+
+        # Setup 3: PDH Breakout + Retest on CE chart (breaks > PDH=120 with Vol>=SMA20 -> pulls back holding >= PDH -> bullish confirm)
+        prev_opt_pdh = _make_bars(
+            [
+                (105, 108.0, 100.0, 107, 1000),
+                (107, 112.0, 106.0, 111, 1000),
+                (111, 115.0, 110.0, 114, 1000),
+                (114, 118.0, 113.0, 116, 1000),
+                (116, 120.0, 115.0, 118, 1000),
+            ]
+            * 3
+            + [(117, 119.5, 115.0, 117, 1000)] * 4,
+            start_min=13 * 60 + 30,
+            date_str="2026-12-03",
+        )
+        s3_specs = [
+            (116.0, 118.0, 115.0, 117.5, 1000), # 09:15
+            (117.5, 119.5, 117.0, 118.8, 1050), # 09:20
+            (118.8, 120.2, 118.0, 119.6, 1100), # 09:25
+            (119.6, 124.5, 119.2, 124.0, 2400), # 09:30 bullish close > PDH 120 with high vol
+            (124.0, 124.5, 120.5, 122.0, 1400), # 09:35 pullback to PDH holding > 120
+            (122.0, 127.5, 121.5, 127.0, 2500), # 09:40 bullish confirmation > 124.5
+            (127.0, 129.0, 126.5, 128.5, 1400), # 09:45 next open entry
+        ]
+        s3_bars = _make_bars(s3_specs)
+        s3_inds = market_data.compute_option_indicators(s3_bars, prev_opt_pdh)
+        sig3 = market_data.evaluate_option_strategy("option_pdh_pdl_pullback", s3_bars, len(s3_bars) - 1, s3_inds)
+        self.assertIsNotNone(sig3)
+        self.assertIn("PDH (120.00) Breakout + Retest", sig3["reason"])
+
+        # Precision filter checks: Close <= VWAP, overbought RSI > 70, weak RSI < 55, and EMA9 < EMA20 all rejected
+        bad_vwap_inds = {**s3_inds, "vwap": [200.0 for _ in s3_inds["vwap"]]}
+        self.assertIsNone(market_data.evaluate_option_strategy("option_pdh_pdl_pullback", s3_bars, len(s3_bars) - 1, bad_vwap_inds))
+        bad_rsi_hi = {**s3_inds, "rsi14": [74.0 for _ in s3_inds["rsi14"]]}
+        self.assertIsNone(market_data.evaluate_option_strategy("option_pdh_pdl_pullback", s3_bars, len(s3_bars) - 1, bad_rsi_hi))
+        bad_rsi_lo = {**s3_inds, "rsi14": [51.0 for _ in s3_inds["rsi14"]]}
+        self.assertIsNone(market_data.evaluate_option_strategy("option_pdh_pdl_pullback", s3_bars, len(s3_bars) - 1, bad_rsi_lo))
+        bad_ema_inds = {**s3_inds, "ema9": [90.0 for _ in s3_inds["ema9"]]}
+        self.assertIsNone(market_data.evaluate_option_strategy("option_pdh_pdl_pullback", s3_bars, len(s3_bars) - 1, bad_ema_inds))
+
+        # Tight proportional SL cap & 1:2 R:R helper verification
+        t_px, sl_px, r_pts = market_data.resolve_playbook_risk_targets(
+            126.0, 100.0, atr14=10.0, r_multiple=2.0, max_risk_cap=12.0
+        )
+        self.assertEqual(r_pts, 12.0)
+        self.assertEqual(sl_px, 114.0)
+        self.assertEqual(t_px, 150.0)
+
+    def test_custom_python_option_pdh_pdl_pullback_script(self):
+        custom_py = '''# option_pdh_pdl_pullback.py — Direct CE & PE Option Chart Pullback + VWAP + RSI + Trailing SL
+def evaluate_signal(option_candles, indicators, params):
+    if not option_candles or len(option_candles) < 6:
+        return None
+    p_idx = len(option_candles) - 2
+    prev = option_candles[p_idx]
+    bprev = option_candles[p_idx - 1]
+    cur = option_candles[-1]
+
+    hhmm = str(cur.get("hhmm") or prev.get("hhmm") or "")
+    if hhmm and (hhmm < "09:30" or hhmm >= "14:30"):
+        return None
+
+    pdh = indicators.get("pdh")
+    pdl = indicators.get("pdl")
+    if not pdh or not pdl or float(pdh) <= float(pdl):
+        return None
+    pdh_v = float(pdh)
+    pdl_v = float(pdl)
+
+    vwap = indicators.get("vwap") or []
+    rsi14 = indicators.get("rsi14") or []
+    ema9 = indicators.get("ema9") or []
+    ema20 = indicators.get("ema20") or indicators.get("ema21") or []
+    vol_sma20 = indicators.get("vol_sma20") or []
+    if min(len(vwap), len(rsi14), len(ema9), len(ema20)) <= p_idx or p_idx < 4:
+        return None
+
+    # Local ATR14 fallback if not supplied
+    atr_val = indicators.get("atr14")
+    if atr_val and float(atr_val) > 0:
+        atr_p = max(4.0, float(atr_val))
+    else:
+        trs = []
+        s_i = max(1, p_idx - 13)
+        for k in range(s_i, p_idx + 1):
+            c_k = option_candles[k]
+            c_prev = float(option_candles[k - 1]["close"])
+            tr = max(
+                float(c_k["high"]) - float(c_k["low"]),
+                abs(float(c_k["high"]) - c_prev),
+                abs(float(c_k["low"]) - c_prev),
+            )
+            trs.append(tr)
+        atr_p = max(4.0, sum(trs) / len(trs)) if trs else 10.0
+
+    # Local 20-bar Volume SMA helper when vol_sma20 is unavailable
+    def _vol_avg(bar_k):
+        if len(vol_sma20) > bar_k and float(vol_sma20[bar_k]) > 0:
+            return float(vol_sma20[bar_k])
+        v_start = max(0, bar_k - 19)
+        vols = [float(option_candles[j].get("volume") or 0.0) for j in range(v_start, bar_k + 1)]
+        return (sum(vols) / len(vols)) if vols else 0.0
+
+    p_range = float(prev["high"]) - float(prev["low"])
+    if p_range > 2.2 * atr_p:
+        return None
+
+    cross_w = max(1, p_idx - 7)
+    crosses = sum(
+        1
+        for k in range(cross_w, p_idx + 1)
+        if (float(ema9[k]) > float(ema20[k])) != (float(ema9[k - 1]) > float(ema20[k - 1]))
+    )
+    if crosses >= 3:
+        return None
+
+    vw = float(vwap[p_idx])
+    r_val = float(rsi14[p_idx])
+    r_prev = float(rsi14[p_idx - 1])
+    e9 = float(ema9[p_idx])
+    e20 = float(ema20[p_idx])
+    e9_prev = float(ema9[p_idx - 1])
+    p_close = float(prev["close"])
+    p_open = float(prev["open"])
+
+    if not (
+        p_close > vw
+        and e9 > e20
+        and e9 > e9_prev
+        and 55.0 <= r_val <= 70.0
+        and r_val > r_prev
+        and p_close > p_open
+        and p_close > float(bprev["high"])
+    ):
+        return None
+
+    win_lo_rec = min(float(c["low"]) for c in option_candles[max(0, p_idx - 2) : p_idx + 1])
+    win_lo_ear = min(float(c["low"]) for c in option_candles[max(0, p_idx - 6) : max(1, p_idx - 2)])
+    if win_lo_rec < win_lo_ear * 0.996:
+        return None
+
+    setup_label = ""
+    swing_lo = None
+    lb_start = max(0, p_idx - 8)
+
+    # Setup 3: PDH Breakout + Retest
+    pdh_bo = [
+        k
+        for k in range(lb_start, p_idx)
+        if float(option_candles[k]["close"]) > pdh_v
+        and float(option_candles[k]["close"]) > float(option_candles[k]["open"])
+        and (k == 0 or float(option_candles[k - 1]["close"]) <= pdh_v * 1.004)
+        and float(option_candles[k].get("volume") or 0.0) >= _vol_avg(k)
+    ]
+    if pdh_bo:
+        bo_k = pdh_bo[-1]
+        retest_bars = option_candles[bo_k + 1 : p_idx + 1]
+        if (
+            retest_bars
+            and any(float(b["low"]) <= pdh_v * 1.018 for b in retest_bars)
+            and all(float(b["close"]) >= pdh_v * 0.994 for b in retest_bars)
+            and p_close > pdh_v
+        ):
+            setup_label = f"PDH ({pdh_v:.2f}) Breakout + Retest"
+            swing_lo = min(float(b["low"]) for b in retest_bars) - 0.05 * atr_p
+
+    # Setup 2: PDL Breakout + Retest
+    if not setup_label:
+        pdl_bo = [
+            k
+            for k in range(lb_start, p_idx)
+            if float(option_candles[k]["close"]) > pdl_v
+            and float(option_candles[k]["close"]) > float(option_candles[k]["open"])
+            and (k == 0 or float(option_candles[k - 1]["close"]) <= pdl_v * 1.004)
+            and float(option_candles[k].get("volume") or 0.0) >= _vol_avg(k)
+        ]
+        if pdl_bo:
+            bo_k = pdl_bo[-1]
+            retest_bars = option_candles[bo_k + 1 : p_idx + 1]
+            if (
+                retest_bars
+                and any(float(b["low"]) <= pdl_v * 1.018 for b in retest_bars)
+                and all(float(b["close"]) >= pdl_v * 0.994 for b in retest_bars)
+                and p_close > pdl_v
+                and p_close < pdh_v * 1.01
+            ):
+                setup_label = f"PDL ({pdl_v:.2f}) Breakout + Retest"
+                swing_lo = min(float(b["low"]) for b in retest_bars) - 0.05 * atr_p
+
+    # Setup 1: PDL Support Bounce
+    if not setup_label:
+        sb_bars = option_candles[max(0, p_idx - 5) : p_idx + 1]
+        deep_break = any(float(b["close"]) < pdl_v * 0.99 for b in sb_bars)
+        if (
+            sb_bars
+            and not deep_break
+            and any(float(b["low"]) <= pdl_v * 1.015 for b in sb_bars)
+            and p_close > pdl_v
+        ):
+            setup_label = f"PDL ({pdl_v:.2f}) Support Bounce"
+            swing_lo = min(float(b["low"]) for b in sb_bars) - 0.05 * atr_p
+
+    if not setup_label or swing_lo is None:
+        return None
+
+    entry_ref = float(cur.get("open") or p_close)
+    if (entry_ref - swing_lo) > max(15.0, min(entry_ref * 0.22, 2.4 * atr_p)):
+        return None
+
+    # Tight proportional risk cap & 1:2 Risk:Reward target
+    min_risk = max(3.0, round(0.40 * atr_p, 2))
+    risk_cap = round(max(8.0, min(entry_ref * 0.075, 1.4 * atr_p)), 2)
+    max_risk = max(min_risk, min(risk_cap, round(min(entry_ref * 0.18, 1.8 * atr_p), 2)))
+    raw_risk = entry_ref - swing_lo
+    clamped_risk = min(max_risk, max(min_risk, raw_risk))
+    sl_p = round(max(0.05, entry_ref - clamped_risk), 2)
+    r_pts = round(max(1.0, entry_ref - sl_p), 2)
+    tgt_p = round(entry_ref + 2.0 * r_pts, 2)
+
+    return {
+        "side": "BUY",
+        "entry_at": "open",
+        "sl_price": sl_p,
+        "target_price": tgt_p,
+        "risk_pts": r_pts,
+        "trail_mode": "option_pdh_pdl_pullback",
+        "reason": f"{setup_label} · EMA9>20 · Opt > VWAP ({vw:.2f}) · RSI {r_val:.1f} · SL {sl_p:.2f} (-{r_pts:.1f}) · 1:2R {tgt_p:.2f}",
+        "strength": (p_close - vw) + max(0.0, r_val - 55.0) * 0.4 + (3.0 if "PDH" in setup_label else 1.5),
+    }
+'''
+        def _make_bars(specs, start_min=9 * 60 + 15, date_str="2026-12-04"):
+            out = []
+            for k, (o, h, l, c, v) in enumerate(specs):
+                tot = start_min + k * 5
+                out.append(
+                    {
+                        "ts": 1764820000 + k * 300,
+                        "date": date_str,
+                        "hhmm": f"{tot // 60:02d}:{tot % 60:02d}",
+                        "time": f"{date_str} {tot // 60:02d}:{tot % 60:02d}",
+                        "open": float(o),
+                        "high": float(h),
+                        "low": float(l),
+                        "close": float(c),
+                        "volume": int(v),
+                    }
+                )
+            return out
+
+        prev_opt = _make_bars(
+            [(112, 120.0, 108.0, 114, 1000), (114, 115.0, 105.0, 106, 1000)]
+            + [(102, 104.0, 100.0, 101.5, 1000), (101.5, 103.0, 100.0, 102.0, 1000)] * 9,
+            start_min=13 * 60 + 30,
+            date_str="2026-12-03",
+        )
+        s1_bars = _make_bars(
+            [
+                (102.0, 103.5, 100.2, 101.8, 1000),
+                (101.8, 104.2, 101.0, 103.8, 1100),
+                (103.8, 106.0, 103.0, 105.5, 1300),
+                (105.5, 107.8, 104.8, 107.2, 1500),
+                (107.2, 108.8, 106.2, 108.2, 1600),
+                (108.2, 112.0, 107.8, 111.5, 2200),
+                (111.5, 113.5, 111.0, 113.0, 1400),
+            ]
+        )
+        s1_inds = market_data.compute_option_indicators(s1_bars, prev_opt)
+        sig_custom = market_data.evaluate_option_strategy(
+            "custom_uploaded_pdh_pdl_pullback",
+            s1_bars,
+            len(s1_bars) - 1,
+            s1_inds,
+            code_text=custom_py,
+            params={"timeframe": "5m"},
+        )
+        self.assertIsNotNone(sig_custom)
+        self.assertEqual(sig_custom["trail_mode"], "option_pdh_pdl_pullback")
+        self.assertIn("PDL (100.00) Support Bounce", sig_custom["reason"])
+        # Compare custom trailing SL progression against built-in option_pdh_pdl_pullback
+        trailed = market_data.compute_trailing_sl(
+            "custom_uploaded_pdh_pdl_pullback",
+            entry_price=111.5,
+            current_sl=sig_custom["sl_price"],
+            peak_price=111.5 + 1.05 * sig_custom["risk_pts"],
+            risk_pts=sig_custom["risk_pts"],
+            trail_mode=sig_custom["trail_mode"],
+        )
+        self.assertGreater(trailed, 111.5)
 
 
 if __name__ == "__main__":
