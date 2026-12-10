@@ -124,14 +124,14 @@ export const ScheduleModal: React.FC<ScheduleModalProps> = ({
   };
 
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/45 dark:bg-[#020612]/80 p-4 backdrop-blur-sm">
+    <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/45 dark:bg-[#05040A]/80 p-4 backdrop-blur-sm">
       <div
         role="dialog"
         aria-modal="true"
         aria-labelledby="schedule-modal-title"
-        className="glass-panel max-h-[90vh] w-full max-w-xl overflow-y-auto rounded-2xl p-6 text-slate-900 dark:text-[#EDF4FF]"
+        className="glass-panel max-h-[90vh] w-full max-w-xl overflow-y-auto rounded-2xl p-6 text-[#18132B] dark:text-white"
       >
-        <div className="flex items-start justify-between gap-4 border-b border-blue-500/15 dark:border-slate-400/15 pb-4">
+        <div className="flex items-start justify-between gap-4 border-b border-violet-500/15 dark:border-violet-300/15 pb-4">
           <div>
             <h2 id="schedule-modal-title" className="font-display text-lg font-bold text-slate-900 dark:text-white">
               {editing ? 'Edit Schedule' : 'New Schedule'}
@@ -197,8 +197,8 @@ export const ScheduleModal: React.FC<ScheduleModalProps> = ({
                   onClick={() => setTimeHhmm(preset)}
                   className={`rounded-md border px-2.5 py-1 font-mono text-[11px] font-semibold transition-colors ${
                     timeHhmm === preset
-                      ? 'border-emerald-500/45 bg-emerald-500/15 text-emerald-700 dark:border-emerald-400/45 dark:bg-emerald-400/15 dark:text-emerald-200'
-                      : 'border-slate-300 bg-white/85 text-slate-700 hover:border-emerald-500/40 hover:text-slate-900 dark:border-slate-400/20 dark:bg-slate-900/50 dark:text-slate-300 dark:hover:border-emerald-400/30 dark:hover:text-white'
+                      ? 'border-violet-500/45 bg-violet-500/15 text-violet-700 dark:border-violet-400/45 dark:bg-violet-400/15 dark:text-violet-200'
+                      : 'border-slate-300 bg-white/85 text-slate-700 hover:border-violet-500/40 hover:text-slate-900 dark:border-violet-300/20 dark:bg-[#141022]/75 dark:text-slate-300 dark:hover:border-violet-400/35 dark:hover:text-white'
                   }`}
                 >
                   {preset} IST
@@ -219,7 +219,7 @@ export const ScheduleModal: React.FC<ScheduleModalProps> = ({
                     key={p.label}
                     type="button"
                     onClick={() => setWeekdays(p.days)}
-                    className="text-[11px] font-medium text-emerald-600 hover:text-emerald-700 dark:text-emerald-300 dark:hover:text-emerald-200"
+                    className="text-[11px] font-medium text-violet-600 hover:text-violet-700 dark:text-violet-300 dark:hover:text-violet-200"
                   >
                     {p.label}
                   </button>
@@ -238,7 +238,7 @@ export const ScheduleModal: React.FC<ScheduleModalProps> = ({
                     className={`rounded-lg border py-2 font-mono text-xs font-semibold transition-colors ${
                       active
                         ? 'mint-gloss-btn border-transparent'
-                        : 'border-blue-500/15 bg-slate-100/85 text-slate-600 hover:border-emerald-500/40 hover:text-slate-900 dark:border-slate-400/20 dark:bg-[#050C1B]/75 dark:text-slate-400 dark:hover:border-emerald-400/30 dark:hover:text-slate-200'
+                        : 'border-violet-500/15 bg-slate-100/85 text-slate-600 hover:border-violet-500/40 hover:text-slate-900 dark:border-violet-300/15 dark:bg-[#100D1B]/75 dark:text-slate-400 dark:hover:border-violet-400/35 dark:hover:text-slate-200'
                     }`}
                   >
                     {day}
@@ -253,11 +253,12 @@ export const ScheduleModal: React.FC<ScheduleModalProps> = ({
             <div className="mb-2 text-[11px] font-medium uppercase tracking-wider text-slate-500 dark:text-slate-400">
               Deployment Mode
             </div>
-            <div className="grid grid-cols-3 gap-2 rounded-xl border border-blue-500/15 bg-slate-100/85 dark:border-slate-400/15 dark:bg-[#050C1B]/75 p-1">
+            <div className="grid grid-cols-2 gap-2 rounded-xl border border-violet-500/15 bg-slate-100/85 dark:border-violet-300/15 dark:bg-[#100D1B]/75 p-1 sm:grid-cols-4">
               {(
                 [
-                  { id: 'PAPER', label: 'PAPER', desc: 'Deploy in paper sandbox' },
-                  { id: 'LIVE', label: 'LIVE', desc: 'Deploy real broker orders' },
+                  { id: 'PAPER', label: 'PAPER', desc: 'Paper sandbox only' },
+                  { id: 'LIVE_PAPER', label: 'LIVE + PAPER', desc: 'Live + mirrored Paper' },
+                  { id: 'LIVE', label: 'LIVE', desc: 'Real broker orders' },
                   { id: 'LOGIN_ONLY', label: 'LOGIN ONLY', desc: 'Refresh broker session' },
                 ] as const
               ).map((m) => (
@@ -274,7 +275,7 @@ export const ScheduleModal: React.FC<ScheduleModalProps> = ({
                   <div className="font-mono text-xs font-bold">{m.label}</div>
                   <div
                     className={`mt-0.5 text-[10px] ${
-                      deployMode === m.id ? 'text-white/90 dark:text-[#05101F]/80' : 'text-slate-500 dark:text-slate-400'
+                      deployMode === m.id ? 'text-white/90' : 'text-slate-500 dark:text-slate-400'
                     }`}
                   >
                     {m.desc}
@@ -285,14 +286,14 @@ export const ScheduleModal: React.FC<ScheduleModalProps> = ({
           </div>
 
           {/* Broker Login + Auto Engine */}
-          <div className="space-y-2.5 border-t border-blue-500/15 dark:border-slate-400/15 pt-4">
+          <div className="space-y-2.5 border-t border-violet-500/15 dark:border-violet-300/15 pt-4">
             <label className="flex cursor-pointer items-start gap-3">
               <input
                 type="checkbox"
                 checked={deployMode === 'LOGIN_ONLY' ? true : autoDailyLogin}
                 disabled={deployMode === 'LOGIN_ONLY'}
                 onChange={(e) => setAutoDailyLogin(e.target.checked)}
-                className="mt-0.5 h-4 w-4 rounded border-slate-300 dark:border-slate-400/30 accent-emerald-500 dark:accent-emerald-400"
+                className="mt-0.5 h-4 w-4 rounded border-slate-300 dark:border-violet-300/30 accent-violet-500 dark:accent-violet-400"
               />
               <div>
                 <div className="text-xs font-semibold text-slate-900 dark:text-white">Run Daily Broker Login (TOTP / session check)</div>
@@ -308,7 +309,7 @@ export const ScheduleModal: React.FC<ScheduleModalProps> = ({
                   type="checkbox"
                   checked={enableAutoEngine}
                   onChange={(e) => setEnableAutoEngine(e.target.checked)}
-                  className="mt-0.5 h-4 w-4 rounded border-slate-300 dark:border-slate-400/30 accent-emerald-500 dark:accent-emerald-400"
+                  className="mt-0.5 h-4 w-4 rounded border-slate-300 dark:border-violet-300/30 accent-violet-500 dark:accent-violet-400"
                 />
                 <div>
                   <div className="text-xs font-semibold text-slate-900 dark:text-white">Enable Server Auto-Engine</div>
@@ -322,7 +323,7 @@ export const ScheduleModal: React.FC<ScheduleModalProps> = ({
 
           {/* Strategy Scope */}
           {deployMode !== 'LOGIN_ONLY' && (
-            <div className="border-t border-blue-500/15 dark:border-slate-400/15 pt-4">
+            <div className="border-t border-violet-500/15 dark:border-violet-300/15 pt-4">
               <div className="mb-2.5 flex items-center justify-between">
                 <span className="text-[11px] font-medium uppercase tracking-wider text-slate-500 dark:text-slate-400">
                   Strategy Scope
@@ -333,7 +334,7 @@ export const ScheduleModal: React.FC<ScheduleModalProps> = ({
                     onClick={() => setAllStrategies(true)}
                     className={`rounded-md px-2.5 py-1 text-xs font-medium ${
                       allStrategies
-                        ? 'border border-emerald-500/45 bg-emerald-500/15 text-emerald-700 dark:border-emerald-400/40 dark:bg-emerald-400/15 dark:text-emerald-200'
+                        ? 'border border-violet-500/45 bg-violet-500/15 text-violet-700 dark:border-violet-400/40 dark:bg-violet-400/15 dark:text-violet-200'
                         : 'text-slate-500 hover:text-slate-900 dark:text-slate-400 dark:hover:text-white'
                     }`}
                   >
@@ -349,7 +350,7 @@ export const ScheduleModal: React.FC<ScheduleModalProps> = ({
                     }}
                     className={`rounded-md px-2.5 py-1 text-xs font-medium ${
                       !allStrategies
-                        ? 'border border-emerald-500/45 bg-emerald-500/15 text-emerald-700 dark:border-emerald-400/40 dark:bg-emerald-400/15 dark:text-emerald-200'
+                        ? 'border border-violet-500/45 bg-violet-500/15 text-violet-700 dark:border-violet-400/40 dark:bg-violet-400/15 dark:text-violet-200'
                         : 'text-slate-500 hover:text-slate-900 dark:text-slate-400 dark:hover:text-white'
                     }`}
                   >
@@ -359,7 +360,7 @@ export const ScheduleModal: React.FC<ScheduleModalProps> = ({
               </div>
 
               {!allStrategies && (
-                <div className="grid max-h-44 grid-cols-1 gap-1.5 overflow-y-auto rounded-xl border border-blue-500/15 bg-slate-100/85 dark:border-slate-400/15 dark:bg-[#050C1B]/65 p-2.5 sm:grid-cols-2">
+                <div className="grid max-h-44 grid-cols-1 gap-1.5 overflow-y-auto rounded-xl border border-violet-500/15 bg-slate-100/85 dark:border-violet-300/15 dark:bg-[#100D1B]/70 p-2.5 sm:grid-cols-2">
                   {strategies.map((st) => {
                     const checked = selectedSlugs.includes(st.slug);
                     return (
@@ -367,7 +368,7 @@ export const ScheduleModal: React.FC<ScheduleModalProps> = ({
                         key={st.slug}
                         className={`flex cursor-pointer items-center justify-between gap-2 rounded-lg border px-2.5 py-2 text-xs transition-colors ${
                           checked
-                            ? 'border-emerald-500/40 bg-emerald-500/12 text-slate-900 dark:border-emerald-400/35 dark:bg-emerald-400/10 dark:text-white'
+                            ? 'border-violet-500/40 bg-violet-500/12 text-slate-900 dark:border-violet-400/35 dark:bg-violet-400/12 dark:text-white'
                             : 'border-transparent text-slate-700 hover:bg-white/75 dark:text-slate-300 dark:hover:bg-white/[0.04]'
                         }`}
                       >
@@ -376,7 +377,7 @@ export const ScheduleModal: React.FC<ScheduleModalProps> = ({
                             type="checkbox"
                             checked={checked}
                             onChange={() => toggleStrategySlug(st.slug)}
-                            className="h-3.5 w-3.5 accent-emerald-500 dark:accent-emerald-400"
+                            className="h-3.5 w-3.5 accent-violet-500 dark:accent-violet-400"
                           />
                           <span className="truncate font-medium">{st.name}</span>
                         </span>
@@ -390,13 +391,13 @@ export const ScheduleModal: React.FC<ScheduleModalProps> = ({
           )}
 
           {/* Footer Actions */}
-          <div className="flex items-center justify-between gap-3 border-t border-blue-500/15 dark:border-slate-400/15 pt-4">
+          <div className="flex items-center justify-between gap-3 border-t border-violet-500/15 dark:border-violet-300/15 pt-4">
             <label className="flex cursor-pointer items-center gap-2 text-xs text-slate-700 dark:text-slate-300">
               <input
                 type="checkbox"
                 checked={enabled}
                 onChange={(e) => setEnabled(e.target.checked)}
-                className="h-4 w-4 accent-emerald-500 dark:accent-emerald-400"
+                className="h-4 w-4 accent-violet-500 dark:accent-violet-400"
               />
               <span>Switch schedule ON immediately</span>
             </label>
@@ -405,7 +406,7 @@ export const ScheduleModal: React.FC<ScheduleModalProps> = ({
               <button
                 type="button"
                 onClick={onClose}
-                className="rounded-lg border border-slate-300 bg-white/85 px-4 py-2 text-xs font-medium text-slate-700 shadow-xs hover:border-emerald-500/45 hover:text-slate-900 dark:border-slate-400/20 dark:bg-slate-900/50 dark:text-slate-300 dark:shadow-none dark:hover:text-white"
+                className="rounded-lg border border-slate-300 bg-white/85 px-4 py-2 text-xs font-medium text-slate-700 shadow-xs hover:border-violet-500/45 hover:text-slate-900 dark:border-violet-300/20 dark:bg-[#141022]/75 dark:text-slate-300 dark:shadow-none dark:hover:text-white"
               >
                 Cancel
               </button>

@@ -71,7 +71,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
 
   const renderAside = (isCompact: boolean) => (
     <aside
-      className={`glass-bar flex h-full flex-col border-r border-blue-500/15 dark:border-slate-400/15 transition-[width] duration-200 ${
+      className={`glass-bar flex h-full flex-col border-r border-violet-500/15 dark:border-violet-300/15 transition-[width] duration-200 ${
         isCompact ? 'w-[82px]' : 'w-56'
       }`}
     >
@@ -149,11 +149,11 @@ export const Sidebar: React.FC<SidebarProps> = ({
                   : 'gap-2.5 px-3 py-2 text-left'
               } rounded-xl font-medium transition-all whitespace-nowrap shrink-0 ${
                 isActive
-                  ? 'border border-emerald-500/35 bg-gradient-to-r from-emerald-500/18 via-teal-500/14 to-cyan-500/12 text-emerald-700 shadow-[inset_0_1px_0_rgba(255,255,255,0.85),0_4px_12px_-6px_rgba(16,185,129,0.35)] dark:border-emerald-400/35 dark:from-emerald-400/20 dark:via-teal-400/12 dark:to-cyan-400/10 dark:text-emerald-200 dark:shadow-[inset_0_1px_0_rgba(255,255,255,0.12)]'
-                  : 'border border-transparent text-slate-600 hover:bg-blue-500/[0.06] hover:text-slate-900 dark:text-slate-400 dark:hover:bg-white/[0.05] dark:hover:text-slate-100'
+                  ? 'border border-violet-500/40 bg-gradient-to-r from-violet-500/18 via-fuchsia-500/12 to-pink-500/12 text-violet-700 shadow-[inset_0_1px_0_rgba(255,255,255,0.85),0_4px_12px_-6px_rgba(139,92,246,0.35)] dark:border-violet-400/40 dark:from-violet-500/24 dark:via-fuchsia-500/14 dark:to-pink-500/12 dark:text-violet-200 dark:shadow-[inset_0_1px_0_rgba(255,255,255,0.12)]'
+                  : 'border border-transparent text-slate-600 hover:bg-violet-500/[0.06] hover:text-slate-900 dark:text-slate-400 dark:hover:bg-white/[0.05] dark:hover:text-slate-100'
               }`}
             >
-              <Icon className={`h-4 w-4 shrink-0 ${isActive ? 'text-emerald-600 dark:text-emerald-300' : 'text-slate-500 dark:text-slate-400'}`} />
+              <Icon className={`h-4 w-4 shrink-0 ${isActive ? 'text-violet-600 dark:text-violet-300' : 'text-slate-500 dark:text-slate-400'}`} />
               <span className={isCompact ? 'text-[10.5px] leading-tight' : 'text-[13px]'}>
                 {isCompact ? item.compactLabel || item.label : item.label}
               </span>
@@ -163,7 +163,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
       </nav>
 
       {/* Bottom Broker + Expand + Profile */}
-      <div className={`space-y-2 border-t border-blue-500/15 dark:border-slate-400/15 ${isCompact ? 'p-1.5' : 'p-2.5'}`}>
+      <div className={`space-y-2 border-t border-violet-500/15 dark:border-violet-300/15 ${isCompact ? 'p-1.5' : 'p-2.5'}`}>
         {isCompact ? (
           <>
             <button
@@ -171,7 +171,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
               onClick={() => setCollapsed(false)}
               aria-label="Expand sidebar"
               title="Expand sidebar"
-              className="flex w-full flex-col items-center justify-center gap-0.5 rounded-xl px-1 py-1.5 text-slate-500 dark:text-slate-400 hover:bg-blue-500/[0.06] dark:hover:bg-white/5 hover:text-slate-900 dark:hover:text-white"
+              className="flex w-full flex-col items-center justify-center gap-0.5 rounded-xl px-1 py-1.5 text-slate-500 dark:text-slate-400 hover:bg-violet-500/[0.06] dark:hover:bg-white/5 hover:text-slate-900 dark:hover:text-white"
             >
               <PanelLeftOpen className="h-3.5 w-3.5" />
               <span className="text-[10.5px] leading-tight">Expand</span>
@@ -190,11 +190,11 @@ export const Sidebar: React.FC<SidebarProps> = ({
                   : `Paper ${formatCompactINR(user.paper_capital)}`
               }
               aria-label="Broker connection"
-              className="glass-panel-subtle flex w-full flex-col items-center justify-center gap-0.5 rounded-xl px-1 py-1.5 hover:border-emerald-500/40 dark:hover:border-emerald-400/30"
+              className="glass-panel-subtle flex w-full flex-col items-center justify-center gap-0.5 rounded-xl px-1 py-1.5 hover:border-violet-500/40 dark:hover:border-violet-400/30"
             >
               <PlugZap
                 className={`h-3.5 w-3.5 ${
-                  isConnected ? 'text-emerald-600 dark:text-emerald-300' : isExpired ? 'text-amber-600 dark:text-amber-300' : 'text-sky-600 dark:text-sky-300'
+                  isConnected ? 'text-emerald-600 dark:text-emerald-300' : isExpired ? 'text-amber-600 dark:text-amber-300' : 'text-violet-600 dark:text-violet-300'
                 }`}
               />
               <span
@@ -224,7 +224,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
                 onNavigate('brokers');
                 onCloseMobile();
               }}
-              className="glass-panel-subtle w-full rounded-xl p-2.5 text-left transition-colors hover:border-emerald-500/40 dark:hover:border-emerald-400/30"
+              className="glass-panel-subtle w-full rounded-xl p-2.5 text-left transition-colors hover:border-violet-500/40 dark:hover:border-violet-400/30"
             >
               <div className="flex items-center justify-between gap-2">
                 <span className="truncate text-xs font-semibold text-slate-900 dark:text-slate-100">
@@ -248,12 +248,12 @@ export const Sidebar: React.FC<SidebarProps> = ({
                     {isConnected ? `${marginPct}%` : formatCompactINR(user.paper_capital)}
                   </span>
                 </div>
-                <div className="mt-1 h-1.5 w-full overflow-hidden rounded-full bg-slate-200 dark:bg-[#091326]">
+                <div className="mt-1 h-1.5 w-full overflow-hidden rounded-full bg-slate-200 dark:bg-[#141022]">
                   <div
                     className={`h-full rounded-full transition-all ${
                       isExpired
                         ? 'bg-gradient-to-r from-amber-500 to-amber-400'
-                        : 'bg-gradient-to-r from-emerald-500 via-teal-500 to-cyan-500 dark:from-emerald-400 dark:to-teal-300'
+                        : 'bg-gradient-to-r from-violet-500 via-fuchsia-500 to-pink-500 dark:from-violet-400 dark:to-pink-400'
                     }`}
                     style={{ width: `${isConnected ? Math.max(4, marginPct) : 100}%` }}
                   />
@@ -287,7 +287,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
       <div className="hidden h-screen shrink-0 lg:block">{renderAside(collapsed)}</div>
       {mobileOpen && (
         <div className="fixed inset-0 z-50 flex lg:hidden">
-          <div className="fixed inset-0 bg-slate-900/45 dark:bg-[#020612]/80 backdrop-blur-sm" onClick={onCloseMobile} />
+          <div className="fixed inset-0 bg-slate-900/45 dark:bg-[#05040A]/80 backdrop-blur-sm" onClick={onCloseMobile} />
           <div className="relative z-10 h-full">{renderAside(false)}</div>
         </div>
       )}

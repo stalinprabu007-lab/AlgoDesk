@@ -960,3 +960,232 @@ export function exportBacktestReportPdf(
 
   doc.save(`algodesk_${result.strategy_slug}_${result.period}_backtest_report.pdf`);
 }
+
+export interface Orb30mComparisonRow {
+  label: string;
+  trades: number;
+  winRate: number;
+  netPnl: number;
+  pf: number;
+  dd: number;
+  target: number;
+  trail: number;
+  sl: number;
+  cap: number;
+  winner?: boolean;
+}
+
+export const ORB30M_COMPARISON_DATA: {
+  '3M': Orb30mComparisonRow[];
+  '1M': Orb30mComparisonRow[];
+} = {
+  '3M': [
+    { label: 'Tight SL (12 pts) + Current Trail', trades: 80, winRate: 40.0, netPnl: 24907, pf: 1.36, dd: -24387, target: 11, trail: 5, sl: 21, cap: 12 },
+    { label: 'Tight SL (15 pts) + Current Trail', trades: 76, winRate: 42.1, netPnl: 27630, pf: 1.42, dd: -15807, target: 13, trail: 7, sl: 17, cap: 12 },
+    { label: 'Early BE (+15 -> BE+1, +24 -> Peak-12 +Stop)', trades: 61, winRate: 54.1, netPnl: 8404, pf: 1.16, dd: -13566, target: 10, trail: 15, sl: 12, cap: 12 },
+    { label: 'Early BE (+18 -> BE+2, +24 -> Peak-12)', trades: 69, winRate: 55.1, netPnl: 23950, pf: 1.42, dd: -11266, target: 12, trail: 15, sl: 10, cap: 12 },
+    { label: 'Current (Candle Low SL, +24 -> Peak-12)', trades: 67, winRate: 49.3, netPnl: 36449, pf: 1.60, dd: -14587, target: 17, trail: 7, sl: 11, cap: 14 },
+    { label: 'Late Trail (+26 -> Peak-12, Candle Low SL)', trades: 66, winRate: 48.5, netPnl: 37952, pf: 1.62, dd: -14587, target: 18, trail: 5, sl: 12, cap: 14 },
+    { label: 'SL 20 pts + Current Trail (+24 -> Peak-12)', trades: 57, winRate: 59.6, netPnl: 39577, pf: 1.64, dd: -17690, target: 20, trail: 8, sl: 21, cap: 0 },
+    { label: 'BEST: SL 20 pts + Trail @+26 (Peak-12)', trades: 56, winRate: 58.9, netPnl: 41080, pf: 1.66, dd: -17690, target: 21, trail: 7, sl: 21, cap: 0, winner: true },
+  ],
+  '1M': [
+    { label: 'Tight SL (12 pts) + Current Trail', trades: 30, winRate: 40.0, netPnl: 6272, pf: 1.24, dd: -8716, target: 7, trail: 4, sl: 12, cap: 6 },
+    { label: 'Tight SL (15 pts) + Current Trail', trades: 28, winRate: 42.9, netPnl: 9403, pf: 1.41, dd: -7470, target: 7, trail: 4, sl: 9, cap: 7 },
+    { label: 'Early BE (+15 -> BE+1, +24 -> Peak-12 +Stop)', trades: 23, winRate: 47.8, netPnl: -2380, pf: 0.89, dd: -8595, target: 4, trail: 6, sl: 6, cap: 6 },
+    { label: 'Early BE (+18 -> BE+2, +24 -> Peak-12)', trades: 26, winRate: 53.8, netPnl: 4183, pf: 1.19, dd: -7514, target: 5, trail: 8, sl: 6, cap: 6 },
+    { label: 'Current (Candle Low SL, +24 -> Peak-12)', trades: 25, winRate: 52.0, netPnl: 14617, pf: 1.68, dd: -7514, target: 8, trail: 4, sl: 6, cap: 6 },
+    { label: 'Late Trail (+26 -> Peak-12, Candle Low SL)', trades: 24, winRate: 50.0, netPnl: 15308, pf: 1.71, dd: -7514, target: 9, trail: 2, sl: 6, cap: 6 },
+    { label: 'SL 20 pts + Current Trail (+24 -> Peak-12)', trades: 20, winRate: 65.0, netPnl: 17331, pf: 1.92, dd: -8079, target: 8, trail: 4, sl: 7, cap: 0 },
+    { label: 'BEST: SL 20 pts + Trail @+26 (Peak-12)', trades: 19, winRate: 63.2, netPnl: 18023, pf: 1.96, dd: -8079, target: 9, trail: 2, sl: 7, cap: 0, winner: true },
+  ],
+};
+
+export function buildOrb30mComparisonPdfDoc(): jsPDF {
+  const doc = new jsPDF({ orientation: 'portrait', unit: 'pt', format: 'a4' });
+  const W = doc.internal.pageSize.getWidth();
+  const M = 32;
+  const CW = W - M * 2;
+  let y = 0;
+
+  doc.setFillColor(12, 18, 34);
+  doc.rect(0, 0, W, 82, 'F');
+  doc.setFillColor(16, 185, 129);
+  doc.rect(0, 80, W, 3, 'F');
+
+  doc.setTextColor(16, 185, 129);
+  doc.setFont('helvetica', 'bold');
+  doc.setFontSize(10);
+  doc.text('ALGODESK STRATEGY OPTIMIZATION REPORT', M, 26);
+
+  doc.setTextColor(255, 255, 255);
+  doc.setFontSize(18);
+  doc.text('ORB_30M: Stop-Loss & Trailing SL Comparison', M, 48);
+
+  doc.setTextColor(148, 163, 184);
+  doc.setFont('helvetica', 'normal');
+  doc.setFontSize(9.5);
+  doc.text(
+    'NIFTY 50  |  5m Timeframe  |  2 Lots (130 Qty)  |  +30 Pts Target  |  ITM1 (09:15 Close)  |  Max Daily Loss: Rs. 2,600',
+    M,
+    66
+  );
+
+  y = 98;
+
+  doc.setFillColor(236, 253, 245);
+  doc.setDrawColor(16, 185, 129);
+  doc.setLineWidth(1.2);
+  doc.roundedRect(M, y, CW, 76, 6, 6, 'FD');
+
+  doc.setTextColor(6, 95, 70);
+  doc.setFont('helvetica', 'bold');
+  doc.setFontSize(11.5);
+  doc.text('RECOMMENDED WINNER:  SL 20 pts  +  Trailing SL @ +26 pts (Peak - 12, min BE+2)', M + 12, y + 20);
+
+  doc.setTextColor(30, 41, 59);
+  doc.setFont('helvetica', 'normal');
+  doc.setFontSize(9);
+  doc.text('- 3-Month Net P&L: +Rs. 41,080 (vs +Rs. 36,449 current)   |   Win Rate: 58.9% (vs 49.3%)   |   Profit Factor: 1.66', M + 12, y + 38);
+  doc.text('- 1-Month Net P&L: +Rs. 18,023 (vs +Rs. 14,617 current)   |   Win Rate: 63.2% (vs 52.0%)   |   Profit Factor: 1.96', M + 12, y + 53);
+  doc.text('- 0 MAX_LOSS_CAP exits (down from 14)  |  1M TRAIL_SL hits halved (4 -> 2)  |  More +30 Targets (17 -> 21)', M + 12, y + 68);
+
+  y += 94;
+
+  const drawComparisonTable = (title: string, subtitle: string, rows: Orb30mComparisonRow[]) => {
+    doc.setTextColor(15, 23, 42);
+    doc.setFont('helvetica', 'bold');
+    doc.setFontSize(12);
+    doc.text(title, M, y);
+    doc.setTextColor(100, 116, 139);
+    doc.setFont('helvetica', 'normal');
+    doc.setFontSize(8.5);
+    doc.text(subtitle, M, y + 13);
+    y += 22;
+
+    const cols: Array<{ label: string; w: number; align: 'left' | 'right' }> = [
+      { label: 'Setup Variant', w: 205, align: 'left' },
+      { label: 'Trades', w: 36, align: 'right' },
+      { label: 'Win %', w: 40, align: 'right' },
+      { label: 'Net P&L', w: 66, align: 'right' },
+      { label: 'PF', w: 32, align: 'right' },
+      { label: 'Max DD', w: 58, align: 'right' },
+      { label: 'TGT', w: 26, align: 'right' },
+      { label: 'TRL', w: 24, align: 'right' },
+      { label: 'SL', w: 22, align: 'right' },
+      { label: 'CAP', w: 22, align: 'right' },
+    ];
+
+    doc.setFillColor(30, 41, 59);
+    doc.rect(M, y, CW, 20, 'F');
+    doc.setTextColor(255, 255, 255);
+    doc.setFont('helvetica', 'bold');
+    doc.setFontSize(8);
+
+    let cx = M;
+    for (const c of cols) {
+      if (c.align === 'left') doc.text(c.label, cx + 6, y + 13);
+      else doc.text(c.label, cx + c.w - 4, y + 13, { align: 'right' });
+      cx += c.w;
+    }
+    y += 20;
+
+    rows.forEach((r, idx) => {
+      const rowH = 19;
+      if (r.winner) {
+        doc.setFillColor(209, 250, 229);
+      } else if (idx % 2 === 1) {
+        doc.setFillColor(248, 250, 252);
+      } else {
+        doc.setFillColor(255, 255, 255);
+      }
+      doc.rect(M, y, CW, rowH, 'F');
+      doc.setDrawColor(226, 232, 240);
+      doc.setLineWidth(0.5);
+      doc.line(M, y + rowH, M + CW, y + rowH);
+
+      doc.setFont('helvetica', r.winner ? 'bold' : 'normal');
+      doc.setFontSize(8);
+
+      const vals = [
+        r.label,
+        String(r.trades),
+        `${r.winRate.toFixed(1)}%`,
+        formatPdfINR(r.netPnl, true),
+        r.pf.toFixed(2),
+        formatPdfINR(r.dd, false),
+        String(r.target),
+        String(r.trail),
+        String(r.sl),
+        String(r.cap),
+      ];
+
+      cx = M;
+      cols.forEach((c, i) => {
+        if (i === 3) {
+          doc.setTextColor(r.netPnl >= 0 ? 5 : 185, r.netPnl >= 0 ? 150 : 28, r.netPnl >= 0 ? 105 : 28);
+        } else if (i === 5) {
+          doc.setTextColor(185, 28, 28);
+        } else if (r.winner) {
+          doc.setTextColor(6, 78, 59);
+        } else {
+          doc.setTextColor(30, 41, 59);
+        }
+        if (c.align === 'left') doc.text(vals[i], cx + 6, y + 13);
+        else doc.text(vals[i], cx + c.w - 4, y + 13, { align: 'right' });
+        cx += c.w;
+      });
+      y += rowH;
+    });
+
+    y += 18;
+  };
+
+  drawComparisonTable(
+    '1. Three-Month Comparison (3M: 2026-09-11 to 2026-12-10)',
+    'TGT = Full +30 Target exits | TRL = Trailing SL exits | SL = Initial Stop-Loss | CAP = Rs. 2,600 Daily Cap exits',
+    ORB30M_COMPARISON_DATA['3M']
+  );
+  drawComparisonTable(
+    '2. One-Month Comparison (1M: 2026-11-11 to 2026-12-10)',
+    'Shows consistent outperformance of SL 20 pts + Trail @+26 on recent market structure',
+    ORB30M_COMPARISON_DATA['1M']
+  );
+
+  doc.setFillColor(248, 250, 252);
+  doc.setDrawColor(203, 213, 225);
+  doc.setLineWidth(0.8);
+  doc.roundedRect(M, y, CW, 122, 6, 6, 'FD');
+
+  doc.setTextColor(15, 23, 42);
+  doc.setFont('helvetica', 'bold');
+  doc.setFontSize(10.5);
+  doc.text('Key Findings & Why Tighter Trailing Hurts Profit', M + 12, y + 18);
+
+  doc.setFont('helvetica', 'normal');
+  doc.setFontSize(8.8);
+  doc.setTextColor(51, 65, 85);
+  const notes = [
+    '1. Why Tight SL (12-15 pts) or Early Breakeven (+15/+18 -> BE) fails: Nifty 5m option breakouts routinely pull back 15-18 pts',
+    '   before reaching +30. Moving SL early increases TRAIL_SL hits (from 7 up to 15) and cuts 3M net profit by 35% to 79%.',
+    '2. Why SL 20 pts beats Breakout Candle Low: Wide 25-35 pt candles trigger MAX_LOSS_CAP (Rs. 2,600) in one trade and lock',
+    '   out Trade #2 for the day. A 20 pt SL limits single-trade risk to Rs. 2,600 cleanly with 0 forced MAX_LOSS_CAP exits.',
+    '3. Why Trail @ +26 (Peak - 12, min BE+2) is optimal: Waiting until +26 lets normal option wicks complete to +30 Target',
+    '   while locking at least +14 pts (Peak 26 - 12 = +14) if momentum reverses right before +30.',
+  ];
+  notes.forEach((line, idx) => {
+    doc.text(line, M + 12, y + 36 + idx * 14);
+  });
+
+  doc.setTextColor(148, 163, 184);
+  doc.setFontSize(8);
+  doc.text('Generated by AlgoDesk Backtest Engine  |  Columns: PF = Profit Factor, Max DD = Maximum Drawdown', M, 818);
+
+  return doc;
+}
+
+export function exportOrb30mComparisonPdf(): void {
+  const doc = buildOrb30mComparisonPdfDoc();
+  doc.save('algodesk_orb30m_sl_comparison.pdf');
+}
+

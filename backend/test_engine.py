@@ -128,12 +128,6 @@ class TestGammaDeskPythonEngine(unittest.TestCase):
                         "orm_breakout_15m",
                         "nifty_breakout_bot",
                         "orb_30m",
-                        "renko_3_blocks_15m",
-                        "renko_2_blocks_15m",
-                        "renko_3_10_block_size",
-                        "renko_2_10_block_size",
-                        "renko_atr_5m",
-                        "sensex_renko_5_10_block_size",
                         "ema9_ema20_vwap_rsi_5m",
                         "bb_squeeze_breakout_5m",
                         "option_orb_retest_5m",
@@ -183,46 +177,50 @@ class TestGammaDeskPythonEngine(unittest.TestCase):
                 self.assertEqual(by_slug["nifty_breakout_bot"]["max_daily_loss"], 2600.0)
                 self.assertEqual(by_slug["nifty_breakout_bot"]["force_exit_time"], "15:10")
 
-                # ORB_30M: 1st 30m high (09:15-09:45), 5m breakout close -> next candle, SL=breakout low, TGT=+30
+                # ORB_30M: 1st 30m high (09:15-09:45), 5m breakout close -> next candle, SL=-20 pts, Trail @+26, TGT=+30
                 self.assertEqual(by_slug["orb_30m"]["name"], "ORB_30M")
                 self.assertEqual(by_slug["orb_30m"]["timeframe"], "5m")
                 self.assertEqual(by_slug["orb_30m"]["apply_on"], "BOTH")
                 self.assertEqual(by_slug["orb_30m"]["strike_mode"], "ITM1_915")
                 self.assertEqual(by_slug["orb_30m"]["lots"], 2)
                 self.assertEqual(by_slug["orb_30m"]["target_pts"], 30.0)
-                self.assertEqual(by_slug["orb_30m"]["sl_pts"], 0.0)
+                self.assertEqual(by_slug["orb_30m"]["sl_pts"], 20.0)
                 self.assertEqual(by_slug["orb_30m"]["max_daily_loss"], 2600.0)
                 self.assertEqual(by_slug["orb_30m"]["max_trades_per_day"], 2)
                 self.assertEqual(by_slug["orb_30m"]["force_exit_time"], "15:10")
 
-                # Renko strategies: 09:15 ITM1 CE & PE, target_pts=0 / sl_pts=0 (duplicates renko_3_blocks/renko_2_blocks removed)
-                for r_slug, r_name, r_tf in (
-                    ("renko_3_blocks_15m", "Renko 3 Blocks 15M", "15m"),
-                    ("renko_2_blocks_15m", "Renko 2 Blocks 15M", "15m"),
-                    ("renko_3_10_block_size", "Renko_3_10-Block Size", "5m"),
-                    ("renko_2_10_block_size", "Renko_2_10-Block Size", "5m"),
-                    ("renko_atr_5m", "Renko_ATR_5M", "5m"),
-                    ("sensex_renko_5_10_block_size", "SENSEX_Renko_5_10-Block Size", "5m"),
+                # Verify all Renko + deprecated slugs are in LEGACY_DEFAULT_SLUGS
+                for removed_slug in (
+                    "renko_3_blocks",
+                    "renko_2_blocks",
+                    "renko_3_blocks_15m",
+                    "renko_2_blocks_15m",
+                    "renko_3_10_block_size",
+                    "renko_2_10_block_size",
+                    "renko_atr_5m",
+                    "sensex_renko_5_10_block_size",
+                    "vwap_ema_pullback",
+                    "iron_condor_15d",
+                    "pdc_renko_atr_5m",
+                    "sensex_pdc_renko_atr_5m",
                 ):
-                    self.assertEqual(by_slug[r_slug]["name"], r_name)
-                    self.assertEqual(by_slug[r_slug]["timeframe"], r_tf)
-                    self.assertEqual(by_slug[r_slug]["apply_on"], "BOTH")
-                    self.assertEqual(by_slug[r_slug]["strike_mode"], "ITM1_915")
-                    self.assertEqual(by_slug[r_slug]["lots"], 2)
-                    self.assertEqual(by_slug[r_slug]["target_pts"], 0.0)
-                    self.assertEqual(by_slug[r_slug]["sl_pts"], 0.0)
-                    self.assertEqual(by_slug[r_slug]["max_daily_loss"], 2600.0)
-                    self.assertEqual(by_slug[r_slug]["force_exit_time"], "15:10")
-                self.assertIn("renko_3_blocks", db.LEGACY_DEFAULT_SLUGS)
-                self.assertIn("renko_2_blocks", db.LEGACY_DEFAULT_SLUGS)
-                self.assertIn("vwap_ema_pullback", db.LEGACY_DEFAULT_SLUGS)
-                self.assertIn("iron_condor_15d", db.LEGACY_DEFAULT_SLUGS)
-                self.assertIn("pdc_renko_atr_5m", db.LEGACY_DEFAULT_SLUGS)
-                self.assertIn("sensex_pdc_renko_atr_5m", db.LEGACY_DEFAULT_SLUGS)
+                    self.assertIn(removed_slug, db.LEGACY_DEFAULT_SLUGS)
+                    self.assertNotIn(removed_slug, by_slug)
 
-                # Verify legacy migration removes pre-existing legacy rows on init_db()
+                # Verify legacy migration removes pre-existing Renko/legacy rows on init_db()
                 ts_now = db.now_ist_iso()
-                for legacy_slug in ("vwap_ema_pullback", "iron_condor_15d", "pdc_renko_atr_5m", "sensex_pdc_renko_atr_5m"):
+                for legacy_slug in (
+                    "vwap_ema_pullback",
+                    "iron_condor_15d",
+                    "pdc_renko_atr_5m",
+                    "sensex_pdc_renko_atr_5m",
+                    "renko_3_blocks_15m",
+                    "renko_2_blocks_15m",
+                    "renko_3_10_block_size",
+                    "renko_2_10_block_size",
+                    "renko_atr_5m",
+                    "sensex_renko_5_10_block_size",
+                ):
                     conn.execute(
                         """
                         INSERT INTO strategies
@@ -237,7 +235,7 @@ class TestGammaDeskPythonEngine(unittest.TestCase):
                 conn.commit()
                 db.init_db()
                 rem_legacy = conn.execute(
-                    "SELECT slug FROM strategies WHERE user_id = ? AND slug IN ('vwap_ema_pullback', 'iron_condor_15d', 'pdc_renko_atr_5m', 'sensex_pdc_renko_atr_5m')",
+                    "SELECT slug FROM strategies WHERE user_id = ? AND slug IN ('vwap_ema_pullback', 'iron_condor_15d', 'pdc_renko_atr_5m', 'sensex_pdc_renko_atr_5m', 'renko_3_blocks_15m', 'renko_2_blocks_15m', 'renko_3_10_block_size', 'renko_2_10_block_size', 'renko_atr_5m', 'sensex_renko_5_10_block_size')",
                     (created["user"]["id"],),
                 ).fetchall()
                 self.assertEqual(rem_legacy, [])
@@ -554,229 +552,86 @@ def evaluate_signal(option_candles, indicators, params):
             finally:
                 conn.close()
 
-    def test_renko_3_blocks_entry_and_red_close_target_sl_and_cap(self):
-        from unittest import mock
-        import engine
-
-        # Verify 10-pt Renko brick generation and 3 continuous green -> 4th block BUY signal
-        bars = [
-            {"ts": 1, "time": "09:15", "hhmm": "09:15", "date": "2026-11-27", "open": 100.0, "high": 104.0, "low": 99.0, "close": 102.0, "volume": 500},
-            {"ts": 2, "time": "09:20", "hhmm": "09:20", "date": "2026-11-27", "open": 102.0, "high": 112.0, "low": 101.0, "close": 111.0, "volume": 600},
-            {"ts": 3, "time": "09:25", "hhmm": "09:25", "date": "2026-11-27", "open": 111.0, "high": 122.0, "low": 110.0, "close": 121.0, "volume": 700},
-            {"ts": 4, "time": "09:30", "hhmm": "09:30", "date": "2026-11-27", "open": 121.0, "high": 133.0, "low": 120.0, "close": 131.0, "volume": 800},
-            {"ts": 5, "time": "09:35", "hhmm": "09:35", "date": "2026-11-27", "open": 131.0, "high": 144.0, "low": 130.0, "close": 141.0, "volume": 800},
-            {"ts": 6, "time": "09:40", "hhmm": "09:40", "date": "2026-11-27", "open": 141.0, "high": 141.0, "low": 118.0, "close": 119.0, "volume": 900},
-        ]
-        bricks = market_data.compute_renko_bricks(bars, 10.0)
-        green_bricks = [b for b in bricks if b["dir"] == 1]
-        red_bricks = [b for b in bricks if b["dir"] == -1]
-        self.assertGreaterEqual(len(green_bricks), 3)
-        self.assertGreaterEqual(len(red_bricks), 1)
-        self.assertEqual(red_bricks[-1]["bar_idx"], 5)
-
-        inds = market_data.compute_option_indicators(bars, None)
-        # Renko 2 Blocks 15M enters on 2nd green block (bar 2); Renko_2_10 & Renko 3 Blocks 15M enter on 3rd (bar 3); Renko_3_10 enters on 4th (bar 4)
-        self.assertIsNone(market_data.evaluate_option_strategy("renko_2_blocks_15m", bars, 1, inds))
-        sig_r2_15m = market_data.evaluate_option_strategy("renko_2_blocks_15m", bars, 2, inds)
-        self.assertIsNotNone(sig_r2_15m)
-        self.assertEqual(sig_r2_15m["side"], "BUY")
-        self.assertIn("2 continuous 10pt Green", sig_r2_15m["reason"])
-
-        self.assertIsNone(market_data.evaluate_option_strategy("renko_2_10_block_size", bars, 2, inds))
-        sig_r2_10 = market_data.evaluate_option_strategy("renko_2_10_block_size", bars, 3, inds)
-        self.assertIsNotNone(sig_r2_10)
-        self.assertEqual(sig_r2_10["side"], "BUY")
-        self.assertIn("2 continuous 10pt Green", sig_r2_10["reason"])
-
-        self.assertIsNone(market_data.evaluate_option_strategy("renko_3_blocks_15m", bars, 2, inds))
-        sig_r3_15m = market_data.evaluate_option_strategy("renko_3_blocks_15m", bars, 3, inds)
-        self.assertIsNotNone(sig_r3_15m)
-        self.assertEqual(sig_r3_15m["side"], "BUY")
-        self.assertIn("3 continuous 10pt Green", sig_r3_15m["reason"])
-
-        self.assertIsNone(market_data.evaluate_option_strategy("renko_3_10_block_size", bars, 3, inds))
-        sig_r3_10 = market_data.evaluate_option_strategy("renko_3_10_block_size", bars, 4, inds)
-        self.assertIsNotNone(sig_r3_10)
-        self.assertEqual(sig_r3_10["side"], "BUY")
-        self.assertIn("3 continuous 10pt Green", sig_r3_10["reason"])
-
-        # Verify backtest: continuous green bricks -> buy entry -> rallies higher -> 1st red close above entry exits as TARGET & stops day
-        sess_date = "2026-11-27"
-        spot_renko_win = [
-            {"ts": 1, "time": f"{sess_date} 09:15", "date": sess_date, "open": 24000.0, "high": 24005.0, "low": 23995.0, "close": 24000.0, "volume": 100},
-            {"ts": 2, "time": f"{sess_date} 09:20", "date": sess_date, "open": 24000.0, "high": 24025.0, "low": 24000.0, "close": 24022.0, "volume": 100},
-            {"ts": 3, "time": f"{sess_date} 09:25", "date": sess_date, "open": 24022.0, "high": 24045.0, "low": 24020.0, "close": 24042.0, "volume": 100},
-            {"ts": 4, "time": f"{sess_date} 09:30", "date": sess_date, "open": 24042.0, "high": 24068.0, "low": 24040.0, "close": 24065.0, "volume": 100},
-            {"ts": 5, "time": f"{sess_date} 09:35", "date": sess_date, "open": 24065.0, "high": 24095.0, "low": 24065.0, "close": 24090.0, "volume": 200},
-            {"ts": 6, "time": f"{sess_date} 09:40", "date": sess_date, "open": 24090.0, "high": 24170.0, "low": 24090.0, "close": 24165.0, "volume": 200},
-            {"ts": 7, "time": f"{sess_date} 09:45", "date": sess_date, "open": 24165.0, "high": 24165.0, "low": 24114.0, "close": 24118.0, "volume": 200},
-            {"ts": 8, "time": f"{sess_date} 13:20", "date": sess_date, "open": 24118.0, "high": 24190.0, "low": 24115.0, "close": 24185.0, "volume": 200},
-        ]
-        vix_bars = [{"ts": 1, "time": sess_date, "date": sess_date, "open": 14.0, "high": 14.0, "low": 14.0, "close": 14.0, "volume": 0}]
-        with mock.patch.object(
-            market_data,
-            "fetch_yahoo_chart",
-            side_effect=lambda sym, interval="5m", range_str="1mo", ttl_seconds=60: (
-                {"price": 14.0, "candles": vix_bars} if sym == "^INDIAVIX" else {"price": spot_renko_win[-1]["close"], "candles": spot_renko_win}
-            ),
-        ):
-            bt_win = market_data.run_backtest(
-                strategy_slug="renko_3_10_block_size",
-                index_symbol="NIFTY",
-                period="1M",
-                target_pts=0.0,
-                sl_pts=0.0,
-                lots=2,
-                max_trades_per_day=2,
-                max_daily_loss=2600.0,
-                apply_on="CE",
-            )
-            bt_r2 = market_data.run_backtest(
-                strategy_slug="renko_2_10_block_size",
-                index_symbol="NIFTY",
-                period="1M",
-                target_pts=0.0,
-                sl_pts=0.0,
-                lots=2,
-                max_trades_per_day=2,
-                max_daily_loss=2600.0,
-                apply_on="CE",
-            )
-            bt_r3_15m = market_data.run_backtest(
-                strategy_slug="renko_3_blocks_15m",
-                index_symbol="NIFTY",
-                period="1M",
-                target_pts=0.0,
-                sl_pts=0.0,
-                lots=2,
-                max_trades_per_day=2,
-                max_daily_loss=2600.0,
-                apply_on="CE",
-                timeframe="15m",
-            )
-            bt_r2_15m = market_data.run_backtest(
-                strategy_slug="renko_2_blocks_15m",
-                index_symbol="NIFTY",
-                period="1M",
-                target_pts=0.0,
-                sl_pts=0.0,
-                lots=2,
-                max_trades_per_day=2,
-                max_daily_loss=2600.0,
-                apply_on="CE",
-                timeframe="15m",
-            )
-        self.assertEqual(len(bt_win["trades"]), 1)
-        self.assertEqual(bt_win["trades"][0]["reason"], "TARGET")
-        self.assertEqual(bt_win["trades"][0]["target"], 0.0)
-        self.assertEqual(bt_win["trades"][0]["sl"], 0.0)
-        self.assertGreater(bt_win["trades"][0]["pnl"], 0.0)
-
-        self.assertEqual(len(bt_r2["trades"]), 1)
-        self.assertEqual(bt_r2["trades"][0]["reason"], "TARGET")
-        self.assertEqual(bt_r2["trades"][0]["target"], 0.0)
-        self.assertEqual(bt_r2["trades"][0]["sl"], 0.0)
-        self.assertGreater(bt_r2["trades"][0]["pnl"], 0.0)
-        # Renko_2_10 enters earlier than Renko_3_10 on the same rally
-        self.assertLessEqual(bt_r2["trades"][0]["entry_time"], bt_win["trades"][0]["entry_time"])
-
-        self.assertEqual(len(bt_r3_15m["trades"]), 1)
-        self.assertEqual(bt_r3_15m["trades"][0]["reason"], "TARGET")
-        self.assertEqual(len(bt_r2_15m["trades"]), 1)
-        self.assertEqual(bt_r2_15m["trades"][0]["reason"], "TARGET")
-        self.assertLess(bt_r2_15m["trades"][0]["entry_time"], bt_r3_15m["trades"][0]["entry_time"])
-
-        # Verify engine._mark_to_market_paper_positions preserves target=0/sl=0 and exits on red block close
+    def test_legacy_renko_strategies_removed_while_preserving_positions_history(self):
+        orig_db = db.DB_PATH
         with tempfile.TemporaryDirectory() as tmp:
-            db.DB_PATH = os.path.join(tmp, "renko.db")
+            db.DB_PATH = os.path.join(tmp, "legacy_cleanup.db")
             db.init_db()
-            created = db.create_user("renko@gammadesk.in", "Renko User", "Secret123!")
+            created = db.create_user("renko_hist@gammadesk.in", "Legacy User", "Secret123!")
             uid = created["user"]["id"]
             conn = db.get_conn()
-            snap = {"tickers": {"NIFTY": {"price": 24350.0}, "SENSEX": {"price": 80000.0}, "INDIAVIX": {"price": 14.0}}}
             try:
-                # Verify existing-user migration removes EMA/PDL + duplicate renko_3_blocks/renko_2_blocks and provisions SENSEX strategies
                 ts_now = db.now_ist_iso()
                 conn.execute("UPDATE strategies SET name = 'ORB Breakout' WHERE user_id = ? AND slug = 'orb_breakout'", (uid,))
                 conn.execute("UPDATE strategies SET name = 'ORM breakout 15mins' WHERE user_id = ? AND slug = 'orm_breakout_15m'", (uid,))
+                for legacy_slug in (
+                    "ema_crossover_vwap",
+                    "prev_day_hl",
+                    "renko_3_blocks",
+                    "renko_2_blocks",
+                    "renko_3_blocks_15m",
+                    "renko_2_blocks_15m",
+                    "renko_3_10_block_size",
+                    "renko_2_10_block_size",
+                    "renko_atr_5m",
+                    "sensex_renko_5_10_block_size",
+                ):
+                    conn.execute(
+                        "INSERT INTO strategies (user_id, slug, name, index_symbol, filename, description, mode, lots, timeframe, created_at, updated_at) VALUES (?, ?, ?, 'NIFTY', ?, 'legacy', 'PAPER', 2, '5m', ?, ?)",
+                        (uid, legacy_slug, legacy_slug, f"{legacy_slug}.py", ts_now, ts_now),
+                    )
+                # Preserve past trade history for removed Renko strategies
                 conn.execute(
-                    "INSERT INTO strategies (user_id, slug, name, index_symbol, filename, description, mode, lots, timeframe, created_at, updated_at) VALUES (?, 'ema_crossover_vwap', 'EMA Crossover+VWAP', 'NIFTY', 'ema_crossover_vwap.py', 'legacy', 'PAPER', 1, '5m', ?, ?)",
-                    (uid, ts_now, ts_now),
+                    """
+                    INSERT INTO positions
+                    (user_id, strategy_slug, broker_code, mode, contract_symbol, index_symbol, strike, option_type, qty, entry_price, target_price, sl_price, ltp, entry_time, exit_price, exit_time, exit_reason, realized_pnl, status, session_date, created_at)
+                    VALUES (?, 'renko_3_10_block_size', 'paper', 'PAPER', 'NIFTY 25950 PE', 'NIFTY', 25950, 'PE', 130, 182.31, 0.0, 0.0, 204.33, '10:06', 204.33, '10:35', 'TARGET', 2863.0, 'CLOSED', '2026-12-08', ?)
+                    """,
+                    (uid, ts_now),
                 )
                 conn.execute(
-                    "INSERT INTO strategies (user_id, slug, name, index_symbol, filename, description, mode, lots, timeframe, created_at, updated_at) VALUES (?, 'prev_day_hl', 'Previous Day High & Low', 'NIFTY', 'prev_day_hl.py', 'legacy', 'PAPER', 1, '5m', ?, ?)",
-                    (uid, ts_now, ts_now),
-                )
-                conn.execute(
-                    "INSERT INTO strategies (user_id, slug, name, index_symbol, filename, description, mode, lots, timeframe, created_at, updated_at) VALUES (?, 'renko_3_blocks', 'Renko 3 Blocks', 'NIFTY', 'renko_3_blocks.py', 'legacy', 'PAPER', 2, '5m', ?, ?)",
-                    (uid, ts_now, ts_now),
-                )
-                conn.execute(
-                    "INSERT INTO strategies (user_id, slug, name, index_symbol, filename, description, mode, lots, timeframe, created_at, updated_at) VALUES (?, 'renko_2_blocks', 'Renko 2 Blocks', 'NIFTY', 'renko_2_blocks.py', 'legacy', 'PAPER', 2, '5m', ?, ?)",
+                    """
+                    INSERT INTO schedules
+                    (user_id, name, time_hhmm, weekdays_json, enabled, auto_daily_login, deploy_mode, strategy_slugs_json, enable_auto_engine, created_at, updated_at)
+                    VALUES (?, 'Morning', '09:10', '["MON"]', 1, 1, 'PAPER', '["orb_30m","renko_atr_5m","sensex_renko_5_10_block_size"]', 1, ?, ?)
+                    """,
                     (uid, ts_now, ts_now),
                 )
                 conn.commit()
+
                 db.init_db()
                 migrated_rows = {
                     r["slug"]: r["name"]
                     for r in conn.execute("SELECT slug, name FROM strategies WHERE user_id = ?", (uid,)).fetchall()
                 }
-                self.assertNotIn("ema_crossover_vwap", migrated_rows)
-                self.assertNotIn("prev_day_hl", migrated_rows)
-                self.assertNotIn("renko_3_blocks", migrated_rows)
-                self.assertNotIn("renko_2_blocks", migrated_rows)
                 self.assertEqual(migrated_rows["orb_breakout"], "ORB Breakout 5M")
                 self.assertEqual(migrated_rows["orm_breakout_15m"], "ORB Breakout 15M")
-                self.assertEqual(migrated_rows["renko_3_blocks_15m"], "Renko 3 Blocks 15M")
-                self.assertEqual(migrated_rows["renko_2_blocks_15m"], "Renko 2 Blocks 15M")
-                self.assertEqual(migrated_rows["sensex_renko_5_10_block_size"], "SENSEX_Renko_5_10-Block Size")
-                self.assertNotIn("pdc_renko_atr_5m", migrated_rows)
-                self.assertNotIn("sensex_pdc_renko_atr_5m", migrated_rows)
-
-                with mock.patch.object(market_data, "get_live_market_snapshot", return_value=snap):
-                    engine._place_order_core(
-                        conn,
-                        uid,
-                        {
-                            "mode": "PAPER",
-                            "strategy_slug": "renko_2_10_block_size",
-                            "index_symbol": "NIFTY",
-                            "strike": 24350,
-                            "option_type": "CE",
-                            "side": "BUY",
-                            "order_type": "LIMIT",
-                            "limit_buffer": 0.50,
-                            "lots": 2,
-                            "target_pts": 0.0,
-                            "sl_pts": 0.0,
-                        },
-                    )
-                open_pos = conn.execute("SELECT target_price, sl_price, entry_price FROM positions WHERE user_id = ?", (uid,)).fetchone()
-                self.assertEqual(open_pos["target_price"], 0.0)
-                self.assertEqual(open_pos["sl_price"], 0.0)
-
-                fake_opt_bars = {
-                    "session_date": db.now_ist().strftime("%Y-%m-%d"),
-                    "candles": [
-                        {"ts": 1, "time": "09:15", "hhmm": "09:15", "date": "2026-11-27", "open": 100.0, "high": 102.0, "low": 99.0, "close": 101.0, "volume": 100},
-                        {"ts": 2, "time": "09:20", "hhmm": "09:20", "date": "2026-11-27", "open": 101.0, "high": 112.0, "low": 101.0, "close": 111.0, "volume": 100},
-                        {"ts": 3, "time": "09:25", "hhmm": "09:25", "date": "2026-11-27", "open": 111.0, "high": 122.0, "low": 111.0, "close": 121.0, "volume": 100},
-                        {"ts": 4, "time": "09:30", "hhmm": "09:30", "date": "2026-11-27", "open": 121.0, "high": 133.0, "low": 120.0, "close": 131.0, "volume": 100},
-                        {"ts": 5, "time": "23:50", "hhmm": "23:50", "date": "2026-11-27", "open": 131.0, "high": 145.0, "low": 131.0, "close": 142.0, "volume": 100},
-                        {"ts": 6, "time": "23:55", "hhmm": "23:55", "date": "2026-11-27", "open": 142.0, "high": 142.0, "low": 115.0, "close": 118.0, "volume": 100},
-                    ]
-                }
-                # Patch entry_time so fake 23:55 red brick occurs after entry_time, and spot slightly above entry -> TARGET (safe on expiry mornings)
-                conn.execute("UPDATE positions SET entry_time = '09:30', entry_price = 20.0 WHERE user_id = ?", (uid,))
-                with mock.patch.object(market_data, "get_live_market_snapshot", return_value=snap), mock.patch.object(
-                    market_data, "get_option_ohlc_candles", return_value=fake_opt_bars
+                for removed in (
+                    "ema_crossover_vwap",
+                    "prev_day_hl",
+                    "renko_3_blocks",
+                    "renko_2_blocks",
+                    "renko_3_blocks_15m",
+                    "renko_2_blocks_15m",
+                    "renko_3_10_block_size",
+                    "renko_2_10_block_size",
+                    "renko_atr_5m",
+                    "sensex_renko_5_10_block_size",
+                    "pdc_renko_atr_5m",
+                    "sensex_pdc_renko_atr_5m",
                 ):
-                    engine._mark_to_market_paper_positions(conn, uid)
-                closed_pos = conn.execute("SELECT status, exit_reason FROM positions WHERE user_id = ?", (uid,)).fetchone()
-                self.assertEqual(closed_pos["status"], "CLOSED")
-                self.assertEqual(closed_pos["exit_reason"], "TARGET")
+                    self.assertNotIn(removed, migrated_rows)
+
+                sched = conn.execute("SELECT strategy_slugs_json FROM schedules WHERE user_id = ?", (uid,)).fetchone()
+                self.assertEqual(json.loads(sched["strategy_slugs_json"]), ["orb_30m"])
+
+                hist = conn.execute("SELECT strategy_slug, realized_pnl FROM positions WHERE user_id = ?", (uid,)).fetchall()
+                self.assertEqual(len(hist), 1)
+                self.assertEqual(hist[0]["strategy_slug"], "renko_3_10_block_size")
+                self.assertEqual(hist[0]["realized_pnl"], 2863.0)
             finally:
                 conn.close()
+                db.DB_PATH = orig_db
 
     def test_scrip_master_resolution_binary_tick_and_candle_cache(self):
         import struct
@@ -1729,13 +1584,11 @@ def evaluate_signal(option_candles, indicators, params):
                 market_data._CACHE.clear()
                 market_data._AO_FAIL_COOLDOWN.clear()
 
-    def test_renko_bar0_surge_and_strict_930_orb_and_boundary_cache(self) -> None:
+    def test_strict_930_orb_and_boundary_cache(self) -> None:
         from datetime import datetime
         from unittest import mock
 
         today_str = "2026-12-02"
-        # 1. Replicate NIFTY 08 DEC 25700 PUT chart: 09:15 bar surges +74 pts (132 -> 206, 7 green Renko bricks inside bar 0),
-        # followed by consolidation (09:20..09:40) without closing above 09:30 high (234.45).
         bars_5m = [
             {"ts": int(datetime(2026, 12, 2, 9, 15, tzinfo=market_data.IST).timestamp()), "time": "09:15", "hhmm": "09:15", "date": today_str, "open": 132.0, "high": 214.0, "low": 132.0, "close": 206.0, "volume": 15000},
             {"ts": int(datetime(2026, 12, 2, 9, 20, tzinfo=market_data.IST).timestamp()), "time": "09:20", "hhmm": "09:20", "date": today_str, "open": 205.0, "high": 223.0, "low": 198.0, "close": 208.0, "volume": 12000},
@@ -1747,23 +1600,12 @@ def evaluate_signal(option_candles, indicators, params):
         inds_5m = market_data.compute_option_indicators(bars_5m, None)
         self.assertEqual(inds_5m["orb_930_high"], 234.45)
 
-        # ALL 4 Renko strategies MUST trigger immediately on bar 0 AND when allow_active_streak=True at bar 5
-        for slug in ("renko_2_10_block_size", "renko_3_10_block_size", "renko_2_blocks_15m", "renko_3_blocks_15m"):
-            sig_bar0 = market_data.evaluate_option_strategy(slug, bars_5m, 0, inds_5m)
-            self.assertIsNotNone(sig_bar0, f"{slug} should trigger on bar_idx == 0 surge")
-            self.assertIsNone(market_data.evaluate_option_strategy(slug, bars_5m, 5, inds_5m, params={"allow_active_streak": False}))
-            sig_active = market_data.evaluate_option_strategy(slug, bars_5m, 5, inds_5m, params={"allow_active_streak": True})
-            self.assertIsNotNone(sig_active, f"{slug} should catch ongoing active green streak when allow_active_streak=True")
-
-        # Live scan for 5m & 15m Renko must NOT fire at 09:16 / 09:19 while bar 0 is unclosed;
-        # 5m strategies trigger cleanly after 09:20 close, while 15m strategies wait until 09:30 close.
-        one_bar_15m = [bars_5m[0]]
-        chart_pe_15m = {
+        chart_pe_930 = {
             "index_symbol": "NIFTY",
             "contract_symbol": "NIFTY 25700 PE",
             "strike": 25700,
             "option_type": "PE",
-            "interval": "15m",
+            "interval": "5m",
             "range": "1d",
             "anchor_hhmm": "09:15",
             "session_date": today_str,
@@ -1774,58 +1616,10 @@ def evaluate_signal(option_candles, indicators, params):
             "itm1_ce": 25650,
             "itm1_pe": 25700,
             "vix": 16.0,
-            "indicators": {"pdh": 140.0, "pdl": 100.0, "orb_915_high": 214.0, "orb_930_high": None},
-            "candles": one_bar_15m,
+            "indicators": {"pdh": 140.0, "pdl": 100.0, "orb_915_high": 214.0, "orb_930_high": 234.45},
+            "candles": bars_5m,
             "prev_candles": [],
         }
-        with mock.patch.object(market_data, "get_option_ohlc_candles", return_value=chart_pe_15m):
-            for slug, tf in (
-                ("renko_2_10_block_size", "5m"),
-                ("renko_3_10_block_size", "5m"),
-                ("renko_2_blocks_15m", "15m"),
-                ("renko_3_blocks_15m", "15m"),
-            ):
-                res_unclosed = market_data.scan_live_option_signals(
-                    slug,
-                    "NIFTY",
-                    apply_on="PE",
-                    timeframe=tf,
-                    params={"allow_active_streak": True},
-                    now_dt=datetime(2026, 12, 2, 9, 19, 10, tzinfo=market_data.IST),
-                )
-                self.assertFalse(res_unclosed["triggered"], f"Live scan for {slug} must ignore unclosed bar at 09:19:10")
-
-            for slug, tf, expected_920 in (
-                ("renko_2_10_block_size", "5m", True),
-                ("renko_3_10_block_size", "5m", True),
-                ("renko_2_blocks_15m", "15m", False),
-                ("renko_3_blocks_15m", "15m", False),
-            ):
-                res_920 = market_data.scan_live_option_signals(
-                    slug,
-                    "NIFTY",
-                    apply_on="PE",
-                    timeframe=tf,
-                    params={"allow_active_streak": True},
-                    now_dt=datetime(2026, 12, 2, 9, 20, 5, tzinfo=market_data.IST),
-                )
-                self.assertEqual(res_920["triggered"], expected_920, f"Unexpected 09:20:05 trigger for {slug}")
-
-            for slug in ("renko_2_blocks_15m", "renko_3_blocks_15m"):
-                res_930 = market_data.scan_live_option_signals(
-                    slug,
-                    "NIFTY",
-                    apply_on="PE",
-                    timeframe="15m",
-                    params={"allow_active_streak": True},
-                    now_dt=datetime(2026, 12, 2, 9, 30, 5, tzinfo=market_data.IST),
-                )
-                self.assertTrue(res_930["triggered"], f"Live scan for {slug} should trigger after 09:30 close")
-
-        # 2. Verify nifty_breakout_bot does NOT falsely enter when 09:30 high (234.45) is never closed above
-        chart_pe_930 = dict(chart_pe_15m)
-        chart_pe_930["interval"] = "5m"
-        chart_pe_930["candles"] = bars_5m
         with mock.patch.object(market_data, "get_option_ohlc_candles", return_value=chart_pe_930):
             res_930_false = market_data.scan_live_option_signals(
                 "nifty_breakout_bot",
@@ -1836,7 +1630,6 @@ def evaluate_signal(option_candles, indicators, params):
             )
             self.assertFalse(res_930_false["triggered"])
 
-        # Missing 09:30 bar in live hours must NOT guess bar[3]
         bars_missing_930 = [b for b in bars_5m if b["hhmm"] != "09:30"] + [
             {"ts": int(datetime(2026, 12, 2, 9, 45, tzinfo=market_data.IST).timestamp()), "time": "09:45", "hhmm": "09:45", "date": today_str, "open": 225.0, "high": 240.0, "low": 224.0, "close": 238.0, "volume": 9000}
         ]
@@ -1852,7 +1645,6 @@ def evaluate_signal(option_candles, indicators, params):
             )
             self.assertFalse(res_missing["triggered"])
 
-        # 3. Verify intraday candle cache invalidates immediately across a 5m bar boundary
         market_data._CACHE.clear()
         market_data._CACHE_BUCKETS.clear()
         calls = {"count": 0}
@@ -1877,209 +1669,14 @@ def evaluate_signal(option_candles, indicators, params):
             fc, "NFO", "48211", interval="5m", range_str="1d", ttl_seconds=60,
             now_dt=datetime(2026, 12, 2, 9, 34, 55, tzinfo=market_data.IST),
         )
-        self.assertEqual(calls["count"], 1)  # same 5m bar bucket -> cache hit
+        self.assertEqual(calls["count"], 1)
         market_data.fetch_angelone_candles(
             fc, "NFO", "48211", interval="5m", range_str="1d", ttl_seconds=60,
             now_dt=datetime(2026, 12, 2, 9, 35, 0, tzinfo=market_data.IST),
         )
-        self.assertEqual(calls["count"], 2)  # new 5m bar boundary -> cache bypassed immediately!
+        self.assertEqual(calls["count"], 2)
 
-    def test_renko_3_10_and_2_10_block_size_strategies(self) -> None:
-        from unittest import mock
-
-        # Build step-by-step 10pt Renko green bricks: bar 0=0 bricks, bar 1=1G, bar 2=2G, bar 3=3G, bar 4=4G, bar 5=Red reversal
-        bars = [
-            {"ts": 1, "time": "09:15", "hhmm": "09:15", "date": "2026-12-02", "open": 100.0, "high": 104.0, "low": 99.0, "close": 102.0, "volume": 500},
-            {"ts": 2, "time": "09:20", "hhmm": "09:20", "date": "2026-12-02", "open": 102.0, "high": 112.0, "low": 101.0, "close": 111.0, "volume": 600},
-            {"ts": 3, "time": "09:25", "hhmm": "09:25", "date": "2026-12-02", "open": 111.0, "high": 122.0, "low": 110.0, "close": 121.0, "volume": 700},
-            {"ts": 4, "time": "09:30", "hhmm": "09:30", "date": "2026-12-02", "open": 121.0, "high": 133.0, "low": 120.0, "close": 131.0, "volume": 800},
-            {"ts": 5, "time": "09:35", "hhmm": "09:35", "date": "2026-12-02", "open": 131.0, "high": 144.0, "low": 130.0, "close": 141.0, "volume": 800},
-            {"ts": 6, "time": "09:40", "hhmm": "09:40", "date": "2026-12-02", "open": 141.0, "high": 141.0, "low": 118.0, "close": 119.0, "volume": 900},
-        ]
-        inds = market_data.compute_option_indicators(bars, None)
-
-        # Renko_2_10-Block Size: continuous 2 green blocks -> 3rd green block entry (bar 3)
-        self.assertIsNone(market_data.evaluate_option_strategy("renko_2_10_block_size", bars, 1, inds))
-        self.assertIsNone(market_data.evaluate_option_strategy("renko_2_10_block_size", bars, 2, inds))
-        sig_2_10 = market_data.evaluate_option_strategy("renko_2_10_block_size", bars, 3, inds)
-        self.assertIsNotNone(sig_2_10)
-        self.assertEqual(sig_2_10["side"], "BUY")
-        self.assertIn("3rd green block entry", sig_2_10["reason"])
-
-        # Renko_3_10-Block Size: continuous 3 green blocks -> 4th green block entry (bar 4)
-        self.assertIsNone(market_data.evaluate_option_strategy("renko_3_10_block_size", bars, 2, inds))
-        self.assertIsNone(market_data.evaluate_option_strategy("renko_3_10_block_size", bars, 3, inds))
-        sig_3_10 = market_data.evaluate_option_strategy("renko_3_10_block_size", bars, 4, inds)
-        self.assertIsNotNone(sig_3_10)
-        self.assertEqual(sig_3_10["side"], "BUY")
-        self.assertIn("4th green block entry", sig_3_10["reason"])
-
-        # Backtest verifies dynamic Red-block-close Target/SL exit on both new strategies
-        sess_date = "2026-12-02"
-        spot_renko = [
-            {"ts": 1, "time": f"{sess_date} 09:15", "date": sess_date, "open": 24000.0, "high": 24005.0, "low": 23995.0, "close": 24000.0, "volume": 100},
-            {"ts": 2, "time": f"{sess_date} 09:20", "date": sess_date, "open": 24000.0, "high": 24025.0, "low": 24000.0, "close": 24022.0, "volume": 100},
-            {"ts": 3, "time": f"{sess_date} 09:25", "date": sess_date, "open": 24022.0, "high": 24045.0, "low": 24020.0, "close": 24042.0, "volume": 100},
-            {"ts": 4, "time": f"{sess_date} 09:30", "date": sess_date, "open": 24042.0, "high": 24068.0, "low": 24040.0, "close": 24065.0, "volume": 100},
-            {"ts": 5, "time": f"{sess_date} 09:35", "date": sess_date, "open": 24065.0, "high": 24135.0, "low": 24065.0, "close": 24130.0, "volume": 200},
-            {"ts": 6, "time": f"{sess_date} 09:40", "date": sess_date, "open": 24130.0, "high": 24132.0, "low": 24050.0, "close": 24060.0, "volume": 200},
-            {"ts": 7, "time": f"{sess_date} 13:20", "date": sess_date, "open": 24060.0, "high": 24100.0, "low": 24050.0, "close": 24080.0, "volume": 200},
-        ]
-        vix_bars = [{"ts": 1, "time": sess_date, "date": sess_date, "open": 14.0, "high": 14.0, "low": 14.0, "close": 14.0, "volume": 0}]
-        with mock.patch.object(
-            market_data,
-            "fetch_yahoo_chart",
-            side_effect=lambda sym, interval="5m", range_str="1mo", ttl_seconds=60: (
-                {"price": 14.0, "candles": vix_bars} if sym == "^INDIAVIX" else {"price": spot_renko[-1]["close"], "candles": spot_renko}
-            ),
-        ):
-            bt_2_10 = market_data.run_backtest(
-                strategy_slug="renko_2_10_block_size",
-                index_symbol="NIFTY",
-                period="1M",
-                target_pts=0.0,
-                sl_pts=0.0,
-                lots=2,
-                apply_on="CE",
-            )
-            bt_3_10 = market_data.run_backtest(
-                strategy_slug="renko_3_10_block_size",
-                index_symbol="NIFTY",
-                period="1M",
-                target_pts=0.0,
-                sl_pts=0.0,
-                lots=2,
-                apply_on="CE",
-            )
-        self.assertEqual(len(bt_2_10["trades"]), 1)
-        self.assertEqual(bt_2_10["trades"][0]["target"], 0.0)
-        self.assertEqual(bt_2_10["trades"][0]["sl"], 0.0)
-        self.assertEqual(len(bt_3_10["trades"]), 1)
-        self.assertEqual(bt_3_10["trades"][0]["target"], 0.0)
-        self.assertEqual(bt_3_10["trades"][0]["sl"], 0.0)
-        self.assertLessEqual(bt_2_10["trades"][0]["entry_time"], bt_3_10["trades"][0]["entry_time"])
-
-    def test_renko_atr_5m_and_pdc_renko_atr_5m_strategies(self) -> None:
-        from unittest import mock
-
-        # Build 15 previous-day 5m option bars closing RED (open 140.0 -> close 110.0) with ~5pt true range (ATR14 ~= 5.0)
-        prev_red_bars = []
-        for idx_i in range(15):
-            o_px = 140.0 - (idx_i * 2.0)
-            c_px = 140.0 - ((idx_i + 1) * 2.0)
-            prev_red_bars.append(
-                {
-                    "ts": 100 + idx_i,
-                    "time": f"09:{15 + idx_i:02d}",
-                    "hhmm": f"09:{15 + idx_i:02d}",
-                    "date": "2026-12-01",
-                    "open": o_px,
-                    "high": o_px + 2.0,
-                    "low": c_px - 1.0,
-                    "close": c_px,
-                    "volume": 500,
-                }
-            )
-        prev_green_bars = [dict(b, open=110.0 + i * 2.0, close=112.0 + i * 2.0, high=114.0 + i * 2.0, low=109.0 + i * 2.0) for i, b in enumerate(prev_red_bars)]
-
-        # Current day bars carrying forward Traditional Renko RED close (brick_low=110, brick_high=115, trend=-1):
-        # 2x reversal (+10pt to >=120) creates 1st Green brick (115->120) at bar 2, 2nd (120->125) at bar 3,
-        # 3rd (125->130) at bar 4, 4th (130->135) at bar 5, and Red reversal at bar 6.
-        cur_bars = [
-            {"ts": 201, "time": "09:15", "hhmm": "09:15", "date": "2026-12-02", "open": 110.0, "high": 113.0, "low": 109.0, "close": 111.0, "volume": 500},
-            {"ts": 202, "time": "09:20", "hhmm": "09:20", "date": "2026-12-02", "open": 111.0, "high": 117.0, "low": 110.0, "close": 116.0, "volume": 600},
-            {"ts": 203, "time": "09:25", "hhmm": "09:25", "date": "2026-12-02", "open": 116.0, "high": 122.0, "low": 115.0, "close": 121.0, "volume": 700},
-            {"ts": 204, "time": "09:30", "hhmm": "09:30", "date": "2026-12-02", "open": 121.0, "high": 127.0, "low": 120.0, "close": 126.0, "volume": 800},
-            {"ts": 205, "time": "09:35", "hhmm": "09:35", "date": "2026-12-02", "open": 126.0, "high": 132.0, "low": 125.0, "close": 131.0, "volume": 800},
-            {"ts": 206, "time": "09:40", "hhmm": "09:40", "date": "2026-12-02", "open": 131.0, "high": 137.0, "low": 130.0, "close": 136.0, "volume": 850},
-            {"ts": 207, "time": "09:45", "hhmm": "09:45", "date": "2026-12-02", "open": 136.0, "high": 136.0, "low": 114.0, "close": 115.0, "volume": 900},
-        ]
-
-        inds_red_prev = market_data.compute_option_indicators(cur_bars, prev_red_bars)
-        self.assertTrue(inds_red_prev["prev_day_red"])
-        self.assertAlmostEqual(inds_red_prev["renko_atr_brick_size"], 5.0, delta=0.5)
-
-        # Renko_ATR_5M: 3 continuous green ATR14 blocks -> 4th green block entry (bar 5, NOT bar 4)
-        self.assertIsNone(market_data.evaluate_option_strategy("renko_atr_5m", cur_bars, 3, inds_red_prev))
-        self.assertIsNone(market_data.evaluate_option_strategy("renko_atr_5m", cur_bars, 4, inds_red_prev))
-        sig_atr = market_data.evaluate_option_strategy("renko_atr_5m", cur_bars, 5, inds_red_prev)
-        self.assertIsNotNone(sig_atr)
-        self.assertEqual(sig_atr["side"], "BUY")
-        self.assertIn("4th green block entry", sig_atr["reason"])
-
-        # PDC_Renko_ATR_5M: Prev day RED + Current day 1st block GREEN (bar 2) -> Buy 2nd block (bar 3)
-        self.assertIsNone(market_data.evaluate_option_strategy("pdc_renko_atr_5m", cur_bars, 2, inds_red_prev))
-        sig_pdc = market_data.evaluate_option_strategy("pdc_renko_atr_5m", cur_bars, 3, inds_red_prev)
-        self.assertIsNotNone(sig_pdc)
-        self.assertEqual(sig_pdc["side"], "BUY")
-        self.assertIn("Buy 2nd green block", sig_pdc["reason"])
-
-        # Must NOT trigger PDC_Renko_ATR_5M if previous day closed GREEN
-        inds_green_prev = market_data.compute_option_indicators(cur_bars, prev_green_bars)
-        self.assertFalse(inds_green_prev["prev_day_red"])
-        self.assertIsNone(market_data.evaluate_option_strategy("pdc_renko_atr_5m", cur_bars, 3, inds_green_prev))
-
-        # Must NOT trigger PDC_Renko_ATR_5M if current day's very 1st Renko block was RED (even if it turns green later)
-        cur_first_red = [
-            {"ts": 301, "time": "09:15", "hhmm": "09:15", "date": "2026-12-02", "open": 110.0, "high": 111.0, "low": 103.0, "close": 104.0, "volume": 500},
-            {"ts": 302, "time": "09:20", "hhmm": "09:20", "date": "2026-12-02", "open": 104.0, "high": 116.0, "low": 104.0, "close": 115.0, "volume": 600},
-            {"ts": 303, "time": "09:25", "hhmm": "09:25", "date": "2026-12-02", "open": 115.0, "high": 122.0, "low": 115.0, "close": 121.0, "volume": 700},
-            {"ts": 304, "time": "09:30", "hhmm": "09:30", "date": "2026-12-02", "open": 121.0, "high": 128.0, "low": 120.0, "close": 127.0, "volume": 700},
-        ]
-        inds_first_red = market_data.compute_option_indicators(cur_first_red, prev_red_bars)
-        today_first_red_bricks = [b for b in inds_first_red["renko_atr_bricks"] if b["bar_idx"] >= 0]
-        self.assertEqual(today_first_red_bricks[0]["dir"], -1)
-        self.assertIsNone(market_data.evaluate_option_strategy("pdc_renko_atr_5m", cur_first_red, 3, inds_first_red))
-
-        # Verify 2-day backtest & MTM ATR14 red-block exit
-        d1, d2 = "2026-12-01", "2026-12-02"
-        spot_2d = []
-        for idx_i in range(16):
-            sp = 24250.0 - (idx_i * 15.0)
-            spot_2d.append({"ts": 10 + idx_i, "time": f"{d1} 09:{15 + idx_i:02d}", "date": d1, "open": sp + 8.0, "high": sp + 12.0, "low": sp - 5.0, "close": sp, "volume": 100})
-        spot_2d.extend([
-            {"ts": 50, "time": f"{d2} 09:15", "date": d2, "open": 24095.0, "high": 24105.0, "low": 24090.0, "close": 24100.0, "volume": 100},
-            {"ts": 51, "time": f"{d2} 09:20", "date": d2, "open": 24100.0, "high": 24135.0, "low": 24098.0, "close": 24130.0, "volume": 100},
-            {"ts": 52, "time": f"{d2} 09:25", "date": d2, "open": 24130.0, "high": 24168.0, "low": 24128.0, "close": 24162.0, "volume": 100},
-            {"ts": 53, "time": f"{d2} 09:30", "date": d2, "open": 24162.0, "high": 24198.0, "low": 24160.0, "close": 24195.0, "volume": 100},
-            {"ts": 54, "time": f"{d2} 09:35", "date": d2, "open": 24195.0, "high": 24230.0, "low": 24192.0, "close": 24225.0, "volume": 100},
-            {"ts": 55, "time": f"{d2} 09:40", "date": d2, "open": 24225.0, "high": 24225.0, "low": 24050.0, "close": 24060.0, "volume": 200},
-        ])
-        vix_2d = [{"ts": 1, "time": d1, "date": d1, "open": 14.0, "high": 14.0, "low": 14.0, "close": 14.0, "volume": 0}]
-        with mock.patch.object(
-            market_data,
-            "fetch_yahoo_chart",
-            side_effect=lambda sym, interval="5m", range_str="1mo", ttl_seconds=60: (
-                {"price": 14.0, "candles": vix_2d} if sym == "^INDIAVIX" else {"price": spot_2d[-1]["close"], "candles": spot_2d}
-            ),
-        ):
-            bt_atr = market_data.run_backtest(
-                strategy_slug="renko_atr_5m",
-                index_symbol="NIFTY",
-                period="1M",
-                target_pts=0.0,
-                sl_pts=0.0,
-                lots=2,
-                apply_on="CE",
-            )
-            bt_pdc = market_data.run_backtest(
-                strategy_slug="pdc_renko_atr_5m",
-                index_symbol="NIFTY",
-                period="1M",
-                target_pts=0.0,
-                sl_pts=0.0,
-                lots=2,
-                apply_on="CE",
-            )
-        self.assertGreaterEqual(len(bt_atr["trades"]), 1)
-        self.assertEqual(bt_atr["trades"][0]["target"], 0.0)
-        self.assertEqual(bt_atr["trades"][0]["sl"], 0.0)
-        self.assertEqual(len(bt_pdc["trades"]), 1)
-        self.assertEqual(bt_pdc["trades"][0]["date"], d2)
-        self.assertEqual(bt_pdc["trades"][0]["target"], 0.0)
-        self.assertEqual(bt_pdc["trades"][0]["sl"], 0.0)
-
-    def test_live_trade_tick_rounding_reconcile_and_renko_atr_execution(self) -> None:
+    def test_live_trade_tick_rounding_reconcile_and_orb30_execution(self) -> None:
         from unittest import mock
 
         orig_db = db.DB_PATH
@@ -2131,24 +1728,18 @@ def evaluate_signal(option_candles, indicators, params):
                     """,
                     (ts_now, uid),
                 )
-                conn.execute(
-                    "UPDATE strategies SET mode = 'LIVE' WHERE user_id = ? AND slug IN ('renko_atr_5m', 'pdc_renko_atr_5m')",
-                    (uid,),
-                )
-                conn.execute(
-                    "UPDATE strategies SET mode = 'PAUSED' WHERE user_id = ? AND slug NOT IN ('renko_atr_5m')",
-                    (uid,),
-                )
+                conn.execute("UPDATE strategies SET mode = 'LIVE' WHERE user_id = ? AND slug = 'orb_30m'", (uid,))
+                conn.execute("UPDATE strategies SET mode = 'PAUSED' WHERE user_id = ? AND slug != 'orb_30m'", (uid,))
                 conn.commit()
 
-                # 1. Verify LIVE auto-engine entry on renko_atr_5m rounds limit price to 0.05 tick
+                # 1. Verify LIVE auto-engine entry on orb_30m rounds limit price to 0.05 tick
                 scan_payload = {
                     "triggered": True,
                     "chosen": {
                         "option_type": "CE",
                         "strike": 25650,
                         "contract_symbol": "NIFTY 25650 CE",
-                        "reason": "3 continuous ATR14 (5.00pt) Green Renko blocks -> 4th green block entry",
+                        "reason": "5m close > 30m High",
                         "strength": 20.0,
                         "ltp": 226.13,
                     },
@@ -2162,7 +1753,7 @@ def evaluate_signal(option_candles, indicators, params):
                 ), mock.patch.object(
                     brokers.AngelOneClient, "place_order", fake_place
                 ):
-                    placed = engine._run_auto_engine_cycle(conn, uid, "09:40", today_str, True)
+                    placed = engine._run_auto_engine_cycle(conn, uid, "09:50", today_str, True)
                 self.assertEqual(placed, 1)
                 self.assertEqual(len(placed_orders), 1)
                 self.assertEqual(placed_orders[0]["side"], "BUY")
@@ -2170,29 +1761,21 @@ def evaluate_signal(option_candles, indicators, params):
                 # 226.13 + _live_aggressive_buffer(226.13)=3.39 -> 229.52 -> rounded to 0.05 tick = 229.50
                 self.assertEqual(placed_orders[0]["price"], 229.50)
 
-                # 2. Verify MTM red-block exit triggers LIVE SELL with aggressive marketable limit & 0.05 tick rounding
-                conn.execute("UPDATE positions SET entry_time = '09:40' WHERE user_id = ? AND mode = 'LIVE'", (uid,))
+                # 2. Verify MTM target exit triggers LIVE SELL with aggressive marketable limit & 0.05 tick rounding
+                conn.execute("UPDATE positions SET entry_time = '09:50' WHERE user_id = ? AND mode = 'LIVE'", (uid,))
                 conn.commit()
-                red_bars = [
-                    {"ts": 1, "time": "09:15", "hhmm": "09:15", "date": today_str, "open": 210.0, "high": 227.0, "low": 209.0, "close": 226.0, "volume": 100},
-                    {"ts": 2, "time": "09:45", "hhmm": "09:45", "date": today_str, "open": 226.0, "high": 226.0, "low": 214.0, "close": 215.0, "volume": 100},
-                ]
                 with mock.patch.object(brokers, "instrument_master", tmp_master), mock.patch.object(
-                    live_feed.live_stream, "get_option_ltp", return_value=(220.33, "angelone_ws")
+                    live_feed.live_stream, "get_option_ltp", return_value=(256.33, "angelone_ws")
                 ), mock.patch.object(
                     market_data, "is_indian_market_open", return_value=(True, "Market open")
-                ), mock.patch.object(
-                    market_data,
-                    "get_option_ohlc_candles",
-                    return_value={"session_date": today_str, "candles": red_bars, "indicators": {"renko_atr_brick_size": 5.0}},
                 ), mock.patch.object(
                     brokers.AngelOneClient, "place_order", fake_place
                 ):
                     engine._mark_to_market_paper_positions(conn, uid)
                 self.assertEqual(len(placed_orders), 2)
                 self.assertEqual(placed_orders[1]["side"], "SELL")
-                # 220.33 - _live_aggressive_buffer(220.33)=3.30 -> 217.03 -> rounded to 0.05 tick = 217.05
-                self.assertEqual(placed_orders[1]["price"], 217.05)
+                # Target hit at target_p=256.13 -> 256.13 - _live_aggressive_buffer(256.13)=3.84 -> 252.29 -> rounded to 0.05 tick = 252.30
+                self.assertEqual(placed_orders[1]["price"], 252.30)
                 pos_closed = conn.execute("SELECT status FROM positions WHERE user_id = ? AND mode = 'LIVE'", (uid,)).fetchone()
                 self.assertEqual(pos_closed["status"], "CLOSED")
 
@@ -2367,7 +1950,7 @@ def evaluate_signal(option_candles, indicators, params):
                 ).fetchone()
                 self.assertEqual(pos["entry_price"], 210.0)
                 self.assertEqual(pos["target_price"], 240.0)
-                self.assertEqual(pos["sl_price"], 198.25)
+                self.assertEqual(pos["sl_price"], 190.0)
             finally:
                 conn.close()
                 db.DB_PATH = orig_db
@@ -2595,13 +2178,13 @@ def evaluate_signal(option_candles, indicators, params):
                     )
                     self.assertFalse(scan_blocked["triggered"])
 
-                # Seed open Renko position @ 212.0 while live LTP is 208.0 and verify BS fallback does NOT close it as SL
+                # Seed open ORB position @ 212.0 (target 232, SL 202) while live LTP is 208.0 and verify MTM leaves it OPEN
                 ts_now = db.now_ist_iso()
                 conn.execute(
                     """
                     INSERT INTO positions
                     (user_id, strategy_slug, broker_code, mode, contract_symbol, index_symbol, strike, option_type, qty, entry_price, target_price, sl_price, ltp, entry_time, status, session_date, created_at)
-                    VALUES (?, 'renko_2_10_block_size', 'paper', 'PAPER', 'NIFTY 25800 PE', 'NIFTY', 25800, 'PE', 130, 212.0, 0.0, 0.0, 208.0, '09:35', 'OPEN', ?, ?)
+                    VALUES (?, 'orb_breakout', 'paper', 'PAPER', 'NIFTY 25800 PE', 'NIFTY', 25800, 'PE', 130, 212.0, 232.0, 202.0, 208.0, '09:35', 'OPEN', ?, ?)
                     """,
                     (uid, today_str, ts_now),
                 )
@@ -2616,7 +2199,7 @@ def evaluate_signal(option_candles, indicators, params):
                     db, "now_ist", return_value=datetime.strptime(f"{today_str} 09:42:00", "%Y-%m-%d %H:%M:%S").replace(tzinfo=market_data.IST)
                 ):
                     engine._mark_to_market_paper_positions(conn, uid)
-                pos_still_open = conn.execute("SELECT status, ltp FROM positions WHERE user_id = ? AND strategy_slug = 'renko_2_10_block_size'", (uid,)).fetchone()
+                pos_still_open = conn.execute("SELECT status, ltp FROM positions WHERE user_id = ? AND strategy_slug = 'orb_breakout'", (uid,)).fetchone()
                 self.assertEqual(pos_still_open["status"], "OPEN")
                 self.assertEqual(pos_still_open["ltp"], 208.0)
             finally:
@@ -2626,7 +2209,7 @@ def evaluate_signal(option_candles, indicators, params):
                 market_data._LAST_GOOD_AO_CANDLES.clear()
                 market_data._LAST_GOOD_OPT_SESSIONS.clear()
 
-    def test_strict_orb_915_high_no_same_candle_reentry_and_closed_renko_mtm(self) -> None:
+    def test_strict_orb_915_high_and_no_same_candle_reentry(self) -> None:
         from datetime import datetime
         from unittest import mock
 
@@ -2685,51 +2268,6 @@ def evaluate_signal(option_candles, indicators, params):
                     self.assertEqual(engine._run_auto_engine_cycle(conn, uid, "09:46", today_str, True), 0)
                     self.assertEqual(engine._run_auto_engine_cycle(conn, uid, "09:59", today_str, True), 0)
                     self.assertEqual(engine._run_auto_engine_cycle(conn, uid, "10:00", today_str, True), 1)
-
-                # 3. Forming unclosed candle dip must NOT trigger Renko exit during market hours until candle closes
-                conn.execute(
-                    """
-                    INSERT INTO positions
-                    (user_id, strategy_slug, broker_code, mode, contract_symbol, index_symbol, strike, option_type, qty, entry_price, target_price, sl_price, ltp, entry_time, status, session_date, created_at)
-                    VALUES (?, 'renko_2_10_block_size', 'paper', 'PAPER', 'NIFTY 25800 PE', 'NIFTY', 25800, 'PE', 130, 212.0, 0.0, 0.0, 208.0, '09:43', 'OPEN', ?, ?)
-                    """,
-                    (uid, today_str, ts_now),
-                )
-                conn.commit()
-                bars_forming = [
-                    {"ts": int(datetime.strptime(f"{today_str} 09:15", "%Y-%m-%d %H:%M").replace(tzinfo=market_data.IST).timestamp()), "time": "09:15", "hhmm": "09:15", "date": today_str, "open": 190.0, "high": 205.0, "low": 188.0, "close": 201.0, "volume": 100},
-                    {"ts": int(datetime.strptime(f"{today_str} 09:35", "%Y-%m-%d %H:%M").replace(tzinfo=market_data.IST).timestamp()), "time": "09:35", "hhmm": "09:35", "date": today_str, "open": 201.0, "high": 212.0, "low": 200.0, "close": 211.0, "volume": 100},
-                    {"ts": int(datetime.strptime(f"{today_str} 09:40", "%Y-%m-%d %H:%M").replace(tzinfo=market_data.IST).timestamp()), "time": "09:40", "hhmm": "09:40", "date": today_str, "open": 211.0, "high": 225.0, "low": 210.0, "close": 222.0, "volume": 100},
-                    # Unclosed 09:45 forming bar dipping to 199 (brick reversal <=200, unrealized -₹1,690 inside -₹2,600 cap) -> MUST wait until 09:50 close!
-                    {"ts": int(datetime.strptime(f"{today_str} 09:45", "%Y-%m-%d %H:%M").replace(tzinfo=market_data.IST).timestamp()), "time": "09:45", "hhmm": "09:45", "date": today_str, "open": 222.0, "high": 222.0, "low": 198.0, "close": 199.0, "volume": 100},
-                ]
-                with mock.patch.object(
-                    live_feed.live_stream, "get_option_ltp", return_value=(199.0, "angelone_ws")
-                ), mock.patch.object(
-                    market_data, "is_indian_market_open", return_value=(True, "Market open")
-                ), mock.patch.object(
-                    market_data, "get_option_ohlc_candles", return_value={"session_date": today_str, "data_source": "angelone_option_candles", "candles": bars_forming}
-                ), mock.patch.object(
-                    db, "now_ist", return_value=datetime.strptime(f"{today_str} 09:46:30", "%Y-%m-%d %H:%M:%S").replace(tzinfo=market_data.IST)
-                ):
-                    engine._mark_to_market_paper_positions(conn, uid)
-                r_open = conn.execute("SELECT status FROM positions WHERE user_id = ? AND strategy_slug = 'renko_2_10_block_size' ORDER BY id DESC LIMIT 1", (uid,)).fetchone()
-                self.assertEqual(r_open["status"], "OPEN")
-
-                # Once 09:45 bar closes (09:50:05 IST) with red brick -> exits cleanly as SL
-                with mock.patch.object(
-                    live_feed.live_stream, "get_option_ltp", return_value=(199.0, "angelone_ws")
-                ), mock.patch.object(
-                    market_data, "is_indian_market_open", return_value=(True, "Market open")
-                ), mock.patch.object(
-                    market_data, "get_option_ohlc_candles", return_value={"session_date": today_str, "data_source": "angelone_option_candles", "candles": bars_forming}
-                ), mock.patch.object(
-                    db, "now_ist", return_value=datetime.strptime(f"{today_str} 09:50:05", "%Y-%m-%d %H:%M:%S").replace(tzinfo=market_data.IST)
-                ):
-                    engine._mark_to_market_paper_positions(conn, uid)
-                r_closed = conn.execute("SELECT status, exit_reason FROM positions WHERE user_id = ? AND strategy_slug = 'renko_2_10_block_size' ORDER BY id DESC LIMIT 1", (uid,)).fetchone()
-                self.assertEqual(r_closed["status"], "CLOSED")
-                self.assertEqual(r_closed["exit_reason"], "SL")
             finally:
                 conn.close()
                 db.DB_PATH = orig_db
@@ -2775,7 +2313,7 @@ def evaluate_signal(option_candles, indicators, params):
                 # Put ALL low-id strategies in PAPER and only a higher-id strategy (orb_30m) in LIVE
                 conn.execute("UPDATE strategies SET mode = 'PAUSED' WHERE user_id = ?", (uid,))
                 conn.execute(
-                    "UPDATE strategies SET mode = 'PAPER' WHERE user_id = ? AND slug IN ('orb_breakout', 'orm_breakout_15m', 'renko_2_10_block_size')",
+                    "UPDATE strategies SET mode = 'PAPER' WHERE user_id = ? AND slug IN ('orb_breakout', 'orm_breakout_15m', 'nifty_breakout_bot')",
                     (uid,),
                 )
                 conn.execute(
@@ -2957,40 +2495,15 @@ def evaluate_signal(option_candles, indicators, params):
             finally:
                 db.DB_PATH = orig_db
 
-        # 3. Verify run_backtest selects ITM2 / ITM3 contract symbols on SENSEX_Renko_5_10-Block Size (5 green -> 6th entry)
+        # 3. Verify run_backtest selects ITM2 / ITM3 contract symbols cleanly on SENSEX ORB Breakout
         sess_date = "2026-11-27"
-        prev_date = "2026-11-26"
         spot_sensex_rally = [
             {"ts": 100, "time": f"{sess_date} 09:15", "date": sess_date, "open": 80140.0, "high": 80150.0, "low": 80135.0, "close": 80140.0, "volume": 100},
-            {"ts": 101, "time": f"{sess_date} 09:20", "date": sess_date, "open": 80140.0, "high": 80165.0, "low": 80138.0, "close": 80162.0, "volume": 100},
-            {"ts": 102, "time": f"{sess_date} 09:25", "date": sess_date, "open": 80162.0, "high": 80190.0, "low": 80160.0, "close": 80185.0, "volume": 100},
-            {"ts": 103, "time": f"{sess_date} 09:30", "date": sess_date, "open": 80185.0, "high": 80212.0, "low": 80182.0, "close": 80208.0, "volume": 100},
-            {"ts": 104, "time": f"{sess_date} 09:35", "date": sess_date, "open": 80208.0, "high": 80235.0, "low": 80205.0, "close": 80232.0, "volume": 100},
-            {"ts": 105, "time": f"{sess_date} 09:40", "date": sess_date, "open": 80232.0, "high": 80260.0, "low": 80230.0, "close": 80258.0, "volume": 100},
-            {"ts": 106, "time": f"{sess_date} 09:45", "date": sess_date, "open": 80258.0, "high": 80325.0, "low": 80255.0, "close": 80320.0, "volume": 200},
-            {"ts": 107, "time": f"{sess_date} 09:50", "date": sess_date, "open": 80320.0, "high": 80400.0, "low": 80318.0, "close": 80395.0, "volume": 200},
-            {"ts": 108, "time": f"{sess_date} 09:55", "date": sess_date, "open": 80395.0, "high": 80395.0, "low": 80350.0, "close": 80352.0, "volume": 200},
+            {"ts": 101, "time": f"{sess_date} 09:20", "date": sess_date, "open": 80140.0, "high": 80175.0, "low": 80138.0, "close": 80172.0, "volume": 150},
+            {"ts": 102, "time": f"{sess_date} 09:25", "date": sess_date, "open": 80172.0, "high": 80260.0, "low": 80170.0, "close": 80250.0, "volume": 200},
+            {"ts": 103, "time": f"{sess_date} 09:30", "date": sess_date, "open": 80250.0, "high": 80320.0, "low": 80240.0, "close": 80310.0, "volume": 200},
         ]
         vix_bars = [{"ts": 1, "time": sess_date, "date": sess_date, "open": 14.0, "high": 14.0, "low": 14.0, "close": 14.0, "volume": 0}]
-
-        # Unit test: SENSEX_Renko_5_10-Block Size MUST wait until 6th continuous green 10-pt block (reject 3rd/4th/5th)
-        opt_6_blocks = [
-            {"ts": 1, "time": "09:15", "hhmm": "09:15", "date": sess_date, "open": 200.0, "high": 204.0, "low": 198.0, "close": 201.0, "volume": 100},
-            {"ts": 2, "time": "09:20", "hhmm": "09:20", "date": sess_date, "open": 201.0, "high": 212.0, "low": 201.0, "close": 211.0, "volume": 100},
-            {"ts": 3, "time": "09:25", "hhmm": "09:25", "date": sess_date, "open": 211.0, "high": 223.0, "low": 210.0, "close": 221.0, "volume": 100},
-            {"ts": 4, "time": "09:30", "hhmm": "09:30", "date": sess_date, "open": 221.0, "high": 233.0, "low": 220.0, "close": 231.0, "volume": 100},
-            {"ts": 5, "time": "09:35", "hhmm": "09:35", "date": sess_date, "open": 231.0, "high": 243.0, "low": 230.0, "close": 241.0, "volume": 100},
-            {"ts": 6, "time": "09:40", "hhmm": "09:40", "date": sess_date, "open": 241.0, "high": 253.0, "low": 240.0, "close": 251.0, "volume": 100},
-            {"ts": 7, "time": "09:45", "hhmm": "09:45", "date": sess_date, "open": 251.0, "high": 265.0, "low": 250.0, "close": 262.0, "volume": 100},
-        ]
-        inds_s5 = market_data.compute_option_indicators(opt_6_blocks, None)
-        self.assertIsNone(market_data.evaluate_option_strategy("sensex_renko_5_10_block_size", opt_6_blocks, 3, inds_s5))
-        self.assertIsNone(market_data.evaluate_option_strategy("sensex_renko_5_10_block_size", opt_6_blocks, 4, inds_s5))
-        self.assertIsNone(market_data.evaluate_option_strategy("sensex_renko_5_10_block_size", opt_6_blocks, 5, inds_s5))
-        sig_s5 = market_data.evaluate_option_strategy("sensex_renko_5_10_block_size", opt_6_blocks, 6, inds_s5)
-        self.assertIsNotNone(sig_s5)
-        self.assertEqual(sig_s5["side"], "BUY")
-        self.assertIn("5 continuous 10pt Green Renko blocks -> 6th green block entry", sig_s5["reason"])
 
         with mock.patch.object(
             market_data,
@@ -2999,142 +2512,37 @@ def evaluate_signal(option_candles, indicators, params):
                 {"price": 14.0, "candles": vix_bars} if sym == "^INDIAVIX" else {"price": spot_sensex_rally[-1]["close"], "candles": spot_sensex_rally}
             ),
         ):
-            bt_s5_itm2 = market_data.run_backtest(
-                strategy_slug="sensex_renko_5_10_block_size",
+            bt_s_itm2 = market_data.run_backtest(
+                strategy_slug="orb_breakout",
                 index_symbol="SENSEX",
                 period="1M",
-                target_pts=0.0,
-                sl_pts=0.0,
+                target_pts=20.0,
+                sl_pts=10.0,
                 lots=2,
                 max_trades_per_day=2,
                 max_daily_loss=2600.0,
                 apply_on="CE",
                 strike_mode="ITM2_915",
             )
-            bt_s5_itm3 = market_data.run_backtest(
-                strategy_slug="sensex_renko_5_10_block_size",
+            bt_s_itm3 = market_data.run_backtest(
+                strategy_slug="orb_breakout",
                 index_symbol="SENSEX",
                 period="1M",
-                target_pts=0.0,
-                sl_pts=0.0,
+                target_pts=20.0,
+                sl_pts=10.0,
                 lots=2,
                 max_trades_per_day=2,
                 max_daily_loss=2600.0,
                 apply_on="CE",
                 strike_mode="ITM3_915",
             )
-        self.assertEqual(len(bt_s5_itm2["trades"]), 1)
-        self.assertEqual(bt_s5_itm2["trades"][0]["contract"], "SENSEX 80000 CE")
-        self.assertEqual(bt_s5_itm2["trades"][0]["qty"], 40)
-        self.assertEqual(bt_s5_itm2["trades"][0]["reason"], "TARGET")
-        self.assertEqual(len(bt_s5_itm3["trades"]), 1)
-        self.assertEqual(bt_s5_itm3["trades"][0]["contract"], "SENSEX 79900 CE")
-        self.assertEqual(bt_s5_itm3["trades"][0]["qty"], 40)
-
-        # 4. Unit test: SENSEX_PDC_Renko_ATR_5M requires Prev Day Red + 1st green ATR(14) brick -> buys 2nd green brick (with 2x Traditional reversal)
-        prev_red_bars = [
-            {"ts": 10, "time": f"{prev_date} 09:15", "hhmm": "09:15", "date": prev_date, "open": 250.0, "high": 255.0, "low": 220.0, "close": 222.0, "volume": 100},
-            {"ts": 11, "time": f"{prev_date} 15:25", "hhmm": "15:25", "date": prev_date, "open": 222.0, "high": 225.0, "low": 188.0, "close": 190.0, "volume": 100},
-        ]
-        prev_green_bars = [
-            {"ts": 10, "time": f"{prev_date} 09:15", "hhmm": "09:15", "date": prev_date, "open": 200.0, "high": 220.0, "low": 198.0, "close": 218.0, "volume": 100},
-            {"ts": 11, "time": f"{prev_date} 15:25", "hhmm": "15:25", "date": prev_date, "open": 218.0, "high": 252.0, "low": 215.0, "close": 250.0, "volume": 100},
-        ]
-        today_atr_bars = [
-            {"ts": 20, "time": "09:15", "hhmm": "09:15", "date": sess_date, "open": 200.0, "high": 215.0, "low": 198.0, "close": 212.0, "volume": 100},
-            {"ts": 21, "time": "09:20", "hhmm": "09:20", "date": sess_date, "open": 212.0, "high": 295.0, "low": 210.0, "close": 290.0, "volume": 100},
-            {"ts": 22, "time": "09:25", "hhmm": "09:25", "date": sess_date, "open": 290.0, "high": 335.0, "low": 288.0, "close": 330.0, "volume": 100},
-        ]
-        inds_spdc_red = market_data.compute_option_indicators(today_atr_bars, prev_red_bars)
-        self.assertTrue(inds_spdc_red["prev_day_red"])
-        self.assertIsNone(market_data.evaluate_option_strategy("sensex_pdc_renko_atr_5m", today_atr_bars, 1, inds_spdc_red))
-        sig_spdc = market_data.evaluate_option_strategy("sensex_pdc_renko_atr_5m", today_atr_bars, 2, inds_spdc_red)
-        self.assertIsNotNone(sig_spdc)
-        self.assertEqual(sig_spdc["side"], "BUY")
-        self.assertIn("PDC Red + 1st ATR14", sig_spdc["reason"])
-
-        inds_spdc_green = market_data.compute_option_indicators(today_atr_bars, prev_green_bars)
-        self.assertFalse(inds_spdc_green["prev_day_red"])
-        self.assertIsNone(market_data.evaluate_option_strategy("sensex_pdc_renko_atr_5m", today_atr_bars, 2, inds_spdc_green))
-
-    def test_renko_rejects_unclosed_0916_spike_and_enforces_prev_day_continuity(self) -> None:
-        from datetime import datetime
-        from unittest import mock
-
-        today_str = "2026-12-04"
-        prev_str = "2026-12-03"
-        # Replicate Dhan 03 Dec -> 04 Dec NIFTY 25600 PE scenario:
-        # Yesterday closed RED around 130 (bricks falling 190 -> 130, brick_low=130, brick_high=140, trend=-1).
-        prev_red = [
-            {"ts": int(datetime(2026, 12, 3, 14, 45, tzinfo=market_data.IST).timestamp()), "time": f"{prev_str} 14:45", "hhmm": "14:45", "date": prev_str, "open": 195.0, "high": 195.0, "low": 158.0, "close": 160.0, "volume": 500},
-            {"ts": int(datetime(2026, 12, 3, 15, 20, tzinfo=market_data.IST).timestamp()), "time": f"{prev_str} 15:20", "hhmm": "15:20", "date": prev_str, "open": 160.0, "high": 160.0, "low": 128.0, "close": 130.0, "volume": 700},
-        ]
-        # 1) At 09:16 today, bar 0 (09:15) is UNCLOSED and spikes from 130 -> 165 -> ALL 6 Renko strategies MUST ignore it!
-        unclosed_0915 = [
-            {"ts": int(datetime(2026, 12, 4, 9, 15, tzinfo=market_data.IST).timestamp()), "time": "09:15", "hhmm": "09:15", "date": today_str, "open": 130.0, "high": 166.0, "low": 129.0, "close": 162.0, "volume": 800},
-        ]
-        chart_0916 = {
-            "index_symbol": "NIFTY",
-            "contract_symbol": "NIFTY 25600 PE",
-            "strike": 25600,
-            "option_type": "PE",
-            "interval": "5m",
-            "range": "1d",
-            "anchor_hhmm": "09:15",
-            "session_date": today_str,
-            "sessions_count": 2,
-            "spot": 25630.0,
-            "spot_915_close": 25630.0,
-            "spot_anchor_close": 25630.0,
-            "itm1_ce": 25550,
-            "itm1_pe": 25600,
-            "vix": 14.0,
-            "indicators": {"pdh": 210.0, "pdl": 125.0, "atr14": 10.0, "renko_atr_brick_size": 10.0, "prev_day_red": True},
-            "candles": unclosed_0915,
-            "prev_candles": prev_red,
-        }
-        with mock.patch.object(market_data, "get_option_ohlc_candles", return_value=chart_0916):
-            for slug, tf in (
-                ("renko_2_10_block_size", "5m"),
-                ("renko_3_10_block_size", "5m"),
-                ("renko_atr_5m", "5m"),
-                ("renko_2_blocks_15m", "15m"),
-                ("renko_3_blocks_15m", "15m"),
-                ("sensex_renko_5_10_block_size", "5m"),
-            ):
-                res_0916 = market_data.scan_live_option_signals(
-                    slug, "NIFTY", apply_on="PE", timeframe=tf,
-                    params={"allow_active_streak": True},
-                    now_dt=datetime(2026, 12, 4, 9, 16, 10, tzinfo=market_data.IST),
-                )
-                self.assertFalse(res_0916["triggered"], f"{slug} falsely fired at 09:16 before candle closed")
-
-        # 2) At 09:20:05 after 09:15 closed at 158 (while 09:20 forming bar spiked to 172 at 09:21):
-        # Carrying forward yesterday's RED trend (brick_low=130, brick_high=140), 158 forms only 1 green brick (140->150) —
-        # NOT 2/3/4 green bricks! So at 09:21:10 neither 09:20 unclosed spike nor yesterday-reset false bricks can trigger!
-        closed_0915_plus_unclosed_0920 = [
-            {"ts": int(datetime(2026, 12, 4, 9, 15, tzinfo=market_data.IST).timestamp()), "time": "09:15", "hhmm": "09:15", "date": today_str, "open": 130.0, "high": 160.0, "low": 129.0, "close": 158.0, "volume": 800},
-            {"ts": int(datetime(2026, 12, 4, 9, 20, tzinfo=market_data.IST).timestamp()), "time": "09:20", "hhmm": "09:20", "date": today_str, "open": 158.0, "high": 175.0, "low": 157.0, "close": 172.0, "volume": 900},
-        ]
-        chart_0921 = dict(chart_0916, candles=closed_0915_plus_unclosed_0920)
-        with mock.patch.object(market_data, "get_option_ohlc_candles", return_value=chart_0921):
-            for slug in ("renko_2_10_block_size", "renko_3_10_block_size", "renko_atr_5m", "sensex_renko_5_10_block_size"):
-                res_0921 = market_data.scan_live_option_signals(
-                    slug, "NIFTY", apply_on="PE", timeframe="5m",
-                    params={"allow_active_streak": True},
-                    now_dt=datetime(2026, 12, 4, 9, 21, 10, tzinfo=market_data.IST),
-                )
-                self.assertFalse(res_0921["triggered"], f"{slug} should have only 1 closed green brick after prev RED reversal")
-
-        # 3) Stale prior-day green streak + today flat bar must NOT trigger without a new green brick today
-        prev_green = [
-            {"ts": int(datetime(2026, 12, 3, 15, 10, tzinfo=market_data.IST).timestamp()), "time": f"{prev_str} 15:10", "hhmm": "15:10", "date": prev_str, "open": 100.0, "high": 145.0, "low": 100.0, "close": 142.0, "volume": 500},
-        ]
-        flat_today = [
-            {"ts": int(datetime(2026, 12, 4, 9, 15, tzinfo=market_data.IST).timestamp()), "time": "09:15", "hhmm": "09:15", "date": today_str, "open": 142.0, "high": 145.0, "low": 139.0, "close": 143.0, "volume": 400},
-        ]
-        inds_stale = market_data.compute_option_indicators(flat_today, prev_green)
-        self.assertIsNone(market_data.evaluate_option_strategy("renko_2_10_block_size", flat_today, 0, inds_stale, params={"allow_active_streak": True}))
+        self.assertEqual(len(bt_s_itm2["trades"]), 1)
+        self.assertEqual(bt_s_itm2["trades"][0]["contract"], "SENSEX 80000 CE")
+        self.assertEqual(bt_s_itm2["trades"][0]["qty"], 40)
+        self.assertEqual(bt_s_itm2["trades"][0]["reason"], "TARGET")
+        self.assertEqual(len(bt_s_itm3["trades"]), 1)
+        self.assertEqual(bt_s_itm3["trades"][0]["contract"], "SENSEX 79900 CE")
+        self.assertEqual(bt_s_itm3["trades"][0]["qty"], 40)
 
     def test_backtest_timeframe_and_monthly_consistency_across_periods(self) -> None:
         from datetime import datetime, timedelta
@@ -3324,7 +2732,7 @@ def evaluate_signal(option_candles, indicators, params):
                         "enabled": True,
                         "auto_daily_login": True,
                         "deploy_mode": "PAPER",
-                        "strategy_slugs": ["orb_30m", "renko_atr_5m"],
+                        "strategy_slugs": ["orb_30m", "nifty_breakout_bot"],
                         "enable_auto_engine": True,
                     })
                     self.assertEqual(st_post, 201)
@@ -3347,7 +2755,7 @@ def evaluate_signal(option_candles, indicators, params):
                             for r in conn.execute("SELECT slug, mode FROM strategies WHERE user_id = ?", (uid,)).fetchall()
                         }
                         self.assertEqual(s_rows["orb_30m"], "PAPER")
-                        self.assertEqual(s_rows["renko_atr_5m"], "PAPER")
+                        self.assertEqual(s_rows["nifty_breakout_bot"], "PAPER")
                         u_row = conn.execute("SELECT auto_engine_enabled FROM users WHERE id = ?", (uid,)).fetchone()
                         self.assertEqual(u_row["auto_engine_enabled"], 1)
                     finally:
@@ -3392,8 +2800,9 @@ def evaluate_signal(option_candles, indicators, params):
         from unittest import mock
         import engine
 
-        # 1. Pure helper checks: does not move below current SL; triggers at +24 on +30 TGT; never lowers on dip
-        self.assertEqual(market_data.compute_trailing_sl("orb_30m", 210.0, 198.25, 228.0, target_pts=30.0), 198.25)
+        # 1. Pure helper checks: does not move below current SL; triggers at +26 on +30 TGT (not +24); never lowers on dip
+        self.assertEqual(market_data.compute_trailing_sl("orb_30m", 210.0, 190.0, 234.5, target_pts=30.0), 190.0)
+        self.assertEqual(market_data.compute_trailing_sl("orb_30m", 210.0, 190.0, 236.0, target_pts=30.0), 224.0)
         trailed_1 = market_data.compute_trailing_sl("orb_30m", 210.0, 198.25, 237.5, target_pts=30.0)
         self.assertEqual(trailed_1, 225.5)  # max(212.0, 237.5 - 12.0) = 225.5
         self.assertEqual(market_data.compute_trailing_sl("orb_30m", 210.0, trailed_1, 229.0, target_pts=30.0), 225.5)
@@ -4313,6 +3722,483 @@ def evaluate_signal(option_candles, indicators, params):
             trail_mode=sig_custom["trail_mode"],
         )
         self.assertGreater(trailed, 111.5)
+
+    def test_dashboard_current_day_only_and_pnl_past_plus_current_history(self) -> None:
+        from http.server import ThreadingHTTPServer
+
+        orig_db = db.DB_PATH
+        with tempfile.TemporaryDirectory() as tmp:
+            db.DB_PATH = os.path.join(tmp, "dash_pnl_scope.db")
+            try:
+                db.init_db()
+                created = db.create_user("scope@gammadesk.in", "Scope User", "Secret123!")
+                uid = created["user"]["id"]
+                token = created["token"]
+                today_str = db.now_ist().strftime("%Y-%m-%d")
+                ts_now = db.now_ist_iso()
+
+                conn = db.get_conn()
+                try:
+                    # Seed a past session CLOSED trade on active strategy, a past session archived Renko trade,
+                    # a stale prior-day OPEN trade, and a today trade (OPEN + CLOSED).
+                    conn.execute(
+                        """
+                        INSERT INTO positions
+                        (user_id, strategy_slug, broker_code, mode, contract_symbol, index_symbol, strike, option_type, qty, entry_price, target_price, sl_price, ltp, entry_time, exit_price, exit_time, exit_reason, realized_pnl, status, session_date, created_at)
+                        VALUES
+                        (?, 'orb_30m', 'paper', 'PAPER', 'NIFTY 25900 CE', 'NIFTY', 25900, 'CE', 130, 180.0, 210.0, 160.0, 210.0, '09:50', 210.0, '10:30', 'TARGET', 3840.0, 'CLOSED', '2026-12-08', ?),
+                        (?, 'renko_3_10_block_size', 'paper', 'PAPER', 'NIFTY 25950 PE', 'NIFTY', 25950, 'PE', 130, 182.31, 0.0, 0.0, 204.33, '10:06', 204.33, '10:35', 'TARGET', 2863.0, 'CLOSED', '2026-12-08', ?),
+                        (?, 'orb_breakout', 'paper', 'PAPER', 'NIFTY 25850 PE', 'NIFTY', 25850, 'PE', 130, 190.0, 210.0, 180.0, 195.0, '10:15', 0.0, '', '', 0.0, 'OPEN', '2026-12-08', ?),
+                        (?, 'pdh_pdl_retest_5m', 'paper', 'PAPER', 'NIFTY 25950 PE', 'NIFTY', 25950, 'PE', 65, 205.9, 238.5, 185.0, 238.5, '13:10', 238.5, '13:53', 'TARGET', 2044.0, 'CLOSED', ?, ?)
+                        """,
+                        (uid, ts_now, uid, ts_now, uid, ts_now, uid, today_str, ts_now),
+                    )
+                    conn.commit()
+                finally:
+                    conn.close()
+
+                srv = ThreadingHTTPServer(("127.0.0.1", 0), engine.RequestHandler)
+                port = srv.server_address[1]
+                th = threading.Thread(target=srv.serve_forever, daemon=True)
+                th.start()
+                try:
+                    def get_json(path: str):
+                        req = urllib.request.Request(
+                            f"http://127.0.0.1:{port}{path}",
+                            headers={"Authorization": f"Bearer {token}"},
+                        )
+                        with urllib.request.urlopen(req, timeout=5) as resp:
+                            return resp.status, json.loads(resp.read().decode("utf-8"))
+
+                    st_dash, dash = get_json("/api/dashboard")
+                    self.assertEqual(st_dash, 200)
+                    self.assertEqual(dash["session_date"], today_str)
+                    self.assertEqual(len(dash["positions"]), 1)
+                    self.assertEqual(dash["positions"][0]["session_date"], today_str)
+                    self.assertEqual(dash["positions"][0]["strategy_slug"], "pdh_pdl_retest_5m")
+                    # Stale prior-day OPEN row must NOT pollute Today's KPIs
+                    self.assertEqual(dash["kpis"]["open_count"], 0)
+                    self.assertEqual(dash["kpis"]["capital_deployed"], 0.0)
+                    self.assertEqual(dash["kpis"]["trades_total"], 1)
+                    # Active strategies must not include any Renko strategy
+                    self.assertFalse(any("renko" in s["slug"] for s in dash["strategies"]))
+
+                    st_pnl, pnl = get_json("/api/analytics/pnl")
+                    self.assertEqual(st_pnl, 200)
+                    self.assertEqual(pnl["session_date"], today_str)
+                    # P&L tab receives all 4 past & current positions, including archived Renko historical rows
+                    self.assertEqual(len(pnl["all_positions"]), 4)
+                    self.assertTrue(any(p["strategy_slug"] == "renko_3_10_block_size" for p in pnl["all_positions"]))
+                    self.assertTrue(any(p["session_date"] == "2026-12-08" for p in pnl["all_positions"]))
+                    self.assertTrue(any(p["session_date"] == today_str for p in pnl["all_positions"]))
+                    arch_rep = next((r for r in pnl["strategy_reports"] if r["slug"] == "renko_3_10_block_size"), None)
+                    self.assertIsNotNone(arch_rep)
+                    self.assertEqual(arch_rep["mode"], "ARCHIVED")
+                    self.assertEqual(len(arch_rep["trades"]), 1)
+                finally:
+                    srv.shutdown()
+                    srv.server_close()
+            finally:
+                db.DB_PATH = orig_db
+
+    def test_live_paper_dual_execution_and_per_mode_isolation(self) -> None:
+        from unittest import mock
+        import engine
+
+        orig_db = db.DB_PATH
+        with tempfile.TemporaryDirectory() as tmp:
+            db.DB_PATH = os.path.join(tmp, "live_paper_dual.db")
+            try:
+                db.init_db()
+                created = db.create_user("dual@gammadesk.in", "Dual Trader", "Secret123!")
+                uid = created["user"]["id"]
+                today_str = db.now_ist().strftime("%Y-%m-%d")
+                ts_now = db.now_ist_iso()
+
+                conn = db.get_conn()
+                try:
+                    conn.execute(
+                        """
+                        UPDATE broker_connections
+                        SET status = 'CONNECTED', api_key = 'ang_k', client_id = 'A1', access_token = 'ang_tok', last_verified_at = ?
+                        WHERE user_id = ? AND broker_code = 'angelone'
+                        """,
+                        (ts_now, uid),
+                    )
+                    conn.execute("UPDATE strategies SET mode = 'PAUSED' WHERE user_id = ?", (uid,))
+                    conn.execute(
+                        "UPDATE strategies SET mode = 'LIVE_PAPER', max_trades_per_day = 2, max_daily_loss = 2600.0 WHERE user_id = ? AND slug = 'orb_breakout'",
+                        (uid,),
+                    )
+                    conn.commit()
+
+                    tmp_master = brokers.InstrumentMasterCache(cache_path=os.path.join(tmp, "lp_master.json"))
+                    tmp_master.load_from_rows([
+                        {
+                            "token": "48211",
+                            "symbol": "NIFTY01DEC2624350CE",
+                            "name": "NIFTY",
+                            "expiry": "01DEC2026",
+                            "strike": "2435000.000000",
+                            "lotsize": "65",
+                            "instrumenttype": "OPTIDX",
+                            "exch_seg": "NFO",
+                        }
+                    ])
+                    snap = {"tickers": {"NIFTY": {"price": 24350.0}, "SENSEX": {"price": 80000.0}, "INDIAVIX": {"price": 14.0}}}
+                    fake_scan = {
+                        "triggered": True,
+                        "chosen": {
+                            "strike": 24350,
+                            "option_type": "CE",
+                            "contract_symbol": "NIFTY 24350 CE",
+                            "ltp": 150.0,
+                            "reason": "09:15 High Breakout",
+                        },
+                    }
+                    broker_calls = []
+
+                    def fake_place(self_client, exch, tsym, tok, side, qty, order_type, price=0.0, product_type="INTRADAY"):
+                        broker_calls.append((side, qty, order_type, price))
+                        return {"order_id": f"LIVE_OID_{len(broker_calls)}", "latency_ms": 15}
+
+                    with mock.patch.object(brokers, "instrument_master", tmp_master), mock.patch.object(
+                        brokers.AngelOneClient, "place_order", fake_place
+                    ), mock.patch.object(
+                        market_data, "get_live_market_snapshot", return_value=snap
+                    ), mock.patch.object(
+                        market_data, "scan_live_option_signals", return_value=fake_scan
+                    ), mock.patch.object(
+                        live_feed.live_stream, "get_option_ltp", return_value=(150.0, "angelone_rest")
+                    ):
+                        placed1 = engine._run_auto_engine_cycle(conn, uid, "09:30", today_str, True)
+
+                    self.assertEqual(placed1, 2)
+                    self.assertEqual(len(broker_calls), 1)
+                    rows = conn.execute(
+                        "SELECT id, mode, status FROM positions WHERE user_id = ? AND strategy_slug = 'orb_breakout' ORDER BY mode",
+                        (uid,),
+                    ).fetchall()
+                    self.assertEqual([r["mode"] for r in rows], ["LIVE", "PAPER"])
+                    self.assertTrue(all(r["status"] == "OPEN" for r in rows))
+
+                    # Both hit SL (-1300 each, below 2600 max_daily_loss) -> both eligible for Trade #2
+                    conn.execute(
+                        "UPDATE positions SET status = 'CLOSED', exit_reason = 'SL', realized_pnl = -1300.0 WHERE user_id = ?",
+                        (uid,),
+                    )
+                    conn.commit()
+                    with mock.patch.object(brokers, "instrument_master", tmp_master), mock.patch.object(
+                        brokers.AngelOneClient, "place_order", fake_place
+                    ), mock.patch.object(
+                        market_data, "get_live_market_snapshot", return_value=snap
+                    ), mock.patch.object(
+                        market_data, "scan_live_option_signals", return_value=fake_scan
+                    ), mock.patch.object(
+                        live_feed.live_stream, "get_option_ltp", return_value=(150.0, "angelone_rest")
+                    ):
+                        placed2 = engine._run_auto_engine_cycle(conn, uid, "09:40", today_str, True)
+                    self.assertEqual(placed2, 2)
+
+                    # Delete Trade #2 and test per-mode MAX_DAILY_LOSS isolation on the 2nd trade slot:
+                    # LIVE hit -2800 (>= 2600 cap -> blocked), PAPER hit -600 (< 2600 cap -> allowed!)
+                    conn.execute(
+                        "DELETE FROM positions WHERE user_id = ? AND id NOT IN (SELECT MIN(id) FROM positions WHERE user_id = ? GROUP BY mode)",
+                        (uid, uid),
+                    )
+                    conn.execute(
+                        "UPDATE positions SET status = 'CLOSED', exit_reason = 'SL', realized_pnl = -2800.0 WHERE user_id = ? AND mode = 'LIVE'",
+                        (uid,),
+                    )
+                    conn.execute(
+                        "UPDATE positions SET status = 'CLOSED', exit_reason = 'SL', realized_pnl = -600.0 WHERE user_id = ? AND mode = 'PAPER'",
+                        (uid,),
+                    )
+                    conn.commit()
+                    broker_calls.clear()
+                    with mock.patch.object(brokers, "instrument_master", tmp_master), mock.patch.object(
+                        brokers.AngelOneClient, "place_order", fake_place
+                    ), mock.patch.object(
+                        market_data, "get_live_market_snapshot", return_value=snap
+                    ), mock.patch.object(
+                        market_data, "scan_live_option_signals", return_value=fake_scan
+                    ), mock.patch.object(
+                        live_feed.live_stream, "get_option_ltp", return_value=(150.0, "angelone_rest")
+                    ):
+                        placed3 = engine._run_auto_engine_cycle(conn, uid, "09:50", today_str, True)
+                    self.assertEqual(placed3, 1)
+                    self.assertEqual(len(broker_calls), 0)
+                    open_modes = [
+                        r["mode"]
+                        for r in conn.execute("SELECT mode FROM positions WHERE user_id = ? AND status = 'OPEN'", (uid,)).fetchall()
+                    ]
+                    self.assertEqual(open_modes, ["PAPER"])
+                finally:
+                    conn.close()
+            finally:
+                db.DB_PATH = orig_db
+
+    def test_force_execute_on_live_paper_only_places_paper(self) -> None:
+        from unittest import mock
+        import engine
+
+        orig_db = db.DB_PATH
+        with tempfile.TemporaryDirectory() as tmp:
+            db.DB_PATH = os.path.join(tmp, "force_paper.db")
+            try:
+                db.init_db()
+                created = db.create_user("force@gammadesk.in", "Force User", "Secret123!")
+                uid = created["user"]["id"]
+                ts_now = db.now_ist_iso()
+
+                conn = db.get_conn()
+                try:
+                    conn.execute(
+                        """
+                        UPDATE broker_connections
+                        SET status = 'CONNECTED', api_key = 'ang_k', client_id = 'A1', access_token = 'ang_tok', last_verified_at = ?
+                        WHERE user_id = ? AND broker_code = 'angelone'
+                        """,
+                        (ts_now, uid),
+                    )
+                    conn.execute(
+                        "UPDATE strategies SET mode = 'LIVE_PAPER' WHERE user_id = ? AND slug = 'orb_breakout'",
+                        (uid,),
+                    )
+                    conn.commit()
+                    snap = {"tickers": {"NIFTY": {"price": 24350.0}, "SENSEX": {"price": 80000.0}, "INDIAVIX": {"price": 14.0}}}
+                    fake_scan = {
+                        "triggered": True,
+                        "chosen": {
+                            "strike": 24350,
+                            "option_type": "CE",
+                            "contract_symbol": "NIFTY 24350 CE",
+                            "ltp": 150.0,
+                            "reason": "Paper validation entry on ITM1 CE",
+                        },
+                    }
+                    with mock.patch.object(
+                        market_data, "is_indian_market_open", return_value=(True, "Market open · NSE/BSE F&O live")
+                    ), mock.patch.object(
+                        market_data, "get_live_market_snapshot", return_value=snap
+                    ), mock.patch.object(
+                        market_data, "scan_live_option_signals", return_value=fake_scan
+                    ), mock.patch.object(
+                        live_feed.live_stream, "get_option_ltp", return_value=(150.0, "angelone_rest")
+                    ), mock.patch.object(
+                        brokers.AngelOneClient,
+                        "place_order",
+                        side_effect=AssertionError("force_execute must NEVER call live broker place_order"),
+                    ):
+                        code, res = engine._execute_strategy_scan(conn, uid, "orb_breakout", {"force_execute": True})
+                    self.assertEqual(code, 200)
+                    self.assertTrue(res["triggered"])
+                    self.assertEqual(res.get("modes_executed"), ["PAPER"])
+                    modes = [r["mode"] for r in conn.execute("SELECT mode FROM positions WHERE user_id = ?", (uid,)).fetchall()]
+                    self.assertEqual(modes, ["PAPER"])
+                finally:
+                    conn.close()
+            finally:
+                db.DB_PATH = orig_db
+
+    def test_live_exit_failure_keeps_position_open_for_retry(self) -> None:
+        from datetime import datetime
+        from unittest import mock
+        import engine
+
+        orig_db = db.DB_PATH
+        with tempfile.TemporaryDirectory() as tmp:
+            db.DB_PATH = os.path.join(tmp, "exit_fail.db")
+            try:
+                db.init_db()
+                created = db.create_user("exitfail@gammadesk.in", "ExitFail Trader", "Secret123!")
+                uid = created["user"]["id"]
+                today_dt = datetime(2026, 12, 1, 9, 45, tzinfo=db.IST)
+                today_str = today_dt.strftime("%Y-%m-%d")
+                ts_now = db.now_ist_iso()
+
+                conn = db.get_conn()
+                try:
+                    conn.execute(
+                        """
+                        UPDATE broker_connections
+                        SET status = 'CONNECTED', api_key = 'ang_k', client_id = 'A1', access_token = 'ang_tok', last_verified_at = ?
+                        WHERE user_id = ? AND broker_code = 'angelone'
+                        """,
+                        (ts_now, uid),
+                    )
+                    conn.execute(
+                        """
+                        INSERT INTO positions
+                        (user_id, strategy_slug, broker_code, mode, contract_symbol, index_symbol, strike, option_type, qty, entry_price, target_price, sl_price, ltp, entry_time, status, session_date, created_at)
+                        VALUES (?, 'orb_breakout', 'angelone', 'LIVE', 'NIFTY 24350 CE', 'NIFTY', 24350, 'CE', 130, 120.0, 140.0, 110.0, 142.0, '09:30', 'OPEN', ?, ?)
+                        """,
+                        (uid, today_str, ts_now),
+                    )
+                    conn.commit()
+                    tmp_master = brokers.InstrumentMasterCache(cache_path=os.path.join(tmp, "ef_master.json"))
+                    tmp_master.load_from_rows([
+                        {
+                            "token": "48211",
+                            "symbol": "NIFTY01DEC2624350CE",
+                            "name": "NIFTY",
+                            "expiry": "01DEC2026",
+                            "strike": "2435000.000000",
+                            "lotsize": "65",
+                            "instrumenttype": "OPTIDX",
+                            "exch_seg": "NFO",
+                        }
+                    ])
+                    snap = {"tickers": {"NIFTY": {"price": 24400.0}, "SENSEX": {"price": 80000.0}, "INDIAVIX": {"price": 14.0}}}
+                    with mock.patch.object(brokers, "instrument_master", tmp_master), mock.patch.object(
+                        brokers.AngelOneClient, "place_order", side_effect=RuntimeError("Broker RMS timeout")
+                    ), mock.patch.object(
+                        live_feed.live_stream, "get_option_ltp", return_value=(142.0, "angelone_rest")
+                    ), mock.patch.object(
+                        market_data, "get_live_market_snapshot", return_value=snap
+                    ), mock.patch.object(
+                        market_data, "is_indian_market_open", return_value=(True, "Market open")
+                    ), mock.patch.object(
+                        db, "now_ist", return_value=today_dt
+                    ):
+                        engine._mark_to_market_paper_positions(conn, uid)
+
+                    row = conn.execute("SELECT status, exit_reason FROM positions WHERE user_id = ?", (uid,)).fetchone()
+                    self.assertEqual(row["status"], "OPEN")
+                    self.assertEqual(row["exit_reason"], "")
+                finally:
+                    conn.close()
+            finally:
+                db.DB_PATH = orig_db
+
+    def test_angelone_null_data_and_reconcile_sell_exit(self) -> None:
+        from unittest import mock
+        import engine
+
+        client = brokers.AngelOneClient("k", "jwt")
+        with mock.patch.object(brokers, "_http_json", return_value=(200, {"status": True, "data": None}, 12)):
+            self.assertEqual(client.get_holdings(), [])
+
+        orig_db = db.DB_PATH
+        with tempfile.TemporaryDirectory() as tmp:
+            db.DB_PATH = os.path.join(tmp, "reconcile_sell.db")
+            try:
+                db.init_db()
+                created = db.create_user("rec@gammadesk.in", "Rec Trader", "Secret123!")
+                uid = created["user"]["id"]
+                today_str = db.now_ist().strftime("%Y-%m-%d")
+                ts_now = db.now_ist_iso()
+
+                conn = db.get_conn()
+                try:
+                    conn.execute(
+                        """
+                        UPDATE broker_connections
+                        SET status = 'CONNECTED', api_key = 'ang_k', client_id = 'A1', access_token = 'ang_tok', last_verified_at = ?
+                        WHERE user_id = ? AND broker_code = 'angelone'
+                        """,
+                        (ts_now, uid),
+                    )
+                    conn.execute(
+                        """
+                        INSERT INTO positions
+                        (user_id, strategy_slug, broker_code, mode, contract_symbol, index_symbol, strike, option_type, qty, entry_price, target_price, sl_price, ltp, entry_time, exit_price, exit_time, exit_reason, realized_pnl, status, session_date, created_at)
+                        VALUES (?, 'orb_breakout', 'angelone', 'LIVE', 'NIFTY 24350 CE', 'NIFTY', 24350, 'CE', 130, 120.0, 140.0, 110.0, 138.0, '09:30', 138.0, '09:40', 'TARGET', 2200.0, 'CLOSED', ?, ?)
+                        """,
+                        (uid, today_str, ts_now),
+                    )
+                    pos_id = conn.execute("SELECT id FROM positions WHERE user_id = ?", (uid,)).fetchone()["id"]
+                    conn.execute(
+                        """
+                        INSERT INTO orders
+                        (user_id, strategy_slug, broker_code, mode, contract_symbol, index_symbol, strike, option_type, side, order_type, qty, price, status, broker_order_id, created_at)
+                        VALUES (?, 'orb_breakout', 'angelone', 'LIVE', 'NIFTY 24350 CE', 'NIFTY', 24350, 'CE', 'SELL', 'LIMIT', 130, 136.0, 'SUBMITTED', 'ANG_EXIT_99', ?)
+                        """,
+                        (uid, ts_now),
+                    )
+                    conn.commit()
+                    with mock.patch.object(
+                        brokers.AngelOneClient,
+                        "get_orders",
+                        return_value=[{"orderid": "ANG_EXIT_99", "status": "rejected", "text": "Price out of freeze limit"}],
+                    ):
+                        engine._reconcile_live_orders(conn, uid)
+
+                    pos_after = conn.execute("SELECT status, exit_reason FROM positions WHERE id = ?", (pos_id,)).fetchone()
+                    ord_after = conn.execute("SELECT status FROM orders WHERE broker_order_id = 'ANG_EXIT_99'").fetchone()
+                    self.assertEqual(ord_after["status"], "REJECTED")
+                    self.assertEqual(pos_after["status"], "OPEN")
+                    self.assertEqual(pos_after["exit_reason"], "")
+                finally:
+                    conn.close()
+            finally:
+                db.DB_PATH = orig_db
+
+    def test_schedule_deploy_mode_live_paper(self) -> None:
+        from unittest import mock
+        import engine
+
+        orig_db = db.DB_PATH
+        with tempfile.TemporaryDirectory() as tmp:
+            db.DB_PATH = os.path.join(tmp, "sched_lp.db")
+            try:
+                db.init_db()
+                created = db.create_user("schedlp@gammadesk.in", "Sched Trader", "Secret123!")
+                uid = created["user"]["id"]
+                conn = db.get_conn()
+                try:
+                    cleaned = engine._validate_schedule_payload({
+                        "name": "Morning Live + Paper",
+                        "time_hhmm": "09:10",
+                        "weekdays": ["MON", "TUE", "WED", "THU", "FRI"],
+                        "deploy_mode": "LIVE_PAPER",
+                        "strategy_slugs": [],
+                    })
+                    self.assertEqual(cleaned["deploy_mode"], "LIVE_PAPER")
+                    ts_now = db.now_ist_iso()
+                    conn.execute(
+                        """
+                        INSERT INTO schedules
+                        (user_id, name, time_hhmm, weekdays_json, enabled, auto_daily_login, deploy_mode, strategy_slugs_json, enable_auto_engine, created_at, updated_at)
+                        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                        """,
+                        (uid, "Dual Sched", "09:10", '["MON","TUE","WED","THU","FRI"]', 1, 1, "LIVE_PAPER", "[]", 1, ts_now, ts_now),
+                    )
+                    conn.commit()
+                    sched = conn.execute("SELECT * FROM schedules WHERE user_id = ?", (uid,)).fetchone()
+
+                    # Without connected broker -> refused safely
+                    res_fail = engine._execute_schedule(conn, uid, sched, now_dt=db.now_ist())
+                    self.assertEqual(res_fail["run_status"], "REFUSED")
+
+                    # With connected broker -> deploys all strategies to LIVE_PAPER
+                    conn.execute(
+                        """
+                        UPDATE broker_connections
+                        SET status = 'CONNECTED', api_key = 'ang_k', client_id = 'A1', password_pin = '1234',
+                            totp_secret = 'JBSWY3DPEHPK3PXP', access_token = 'ang_tok', last_verified_at = ?
+                        WHERE user_id = ? AND broker_code = 'angelone'
+                        """,
+                        (db.now_ist_iso(), uid),
+                    )
+                    conn.commit()
+                    with mock.patch.object(
+                        brokers.AngelOneClient,
+                        "login",
+                        return_value={"jwt_token": "fresh_ang_tok", "feed_token": "fresh_feed"},
+                    ), mock.patch.object(
+                        brokers.AngelOneClient,
+                        "verify_and_margins",
+                        return_value={"margin_available": 250000.0, "margin_used": 0.0, "latency_ms": 12},
+                    ):
+                        res_ok = engine._execute_schedule(conn, uid, sched, now_dt=db.now_ist())
+                    self.assertEqual(res_ok["run_status"], "RAN")
+                    modes = {r["mode"] for r in conn.execute("SELECT mode FROM strategies WHERE user_id = ?", (uid,)).fetchall()}
+                    self.assertEqual(modes, {"LIVE_PAPER"})
+                finally:
+                    conn.close()
+            finally:
+                db.DB_PATH = orig_db
 
 
 if __name__ == "__main__":

@@ -4,6 +4,7 @@ import { apiRequest } from '../api/client';
 import { DashboardResponse, NavRoute } from '../types/trading';
 import { formatCompactINR, formatSignedINR } from '../utils/formatting';
 import { formatStrikeLabel, getItmDepth, getStrikeAnchor, getStrategyDisplayMeta } from '../utils/strategyMeta';
+import { filterCurrentDayPositions } from '../utils/positionFilter';
 import { EquityCurveChart } from '../components/EquityCurveChart';
 
 interface DashboardPageProps {
@@ -36,6 +37,12 @@ export const DashboardPage: React.FC<DashboardPageProps> = ({
   const selectedStrategy = data.strategies.find((s) => s.slug === selectedSlug) || data.strategies[0];
   const itmDepth = getItmDepth(selectedStrategy?.strike_mode);
   const anchorTime = getStrikeAnchor(selectedStrategy?.strike_mode, selectedSlug);
+
+  useEffect(() => {
+    if (data.strategies.length > 0 && !data.strategies.some((s) => s.slug === selectedSlug)) {
+      setSelectedSlug(data.strategies[0].slug);
+    }
+  }, [data.strategies, selectedSlug]);
 
   useEffect(() => {
     const idx = selectedStrategy?.index_symbol || 'NIFTY';
@@ -91,9 +98,9 @@ export const DashboardPage: React.FC<DashboardPageProps> = ({
         type: 'ok',
         text: next
           ? marketOpen
-            ? 'Server Auto-Engine enabled — scanning all active PAPER and LIVE strategies every 5s in the background.'
+            ? 'Server Auto-Engine enabled — scanning all active PAPER, LIVE, and LIVE + PAPER strategies every 5s in the background.'
             : `Server Auto-Engine armed — market is closed (${data.market.market_status}), so entries remain paused until Mon–Fri 09:15–15:30 IST.`
-          : 'Server Auto-Engine paused. Open positions still auto-exit on Target, SL, Renko Red Close, or 15:10.',
+          : 'Server Auto-Engine paused. Open positions still auto-exit on Target, SL, Trailing SL, or 15:10.',
       });
       onRefresh();
     } catch (err) {
@@ -121,14 +128,22 @@ export const DashboardPage: React.FC<DashboardPageProps> = ({
     setScanning(true);
     setFeedback(null);
     try {
-      const res = await apiRequest<{ triggered: boolean; signal?: string; contract?: string; reason?: string; message?: string }>(
+      const res = await apiRequest<{
+        triggered: boolean;
+        signal?: string;
+        contract?: string;
+        reason?: string;
+        message?: string;
+        modes_executed?: string[];
+      }>(
         `/api/strategies/${selectedStrategy.slug}/scan`,
         { method: 'POST', body: JSON.stringify({ force_execute: forceExecute }) }
       );
       if (res.triggered) {
+        const modeTag = res.modes_executed && res.modes_executed.length > 0 ? ` [${res.modes_executed.join('+')}]` : '';
         setFeedback({
           type: 'ok',
-          text: `${selectedStrategy.name} -> ${res.contract || `BUY ${res.signal}`} · ${res.reason || 'Live signal'}`,
+          text: `${selectedStrategy.name}${modeTag} -> ${res.contract || `BUY ${res.signal}`} · ${res.reason || 'Live signal'}`,
         });
       } else {
         setFeedback({
@@ -144,7 +159,8 @@ export const DashboardPage: React.FC<DashboardPageProps> = ({
     }
   };
 
-  const strategyTrades = data.positions.filter((p) => p.strategy_slug === selectedSlug);
+  const todayPositions = filterCurrentDayPositions(data.positions, data.session_date);
+  const strategyTrades = todayPositions.filter((p) => p.strategy_slug === selectedSlug);
 
   const handleSelectStrategy = (slug: string) => {
     setSelectedSlug(slug);
@@ -305,7 +321,7 @@ export const DashboardPage: React.FC<DashboardPageProps> = ({
         <div className="min-w-0 space-y-5">
           {/* Strategy Trades Panel */}
           <div className="glass-panel rounded-xl p-4">
-            <div className="mb-3 flex flex-wrap items-center justify-between gap-2 border-b border-blue-500/15 dark:border-slate-400/15 pb-3">
+            <div className="mb-3 flex flex-wrap items-center justify-between gap-2 border-b border-violet-500/15 dark:border-violet-300/15 pb-3">
               <div className="flex flex-wrap items-center gap-1">
                 {data.strategies.map((st) => (
                   <button
@@ -314,8 +330,8 @@ export const DashboardPage: React.FC<DashboardPageProps> = ({
                     onClick={() => handleSelectStrategy(st.slug)}
                     className={`rounded-md px-2.5 py-1 text-xs font-medium transition-colors whitespace-nowrap shrink-0 ${
                       selectedSlug === st.slug
-                        ? 'border border-emerald-500/45 bg-emerald-500/15 text-emerald-700 dark:border-emerald-400/45 dark:bg-emerald-400/15 dark:text-emerald-200'
-                        : 'text-slate-600 hover:bg-blue-500/8 hover:text-slate-900 dark:text-slate-400 dark:hover:bg-slate-400/10 dark:hover:text-slate-100'
+                        ? 'border border-violet-500/45 bg-violet-500/15 text-violet-700 dark:border-violet-400/45 dark:bg-violet-500/20 dark:text-violet-200'
+                        : 'text-slate-600 hover:bg-violet-500/10 hover:text-slate-900 dark:text-slate-400 dark:hover:bg-violet-400/10 dark:hover:text-slate-100'
                     }`}
                   >
                     {st.name}
@@ -344,7 +360,7 @@ export const DashboardPage: React.FC<DashboardPageProps> = ({
                 <button
                   type="button"
                   onClick={onOpenOrderTicket}
-                  className="text-xs font-medium text-sky-600 hover:text-sky-700 dark:text-sky-300 dark:hover:text-sky-200 whitespace-nowrap"
+                  className="text-xs font-medium text-violet-600 hover:text-violet-700 dark:text-violet-300 dark:hover:text-violet-200 whitespace-nowrap"
                 >
                   + Place Order
                 </button>
@@ -362,7 +378,7 @@ export const DashboardPage: React.FC<DashboardPageProps> = ({
                     </span>
                     <span>·</span>
                     <span>
-                      Strike: <span className="font-medium text-sky-600 dark:text-sky-300">{formatStrikeLabel(itmDepth)}</span>
+                      Strike: <span className="font-medium text-violet-600 dark:text-violet-300">{formatStrikeLabel(itmDepth)}</span>
                     </span>
                     <span>·</span>
                     <span>
@@ -374,20 +390,7 @@ export const DashboardPage: React.FC<DashboardPageProps> = ({
                       {selectedStrategy.lots * (selectedStrategy.index_symbol === 'NIFTY' ? 65 : 20)} qty)
                     </span>
                     <span>·</span>
-                    {meta.isRenko ? (
-                      <>
-                        <span>
-                          Renko{' '}
-                          <span className="font-semibold text-emerald-600 dark:text-emerald-300">
-                            {meta.renkoRuleLabel}
-                          </span>
-                        </span>
-                        <span>·</span>
-                        <span>
-                          TGT/SL <span className="font-semibold text-rose-600 dark:text-rose-400">Red Block Close</span>
-                        </span>
-                      </>
-                    ) : meta.isPlaybook5m ? (
+                    {meta.isPlaybook5m ? (
                       <>
                         <span>
                           TGT{' '}
@@ -419,6 +422,14 @@ export const DashboardPage: React.FC<DashboardPageProps> = ({
                               : `-${selectedStrategy.sl_pts ?? 10} pts`}
                           </span>
                         </span>
+                        {selectedStrategy.slug === 'orb_30m' && (
+                          <>
+                            <span>·</span>
+                            <span className="font-semibold text-emerald-600 dark:text-emerald-300">
+                              Trail +{Math.max(14, Number((((selectedStrategy.target_pts ?? 30) || 30) * (26 / 30)).toFixed(1)))}
+                            </span>
+                          </>
+                        )}
                       </>
                     )}
                     <span>·</span>
@@ -437,10 +448,10 @@ export const DashboardPage: React.FC<DashboardPageProps> = ({
               );
             })()}
 
-            <div className="mt-2 overflow-x-auto border-t border-blue-500/15 dark:border-slate-400/15 pt-3">
+            <div className="mt-2 overflow-x-auto border-t border-violet-500/15 dark:border-violet-300/15 pt-3">
               {strategyTrades.length === 0 ? (
                 <div className="flex flex-wrap items-center justify-between gap-2 py-3 text-xs text-slate-500 dark:text-slate-400">
-                  <span>No trades executed yet for {selectedStrategy?.name}.</span>
+                  <span>No trades executed today for {selectedStrategy?.name}.</span>
                   {marketOpen ? (
                     <button
                       type="button"
@@ -458,7 +469,7 @@ export const DashboardPage: React.FC<DashboardPageProps> = ({
               ) : (
                 <table className="w-full text-left text-xs font-mono tabular-nums">
                   <thead>
-                    <tr className="border-b border-blue-500/15 dark:border-slate-400/15 text-[11px] uppercase tracking-wider text-slate-500 dark:text-slate-400">
+                    <tr className="border-b border-violet-500/15 dark:border-violet-300/15 text-[11px] uppercase tracking-wider text-slate-500 dark:text-slate-400">
                       <th className="py-2 pr-3 font-medium">#</th>
                       <th className="py-2 pr-3 font-medium">Contract</th>
                       <th className="py-2 pr-3 font-medium">Entry</th>
@@ -470,9 +481,9 @@ export const DashboardPage: React.FC<DashboardPageProps> = ({
                       <th className="py-2 text-right font-medium">P&amp;L</th>
                     </tr>
                   </thead>
-                  <tbody className="divide-y divide-blue-500/10 dark:divide-slate-400/10">
+                  <tbody className="divide-y divide-violet-500/10 dark:divide-violet-300/10">
                     {strategyTrades.slice(0, 6).map((t, idx) => (
-                      <tr key={t.id} className="hover:bg-blue-500/5 dark:hover:bg-slate-400/5">
+                      <tr key={t.id} className="hover:bg-violet-500/5 dark:hover:bg-violet-400/5">
                         <td className="py-2.5 pr-3 text-slate-500">{String(idx + 1).padStart(2, '0')}</td>
                         <td className="py-2.5 pr-3 font-semibold text-emerald-600 dark:text-emerald-300">
                           <span className="inline-flex items-center gap-1.5">
@@ -481,14 +492,14 @@ export const DashboardPage: React.FC<DashboardPageProps> = ({
                                 SELL
                               </span>
                             ) : t.spread_group ? (
-                              <span className="rounded border border-sky-500/40 bg-sky-500/12 px-1 py-0.5 text-[9px] font-bold text-sky-700 dark:border-sky-400/35 dark:text-sky-300">
+                              <span className="rounded border border-violet-500/40 bg-violet-500/12 px-1 py-0.5 text-[9px] font-bold text-violet-700 dark:border-violet-400/35 dark:text-violet-300">
                                 BUY
                               </span>
                             ) : null}
                             <span>{t.contract_symbol}</span>
                           </span>
                         </td>
-                        <td className="py-2.5 pr-3 text-sky-600 dark:text-sky-300">
+                        <td className="py-2.5 pr-3 text-violet-600 dark:text-violet-300">
                           {t.entry_price.toFixed(2)} <span className="text-slate-500">{t.entry_time}</span>
                         </td>
                         <td className="py-2.5 pr-3 text-emerald-600 dark:text-emerald-300">
@@ -496,7 +507,7 @@ export const DashboardPage: React.FC<DashboardPageProps> = ({
                             ? t.spread_group
                               ? `Deb ≤${t.target_price.toFixed(1)}`
                               : t.target_price.toFixed(2)
-                            : 'Red Cls'}
+                            : '—'}
                         </td>
                         <td className="py-2.5 pr-3 text-rose-600 dark:text-rose-400">
                           {t.sl_price > 0
@@ -505,7 +516,7 @@ export const DashboardPage: React.FC<DashboardPageProps> = ({
                               : t.sl_price.toFixed(2)
                             : t.spread_group
                             ? 'Wing Hedge'
-                            : 'Red Cls'}
+                            : '—'}
                         </td>
                         <td className="py-2.5 pr-3 text-slate-700 dark:text-slate-200">
                           {(t.status === 'OPEN' ? t.ltp : t.exit_price).toFixed(2)}{' '}
@@ -571,24 +582,40 @@ export const DashboardPage: React.FC<DashboardPageProps> = ({
             <EquityCurveChart points={data.equity_curve} height={150} />
           </div>
 
-          {/* All Trades Ledger */}
+          {/* Today's Trades & Open Positions Ledger */}
           <div className="glass-panel rounded-xl p-4">
-            <div className="mb-3 flex items-center justify-between">
-              <h2 className="text-sm font-semibold text-slate-900 dark:text-white">All trades &amp; open positions</h2>
-              <span className="font-mono text-xs text-slate-500 dark:text-slate-400 tabular-nums">{data.positions.length} total</span>
+            <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
+              <div className="flex items-center gap-2">
+                <h2 className="text-sm font-semibold text-slate-900 dark:text-white">Today’s trades &amp; open positions</h2>
+                <button
+                  type="button"
+                  onClick={() => onNavigate('pnl')}
+                  className="text-[11px] font-medium text-violet-600 hover:text-violet-700 dark:text-violet-300 dark:hover:text-violet-200"
+                >
+                  Past positions in P&amp;L →
+                </button>
+              </div>
+              <span className="font-mono text-xs text-slate-500 dark:text-slate-400 tabular-nums">{todayPositions.length} today</span>
             </div>
 
-            {data.positions.length === 0 ? (
+            {todayPositions.length === 0 ? (
               <div className="py-8 text-center text-xs text-slate-500 dark:text-slate-400">
-                No trades executed in this profile yet. Click{' '}
-                <span className="font-medium text-emerald-600 dark:text-emerald-300">New Order</span> or{' '}
-                <span className="font-medium text-emerald-600 dark:text-emerald-300">Test Paper Entry Now</span> to execute against live market quotes.
+                No positions executed in today’s session yet. Past trades remain available in the{' '}
+                <button
+                  type="button"
+                  onClick={() => onNavigate('pnl')}
+                  className="font-medium text-violet-600 hover:underline dark:text-violet-300"
+                >
+                  P&amp;L tab
+                </button>
+                , or click{' '}
+                <span className="font-medium text-emerald-600 dark:text-emerald-300">New Order</span> to trade today.
               </div>
             ) : (
               <div className="overflow-x-auto">
                 <table className="w-full text-left text-xs font-mono tabular-nums">
                   <thead>
-                    <tr className="border-b border-blue-500/15 dark:border-slate-400/15 text-[11px] uppercase tracking-wider text-slate-500 dark:text-slate-400">
+                    <tr className="border-b border-violet-500/15 dark:border-violet-300/15 text-[11px] uppercase tracking-wider text-slate-500 dark:text-slate-400">
                       <th className="py-2 pr-3 font-medium">Route</th>
                       <th className="py-2 pr-3 font-medium">Strategy</th>
                       <th className="py-2 pr-3 font-medium">Contract</th>
@@ -599,9 +626,9 @@ export const DashboardPage: React.FC<DashboardPageProps> = ({
                       <th className="py-2 text-right font-medium">P&amp;L</th>
                     </tr>
                   </thead>
-                  <tbody className="divide-y divide-blue-500/10 dark:divide-slate-400/10">
-                    {data.positions.slice(0, 20).map((pos) => (
-                      <tr key={pos.id} className="hover:bg-blue-500/5 dark:hover:bg-slate-400/5">
+                  <tbody className="divide-y divide-violet-500/10 dark:divide-violet-300/10">
+                    {todayPositions.map((pos) => (
+                      <tr key={pos.id} className="hover:bg-violet-500/5 dark:hover:bg-violet-400/5">
                         <td className="py-2.5 pr-3 text-slate-600 dark:text-slate-300">
                           {pos.mode} · {pos.broker_code.toUpperCase()}
                         </td>
@@ -613,14 +640,14 @@ export const DashboardPage: React.FC<DashboardPageProps> = ({
                                 SELL
                               </span>
                             ) : pos.spread_group ? (
-                              <span className="rounded border border-sky-500/40 bg-sky-500/12 px-1 py-0.5 text-[9px] font-bold text-sky-700 dark:border-sky-400/35 dark:text-sky-300">
+                              <span className="rounded border border-violet-500/40 bg-violet-500/12 px-1 py-0.5 text-[9px] font-bold text-violet-700 dark:border-violet-400/35 dark:text-violet-300">
                                 BUY
                               </span>
                             ) : null}
                             <span>{pos.contract_symbol}</span>
                           </span>
                         </td>
-                        <td className="py-2.5 pr-3 text-sky-600 dark:text-sky-300">
+                        <td className="py-2.5 pr-3 text-violet-600 dark:text-violet-300">
                           {pos.entry_price.toFixed(2)} <span className="text-slate-500">{pos.entry_time}</span>
                         </td>
                         <td className="py-2.5 pr-3 text-slate-700 dark:text-slate-200">
@@ -672,21 +699,21 @@ export const DashboardPage: React.FC<DashboardPageProps> = ({
                 Manage
               </button>
             </div>
-            <div className="divide-y divide-blue-500/10 dark:divide-slate-400/10">
+            <div className="divide-y divide-violet-500/10 dark:divide-violet-300/10">
               {data.strategies.map((st) => {
                 const pnl = st.today_pnl || 0;
                 return (
                   <div
                     key={st.slug}
                     className={`rounded px-1.5 py-2.5 transition-colors ${
-                      selectedSlug === st.slug ? 'bg-emerald-500/10 dark:bg-emerald-400/10' : 'hover:bg-blue-500/5 dark:hover:bg-slate-400/5'
+                      selectedSlug === st.slug ? 'bg-violet-500/10 dark:bg-violet-500/15' : 'hover:bg-violet-500/5 dark:hover:bg-violet-400/5'
                     }`}
                   >
                     <div className="flex items-center justify-between gap-2">
                       <button
                         type="button"
                         onClick={() => handleSelectStrategy(st.slug)}
-                        className="text-left text-xs font-semibold text-slate-800 hover:text-emerald-600 dark:text-slate-100 dark:hover:text-emerald-200"
+                        className="text-left text-xs font-semibold text-slate-800 hover:text-violet-600 dark:text-slate-100 dark:hover:text-violet-200"
                       >
                         {st.name}
                       </button>
@@ -704,14 +731,16 @@ export const DashboardPage: React.FC<DashboardPageProps> = ({
                         <span>·</span>
                         <span
                           className={
-                            st.mode === 'LIVE'
+                            st.mode === 'LIVE_PAPER'
+                              ? 'font-semibold text-teal-700 dark:text-teal-300'
+                              : st.mode === 'LIVE'
                               ? 'font-semibold text-emerald-600 dark:text-emerald-300'
                               : st.mode === 'PAPER'
-                              ? 'font-semibold text-sky-600 dark:text-sky-300'
+                              ? 'font-semibold text-violet-600 dark:text-violet-300'
                               : 'text-slate-500'
                           }
                         >
-                          {st.mode.toLowerCase()}
+                          {st.mode === 'LIVE_PAPER' ? 'live + paper' : st.mode.toLowerCase()}
                         </span>
                         <span>·</span>
                         <span>{st.timeframe || '5m'}</span>
@@ -755,9 +784,9 @@ export const DashboardPage: React.FC<DashboardPageProps> = ({
                       log.level === 'EXIT'
                         ? 'text-emerald-600 dark:text-emerald-300'
                         : log.level === 'ORDER'
-                        ? 'text-teal-600 dark:text-teal-300'
+                        ? 'text-fuchsia-600 dark:text-pink-300'
                         : log.level === 'SIGNAL'
-                        ? 'text-sky-600 dark:text-sky-300'
+                        ? 'text-violet-600 dark:text-violet-300'
                         : log.level === 'ERROR'
                         ? 'text-rose-600 dark:text-rose-400'
                         : log.level === 'WARN'

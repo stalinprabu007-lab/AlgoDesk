@@ -1957,7 +1957,7 @@ def compute_trailing_sl(
 ) -> float:
     """
     Monotonically raises stop-loss to protect favorable moves without premature whipsaw:
-    - orb_30m: once peak gain >= max(14.0, 0.80 * target_pts) (i.e. +24 on +30 TGT),
+    - orb_30m: once peak gain >= max(14.0, round(eff_tgt * (26.0 / 30.0), 1)) (i.e. +26 on +30 TGT),
       trails SL to max(current_sl, entry + 2.0, peak - max(8.0, 0.40 * target_pts)) (i.e. Peak - 12, min BE+2).
     - vwap_ema_pullback: once peak gain >= round(0.59 * eff_tgt, 1) (i.e. +6.5 on +11 TGT),
       locks SL at breakeven + profit cushion (entry + 1.5 NIFTY / +3.0 SENSEX).
@@ -1973,7 +1973,7 @@ def compute_trailing_sl(
 
     if slug == "orb_30m":
         eff_tgt = float(target_pts) if float(target_pts or 0.0) > 0 else 30.0
-        trig = max(14.0, round(eff_tgt * 0.80, 1))
+        trig = max(14.0, round(eff_tgt * (26.0 / 30.0), 1))
         trail_dist = max(8.0, round(eff_tgt * 0.40, 1))
         if gain >= trig:
             candidate = max(float(entry_price) + 2.0, float(peak_price) - trail_dist)
@@ -2223,11 +2223,21 @@ def evaluate_option_strategy(
         if prev["close"] > orb_30m_high and (before_hhmm < "09:45" or before_prev["close"] <= orb_30m_high):
             sl_low = round(max(0.05, float(prev["low"])), 2)
             tf_label = str((params or {}).get("timeframe") or "5m")
+            param_sl_pts = float((params or {}).get("sl_pts") or 0.0)
+            param_tgt_pts = float((params or {}).get("target_pts") or 30.0)
+            eff_trig = max(14.0, round(param_tgt_pts * (26.0 / 30.0), 1))
+            if param_sl_pts > 0:
+                return {
+                    "side": "BUY",
+                    "entry_at": "open",
+                    "reason": f"{tf_label} close ({prev['close']:.2f}) > 30m High ({orb_30m_high:.2f}) -> enter next candle · SL -{param_sl_pts:.0f} pts · Trail @+{eff_trig:.0f} -> +{param_tgt_pts:.0f} TGT",
+                    "strength": prev["close"] - orb_30m_high,
+                }
             return {
                 "side": "BUY",
                 "entry_at": "open",
                 "sl_price": sl_low,
-                "reason": f"{tf_label} close ({prev['close']:.2f}) > 30m High ({orb_30m_high:.2f}) -> enter next candle · SL Low {sl_low:.2f} · Trail @+24 -> +30 TGT",
+                "reason": f"{tf_label} close ({prev['close']:.2f}) > 30m High ({orb_30m_high:.2f}) -> enter next candle · SL Low {sl_low:.2f} · Trail @+{eff_trig:.0f} -> +{param_tgt_pts:.0f} TGT",
                 "strength": prev["close"] - orb_30m_high,
             }
         return None

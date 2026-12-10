@@ -97,7 +97,7 @@ export function getStrategyDisplayMeta(
     trailingSlLabel = '1.5R TGT · Swing SL · Trail +1R';
   } else if (isOrb30m) {
     const tgt = (st?.target_pts ?? 0) > 0 ? Number(st?.target_pts) : 30;
-    const trig = Math.max(14, Number((tgt * 0.8).toFixed(1)));
+    const trig = Math.max(14, Number((tgt * (26 / 30)).toFixed(1)));
     const gap = Math.max(8, Number((tgt * 0.4).toFixed(1)));
     trailingSlLabel = `Trail @+${trig}->Peak-${gap} (min BE+2)`;
   }

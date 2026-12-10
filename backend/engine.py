@@ -20,6 +20,20 @@ import live_feed
 _DAILY_REFRESH_ATTEMPTS: dict[tuple[int, str], float] = {}
 _LIVE_FAST_RECONCILE_UNTIL: dict[int, float] = {}
 _AUTO_CHASED_ORDERS: dict[str, float] = {}
+_LIVE_EXIT_FAIL_LOG: dict[int, float] = {}
+
+
+def _mode_execution_list(strategy_mode: str, *, force_paper: bool = False) -> list[str]:
+    if force_paper:
+        return ["PAPER"]
+    m = str(strategy_mode or "PAUSED").upper()
+    if m == "LIVE_PAPER":
+        return ["LIVE", "PAPER"]
+    if m == "LIVE":
+        return ["LIVE"]
+    if m == "PAPER":
+        return ["PAPER"]
+    return []
 
 
 def _mask_secret(val: str) -> str:
@@ -289,7 +303,8 @@ def _group_positions_for_stats(pos_list: list[dict]) -> list[dict]:
     for p in pos_list:
         sg = str(p.get("spread_group") or "").strip()
         if sg:
-            groups.setdefault(sg, []).append(p)
+            sg_mode = str(p.get("mode") or "PAPER").upper()
+            groups.setdefault(f"{sg}::{sg_mode}", []).append(p)
         else:
             singles.append(p)
 
@@ -346,6 +361,14 @@ def _group_positions_for_stats(pos_list: list[dict]) -> list[dict]:
     return out
 
 
+def _log_live_exit_failure(conn, user_id: int, pos, message: str) -> None:
+    pos_id = int(pos["id"]) if pos and "id" in pos.keys() else 0
+    now_ts = time.time()
+    if (now_ts - _LIVE_EXIT_FAIL_LOG.get(pos_id, 0.0)) >= 15.0:
+        _LIVE_EXIT_FAIL_LOG[pos_id] = now_ts
+        db.add_log(conn, user_id, "ERROR", pos["strategy_slug"], message)
+
+
 def _close_live_broker_position(conn, user_id: int, pos, exit_p: float, reason: str) -> str:
     """
     Sends a real closing aggressive limit order to the connected broker for a LIVE position
@@ -359,6 +382,12 @@ def _close_live_broker_position(conn, user_id: int, pos, exit_p: float, reason: 
         (user_id, broker_code),
     ).fetchone()
     if not b_row or b_row["status"] != "CONNECTED" or not b_row["access_token"]:
+        _log_live_exit_failure(
+            conn,
+            user_id,
+            pos,
+            f"Live exit skipped ({pos['contract_symbol']}): broker '{broker_code}' is not connected. Re-login to square off!",
+        )
         return ""
 
     idx = str(pos["index_symbol"] or "NIFTY").upper()
@@ -378,11 +407,13 @@ def _close_live_broker_position(conn, user_id: int, pos, exit_p: float, reason: 
             res = client.place_order(exchange, tradingsymbol, exit_side, qty, "LIMIT", limit_exit)
         elif broker_code == "dhan":
             if not symbol_token:
+                _log_live_exit_failure(conn, user_id, pos, f"Live exit failed ({tradingsymbol}): missing Dhan securityId")
                 return ""
             client = brokers.DhanHQClient(b_row["client_id"], b_row["access_token"])
             res = client.place_order("NSE_FNO" if exchange == "NFO" else "BSE_FNO", symbol_token, exit_side, qty, "LIMIT", limit_exit)
         else:
             if not symbol_token:
+                _log_live_exit_failure(conn, user_id, pos, f"Live exit failed ({tradingsymbol}): missing Angel One symboltoken")
                 return ""
             try:
                 client = brokers.AngelOneClient(b_row["api_key"], b_row["access_token"])
@@ -394,7 +425,11 @@ def _close_live_broker_position(conn, user_id: int, pos, exit_p: float, reason: 
                 client = brokers.AngelOneClient(b_row["api_key"], new_jwt)
                 res = client.place_order(exchange, tradingsymbol, symbol_token, exit_side, qty, "LIMIT", limit_exit)
 
-        exit_oid = str(res.get("order_id", ""))
+        exit_oid = str(res.get("order_id") or "").strip()
+        if not exit_oid:
+            _log_live_exit_failure(conn, user_id, pos, f"Live exit failed ({tradingsymbol}): broker returned empty order_id")
+            return ""
+        _LIVE_FAST_RECONCILE_UNTIL[user_id] = time.time() + 15.0
         conn.execute(
             """
             INSERT INTO orders (user_id, strategy_slug, broker_code, mode, contract_symbol, index_symbol, strike, option_type, side, order_type, qty, price, trigger_price, target_price, sl_price, status, broker_order_id, created_at)
@@ -411,7 +446,7 @@ def _close_live_broker_position(conn, user_id: int, pos, exit_p: float, reason: 
         )
         return exit_oid
     except Exception as exc:
-        db.add_log(conn, user_id, "ERROR", pos["strategy_slug"], f"Live exit order warning ({tradingsymbol}): {exc}")
+        _log_live_exit_failure(conn, user_id, pos, f"Live exit order warning ({tradingsymbol}): {exc}")
         return ""
 
 
@@ -445,12 +480,12 @@ def _mark_to_market_paper_positions(conn, user_id: int, *, only_mode: str | None
     for row in open_rows:
         sg = str(row["spread_group"] or "").strip() if "spread_group" in row.keys() else ""
         if sg:
-            spread_groups.setdefault(sg, []).append(row)
+            spread_groups.setdefault(f"{sg}::{row['mode']}", []).append(row)
         else:
             single_rows.append(row)
 
-    # 1. Process multi-leg Iron Condor spread groups atomically
-    for sg, legs in spread_groups.items():
+    # 1. Process multi-leg Iron Condor spread groups atomically per mode (LIVE vs PAPER)
+    for sg_key, legs in spread_groups.items():
         first = legs[0]
         idx = first["index_symbol"]
         slug = first["strategy_slug"]
@@ -493,8 +528,8 @@ def _mark_to_market_paper_positions(conn, user_id: int, *, only_mode: str | None
         cur_debit = round(max(0.05, cur_debit), 2)
 
         realized_row = conn.execute(
-            "SELECT COALESCE(SUM(realized_pnl), 0.0) AS r_pnl FROM positions WHERE user_id = ? AND strategy_slug = ? AND session_date = ? AND status = 'CLOSED'",
-            (user_id, slug, today_str),
+            "SELECT COALESCE(SUM(realized_pnl), 0.0) AS r_pnl FROM positions WHERE user_id = ? AND strategy_slug = ? AND mode = ? AND session_date = ? AND status = 'CLOSED'",
+            (user_id, slug, first["mode"], today_str),
         ).fetchone()
         realized_today = float(realized_row["r_pnl"]) if realized_row else 0.0
         spot_now = float(snap["tickers"].get(idx, {}).get("price") or 0.0)
@@ -513,6 +548,7 @@ def _mark_to_market_paper_positions(conn, user_id: int, *, only_mode: str | None
 
         if hit_reason:
             total_net = 0.0
+            closed_legs = 0
             # Close SELL legs before BUY protective wings in LIVE mode so broker margin does not spike
             for r in sorted(legs, key=lambda x: 0 if _pos_side(x) == "SELL" else 1):
                 ex_p = leg_ltps[r["id"]]
@@ -520,11 +556,15 @@ def _mark_to_market_paper_positions(conn, user_id: int, *, only_mode: str | None
                 r_entry = float(r["entry_price"])
                 r_qty = int(r["qty"])
                 if r["mode"] == "LIVE":
-                    _close_live_broker_position(conn, user_id, r, ex_p, hit_reason)
+                    exit_oid = _close_live_broker_position(conn, user_id, r, ex_p, hit_reason)
+                    if not exit_oid:
+                        conn.execute("UPDATE positions SET ltp = ? WHERE id = ?", (ex_p, r["id"]))
+                        continue
                 chg = signed_leg_charges(r_side, r_entry, ex_p, r_qty)
                 gross = signed_leg_pnl(r_side, r_entry, ex_p, r_qty)
                 net = round(gross - chg, 2)
                 total_net = round(total_net + net, 2)
+                closed_legs += 1
                 conn.execute(
                     """
                     UPDATE positions
@@ -539,13 +579,14 @@ def _mark_to_market_paper_positions(conn, user_id: int, *, only_mode: str | None
                         "UPDATE users SET paper_capital = paper_capital + ? WHERE id = ?",
                         (cap_delta, user_id),
                     )
-            db.add_log(
-                conn,
-                user_id,
-                "WARN" if hit_reason in ("MAX_LOSS_CAP", "SL") else "EXIT",
-                slug,
-                f"Iron Condor {hit_reason} exit @ spread ₹{cur_debit:.2f} (PE {short_pe} / CE {short_ce}) · Net {'+' if total_net >= 0 else ''}₹{total_net:,.2f}",
-            )
+            if closed_legs > 0:
+                db.add_log(
+                    conn,
+                    user_id,
+                    "WARN" if hit_reason in ("MAX_LOSS_CAP", "SL") else "EXIT",
+                    slug,
+                    f"Iron Condor [{first['mode']}] {hit_reason} exit @ spread ₹{cur_debit:.2f} (PE {short_pe} / CE {short_ce}) · Net {'+' if total_net >= 0 else ''}₹{total_net:,.2f}",
+                )
         else:
             for r in legs:
                 conn.execute("UPDATE positions SET ltp = ? WHERE id = ?", (leg_ltps[r["id"]], r["id"]))
@@ -573,8 +614,8 @@ def _mark_to_market_paper_positions(conn, user_id: int, *, only_mode: str | None
         st_code_text = str(strat_row["code_text"] or "") if strat_row and "code_text" in strat_row.keys() else ""
 
         realized_row = conn.execute(
-            "SELECT COALESCE(SUM(realized_pnl), 0.0) AS r_pnl FROM positions WHERE user_id = ? AND strategy_slug = ? AND session_date = ? AND status = 'CLOSED'",
-            (user_id, row["strategy_slug"], today_str),
+            "SELECT COALESCE(SUM(realized_pnl), 0.0) AS r_pnl FROM positions WHERE user_id = ? AND strategy_slug = ? AND mode = ? AND session_date = ? AND status = 'CLOSED'",
+            (user_id, row["strategy_slug"], row["mode"], today_str),
         ).fetchone()
         realized_today = float(realized_row["r_pnl"]) if realized_row else 0.0
         entry_p = float(row["entry_price"])
@@ -636,7 +677,10 @@ def _mark_to_market_paper_positions(conn, user_id: int, *, only_mode: str | None
 
         if hit_reason:
             if row["mode"] == "LIVE":
-                _close_live_broker_position(conn, user_id, row, exit_p, hit_reason)
+                exit_oid = _close_live_broker_position(conn, user_id, row, exit_p, hit_reason)
+                if not exit_oid:
+                    conn.execute("UPDATE positions SET ltp = ?, peak_ltp = ? WHERE id = ?", (live_ltp, new_peak, row["id"]))
+                    continue
             chg = signed_leg_charges(row_side, entry_p, exit_p, int(row["qty"]))
             gross = signed_leg_pnl(row_side, entry_p, exit_p, int(row["qty"]))
             net = round(gross - chg, 2)
@@ -841,6 +885,36 @@ def _place_order_core(conn, user_id: int, body: dict, *, enforce_market_hours: b
     )
     trigger_price = float(body.get("trigger_price") or 0.0)
     limit_buffer = float(body.get("limit_buffer") or 0.0)
+
+    b_row = None
+    exchange = market_data.INDEX_CONFIG[index_symbol]["exchange"]
+    tradingsymbol = str(body.get("broker_symbol") or resolved_contract["tradingsymbol"] or contract_symbol.replace(" ", ""))
+    if mode == "LIVE":
+        b_row = conn.execute(
+            "SELECT * FROM broker_connections WHERE user_id = ? AND broker_code = ?",
+            (user_id, broker_code),
+        ).fetchone()
+        if not b_row or b_row["status"] != "CONNECTED" or not b_row["access_token"]:
+            raise RuntimeError(f"Broker '{broker_code}' is not connected. Connect live API credentials in Brokers & API first.")
+
+        if order_type == "LIMIT" and float(body.get("price") or 0.0) <= 0 and ltp_source not in ("angelone_ws", "angelone_rest"):
+            try:
+                if broker_code == "zerodha":
+                    q_res = brokers.ZerodhaKiteClient(b_row["api_key"], b_row["access_token"]).get_ltp([f"{exchange}:{tradingsymbol}"])
+                    q_ltp = float(((q_res.get("data") or {}).get(f"{exchange}:{tradingsymbol}") or {}).get("last_price") or 0.0)
+                    if q_ltp > 0:
+                        live_opt = q_ltp
+                elif broker_code == "dhan":
+                    sec_id_q = str(body.get("security_id") or resolved_contract.get("symbol_token") or "")
+                    if sec_id_q.isdigit():
+                        seg_q = "NSE_FNO" if exchange == "NFO" else "BSE_FNO"
+                        q_res = brokers.DhanHQClient(b_row["client_id"], b_row["access_token"]).get_ltp(seg_q, [int(sec_id_q)])
+                        q_ltp = float((((q_res.get("data") or {}).get(seg_q) or {}).get(sec_id_q) or {}).get("last_price") or 0.0)
+                        if q_ltp > 0:
+                            live_opt = q_ltp
+            except Exception:
+                pass
+
     if order_type == "LIMIT":
         raw_limit = float(body.get("price") or 0.0)
         if raw_limit <= 0:
@@ -908,36 +982,7 @@ def _place_order_core(conn, user_id: int, body: dict, *, enforce_market_hours: b
     time_hm = db.now_ist().strftime("%H:%M")
 
     if mode == "LIVE":
-        b_row = conn.execute(
-            "SELECT * FROM broker_connections WHERE user_id = ? AND broker_code = ?",
-            (user_id, broker_code),
-        ).fetchone()
-        if not b_row or b_row["status"] != "CONNECTED" or not b_row["access_token"]:
-            raise RuntimeError(f"Broker '{broker_code}' is not connected. Connect live API credentials in Brokers & API first.")
-
-        exchange = market_data.INDEX_CONFIG[index_symbol]["exchange"]
-        tradingsymbol = str(body.get("broker_symbol") or resolved_contract["tradingsymbol"] or contract_symbol.replace(" ", ""))
-        if order_type == "LIMIT" and float(body.get("price") or 0.0) <= 0 and ltp_source != "angelone_ws":
-            try:
-                if broker_code == "zerodha":
-                    q_res = brokers.ZerodhaKiteClient(b_row["api_key"], b_row["access_token"]).get_ltp([f"{exchange}:{tradingsymbol}"])
-                    q_ltp = float(((q_res.get("data") or {}).get(f"{exchange}:{tradingsymbol}") or {}).get("last_price") or 0.0)
-                    if q_ltp > 0:
-                        live_opt = q_ltp
-                        exec_price = round(live_opt + (limit_buffer if side == "BUY" else -limit_buffer), 2)
-                        fill_price = round(min(exec_price, live_opt) if side == "BUY" else exec_price, 2)
-                elif broker_code == "dhan":
-                    sec_id_q = str(body.get("security_id") or resolved_contract.get("symbol_token") or "")
-                    if sec_id_q.isdigit():
-                        seg_q = "NSE_FNO" if exchange == "NFO" else "BSE_FNO"
-                        q_res = brokers.DhanHQClient(b_row["client_id"], b_row["access_token"]).get_ltp(seg_q, [int(sec_id_q)])
-                        q_ltp = float((((q_res.get("data") or {}).get(seg_q) or {}).get(sec_id_q) or {}).get("last_price") or 0.0)
-                        if q_ltp > 0:
-                            live_opt = q_ltp
-                            exec_price = round(live_opt + (limit_buffer if side == "BUY" else -limit_buffer), 2)
-                            fill_price = round(min(exec_price, live_opt) if side == "BUY" else exec_price, 2)
-            except Exception:
-                pass
+        assert b_row is not None
         if order_type in ("LIMIT", "SL"):
             exec_price = _round_tick_05(exec_price)
         if trigger_price > 0:
@@ -966,7 +1011,9 @@ def _place_order_core(conn, user_id: int, body: dict, *, enforce_market_hours: b
                 client = brokers.AngelOneClient(b_row["api_key"], new_jwt)
                 res = client.place_order(exchange, tradingsymbol, symbol_token, side, qty, order_type, broker_order_price)
 
-        broker_order_id = res["order_id"]
+        broker_order_id = str(res.get("order_id") or "").strip()
+        if not broker_order_id:
+            raise RuntimeError(f"Broker '{broker_code}' returned an empty order ID.")
         _LIVE_FAST_RECONCILE_UNTIL[user_id] = time.time() + 15.0
         conn.execute(
             """
@@ -1032,6 +1079,7 @@ def _place_iron_condor_order_group(
     scan_res: dict,
     live_broker: str,
     *,
+    exec_mode: str | None = None,
     enforce_market_hours: bool = False,
 ) -> dict:
     """
@@ -1044,12 +1092,14 @@ def _place_iron_condor_order_group(
         raise ValueError("Invalid 4-leg Iron Condor strike setup")
 
     idx = st["index_symbol"]
-    mode = str(st["mode"]).upper()
+    mode = str(exec_mode or st["mode"]).upper()
+    if mode not in ("LIVE", "PAPER"):
+        mode = "PAPER"
     broker_code = "paper" if mode == "PAPER" else live_broker
     lots = int(st["lots"] or 2)
     qty = lots * market_data.INDEX_CONFIG[idx]["lot_size"]
     tp_pct = min(90.0, max(15.0, float(st["target_pts"] or 45.0)))
-    spread_group = f"ic_{int(db.now_ist().timestamp() * 1000)}"
+    spread_group = f"ic_{int(db.now_ist().timestamp() * 1000)}_{mode.lower()}"
 
     # Resolve live LTPs for each leg before computing target debit
     live_legs = []
@@ -1255,6 +1305,32 @@ def _compute_strategy_report(strat: dict, positions: list[dict], today_str: str)
     profit_factor = round(gross_wins / gross_losses, 2) if gross_losses > 0 else (round(gross_wins, 2) if gross_wins > 0 else 0.0)
     closed_pnls = wins_list + losses_list
 
+    live_net_pnl = 0.0
+    paper_net_pnl = 0.0
+    live_today_pnl = 0.0
+    paper_today_pnl = 0.0
+    live_pos_list = [p for p in s_pos if str(p.get("mode") or "PAPER").upper() == "LIVE"]
+    paper_pos_list = [p for p in s_pos if str(p.get("mode") or "PAPER").upper() != "LIVE"]
+    live_trades_count = len(_group_positions_for_stats(live_pos_list))
+    paper_trades_count = len(_group_positions_for_stats(paper_pos_list))
+
+    for p in s_pos:
+        p_qty = int(p.get("qty") or 0)
+        p_entry = float(p.get("entry_price") or 0.0)
+        p_ltp = float(p.get("ltp") or 0.0)
+        p_side = _pos_side(p)
+        p_status = str(p.get("status") or "CLOSED").upper()
+        p_mtm = signed_leg_pnl(p_side, p_entry, p_ltp, p_qty) if p_status == "OPEN" else float(p.get("realized_pnl") or 0.0)
+        p_sess = str(p.get("session_date") or today_str)
+        if str(p.get("mode") or "PAPER").upper() == "LIVE":
+            live_net_pnl += p_mtm
+            if p_sess == today_str:
+                live_today_pnl += p_mtm
+        else:
+            paper_net_pnl += p_mtm
+            if p_sess == today_str:
+                paper_today_pnl += p_mtm
+
     return {
         "slug": slug,
         "name": str(strat.get("name") or slug),
@@ -1285,6 +1361,12 @@ def _compute_strategy_report(strat: dict, positions: list[dict], today_str: str)
         "realized_pnl": round(realized_net, 2),
         "unrealized_pnl": round(unrealized_pnl, 2),
         "today_pnl": round(today_pnl, 2),
+        "live_net_pnl": round(live_net_pnl, 2),
+        "paper_net_pnl": round(paper_net_pnl, 2),
+        "live_today_pnl": round(live_today_pnl, 2),
+        "paper_today_pnl": round(paper_today_pnl, 2),
+        "live_trades_count": live_trades_count,
+        "paper_trades_count": paper_trades_count,
         "avg_win": avg_win,
         "avg_loss": avg_loss,
         "expectancy": expectancy,
@@ -1351,6 +1433,42 @@ def _deploy_all_live(conn, user_id: int) -> dict:
         "INFO",
         "engine",
         f"Deployed all {cur.rowcount} strategies in LIVE mode via {connected['display_name']} · Auto-Engine ON ({market_label})",
+    )
+    conn.commit()
+    return {
+        "ok": True,
+        "deployed_count": cur.rowcount,
+        "broker_code": connected["broker_code"],
+        "broker_name": connected["display_name"],
+        "auto_engine_enabled": True,
+        "market_open": market_open,
+        "market_status": market_label,
+    }
+
+
+def _deploy_all_live_paper(conn, user_id: int) -> dict:
+    _ensure_daily_broker_sessions(conn, user_id)
+    connected = conn.execute(
+        "SELECT broker_code, display_name FROM broker_connections WHERE user_id = ? AND status = 'CONNECTED' AND access_token != '' ORDER BY is_primary DESC LIMIT 1",
+        (user_id,),
+    ).fetchone()
+    if not connected:
+        raise ValueError(
+            "No broker API is connected for today. Complete Daily Broker Login in Brokers & API before activating Live + Paper."
+        )
+    ts = db.now_ist_iso()
+    cur = conn.execute(
+        "UPDATE strategies SET mode = 'LIVE_PAPER', updated_at = ? WHERE user_id = ?",
+        (ts, user_id),
+    )
+    conn.execute("UPDATE users SET auto_engine_enabled = 1 WHERE id = ?", (user_id,))
+    market_open, market_label = market_data.is_indian_market_open()
+    db.add_log(
+        conn,
+        user_id,
+        "INFO",
+        "engine",
+        f"Deployed all {cur.rowcount} strategies in LIVE + PAPER mode via {connected['display_name']} · Auto-Engine ON ({market_label})",
     )
     conn.commit()
     return {
@@ -1449,8 +1567,8 @@ def _validate_schedule_payload(body: dict, existing=None) -> dict:
     )
     deploy_mode_raw = body.get("deploy_mode") if "deploy_mode" in body else (existing["deploy_mode"] if existing else "PAPER")
     deploy_mode = str(deploy_mode_raw or "PAPER").strip().upper()
-    if deploy_mode not in ("PAPER", "LIVE", "LOGIN_ONLY"):
-        raise ValueError("Deploy mode must be PAPER, LIVE, or LOGIN_ONLY")
+    if deploy_mode not in ("PAPER", "LIVE", "LIVE_PAPER", "LOGIN_ONLY"):
+        raise ValueError("Deploy mode must be PAPER, LIVE, LIVE_PAPER, or LOGIN_ONLY")
 
     if "strategy_slugs" in body:
         raw_slugs = body.get("strategy_slugs") or []
@@ -1513,7 +1631,7 @@ def _execute_schedule(conn, user_id: int, sched_row, *, now_dt: datetime | None 
     refusal_reason = ""
     if auto_login and failed_brokers and not connected_brokers:
         refusal_reason = str(failed_brokers[0]["last_error"] or f"{failed_brokers[0]['display_name']} daily login failed")
-    elif deploy_mode == "LIVE" and not connected_brokers:
+    elif deploy_mode in ("LIVE", "LIVE_PAPER") and not connected_brokers:
         if failed_brokers and failed_brokers[0]["last_error"]:
             refusal_reason = str(failed_brokers[0]["last_error"])
         else:
@@ -1538,7 +1656,7 @@ def _execute_schedule(conn, user_id: int, sched_row, *, now_dt: datetime | None 
         updated = conn.execute("SELECT * FROM schedules WHERE id = ?", (sched_id,)).fetchone()
         return {"executed": False, "refused": True, "run_status": "REFUSED", "run_reason": refusal_reason, "schedule": _serialize_schedule(updated)}
 
-    if deploy_mode in ("PAPER", "LIVE"):
+    if deploy_mode in ("PAPER", "LIVE", "LIVE_PAPER"):
         if target_slugs:
             ph = ",".join("?" for _ in target_slugs)
             matched_rows = conn.execute(
@@ -1598,8 +1716,9 @@ def _execute_schedule(conn, user_id: int, sched_row, *, now_dt: datetime | None 
             parts.append(f"Daily login verified ({names})")
         else:
             parts.append("No broker configured (Paper only)")
-    if deploy_mode in ("PAPER", "LIVE"):
-        parts.append(f"Deployed {scope_txt} in {deploy_mode} mode")
+    if deploy_mode in ("PAPER", "LIVE", "LIVE_PAPER"):
+        mode_disp = "LIVE + PAPER" if deploy_mode == "LIVE_PAPER" else deploy_mode
+        parts.append(f"Deployed {scope_txt} in {mode_disp} mode")
         if enable_auto_engine:
             parts.append("Auto-Engine ON")
     else:
@@ -1832,7 +1951,6 @@ class RequestHandler(BaseHTTPRequestHandler):
                     live_realized = 0.0
                     paper_pnl = 0.0
                     today_trades = [p for p in valid_positions if p["session_date"] == today]
-                    open_positions = [p for p in valid_positions if p["status"] == "OPEN"]
 
                     for p in valid_positions:
                         p_side = _pos_side(p)
@@ -1847,20 +1965,37 @@ class RequestHandler(BaseHTTPRequestHandler):
                             else:
                                 paper_pnl += mtm
 
+                    open_positions = [p for p in today_trades if p["status"] == "OPEN"]
                     grouped_all = _group_positions_for_stats(valid_positions)
                     grouped_today = [g for g in grouped_all if g["session_date"] == today]
                     grouped_closed_today = [g for g in grouped_today if g["status"] == "CLOSED"]
                     wins = sum(1 for g in grouped_closed_today if float(g["realized_pnl"]) > 0)
                     losses = sum(1 for g in grouped_closed_today if float(g["realized_pnl"]) <= 0)
                     capital_deployed = sum(float(p["entry_price"]) * int(p["qty"]) for p in open_positions)
-                    running_strats = sum(1 for s in strategies if s["mode"] in ("LIVE", "PAPER"))
+                    running_strats = sum(1 for s in strategies if s["mode"] in ("LIVE", "PAPER", "LIVE_PAPER"))
 
-                    # Strategy P&L aggregation
+                    # Strategy P&L aggregation (current session only, keeping LIVE and PAPER separated for LIVE_PAPER)
                     strat_pnl: dict[str, float] = {}
+                    strat_live_pnl: dict[str, float] = {}
+                    strat_paper_pnl: dict[str, float] = {}
+                    strat_paper_cnt: dict[str, int] = {}
                     for p in today_trades:
-                        strat_pnl[p["strategy_slug"]] = round(strat_pnl.get(p["strategy_slug"], 0.0) + float(p["pnl"]), 2)
+                        pslug = p["strategy_slug"]
+                        pval = float(p["pnl"])
+                        strat_pnl[pslug] = round(strat_pnl.get(pslug, 0.0) + pval, 2)
+                        if str(p.get("mode") or "PAPER").upper() == "LIVE":
+                            strat_live_pnl[pslug] = round(strat_live_pnl.get(pslug, 0.0) + pval, 2)
+                        else:
+                            strat_paper_pnl[pslug] = round(strat_paper_pnl.get(pslug, 0.0) + pval, 2)
+                            strat_paper_cnt[pslug] = strat_paper_cnt.get(pslug, 0) + 1
                     for s in strategies:
-                        s["today_pnl"] = strat_pnl.get(s["slug"], 0.0)
+                        pslug = s["slug"]
+                        s["live_today_pnl"] = strat_live_pnl.get(pslug, 0.0)
+                        s["paper_today_pnl"] = strat_paper_pnl.get(pslug, 0.0)
+                        if str(s["mode"]).upper() == "LIVE_PAPER":
+                            s["today_pnl"] = s["paper_today_pnl"] if strat_paper_cnt.get(pslug, 0) > 0 else s["live_today_pnl"]
+                        else:
+                            s["today_pnl"] = strat_pnl.get(pslug, 0.0)
 
                     # Equity curve from closed positions chronologically (grouped spreads count as 1 logical trade)
                     closed_all = sorted([g for g in grouped_all if g["status"] == "CLOSED"], key=lambda x: x["id"])
@@ -1873,6 +2008,7 @@ class RequestHandler(BaseHTTPRequestHandler):
                     self._send_json(
                         200,
                         {
+                            "session_date": today,
                             "user": user_fresh,
                             "market": snap,
                             "kpis": {
@@ -1888,7 +2024,7 @@ class RequestHandler(BaseHTTPRequestHandler):
                                 "running_strategies": running_strats,
                                 "total_strategies": len(strategies),
                             },
-                            "positions": valid_positions,
+                            "positions": today_trades,
                             "strategies": strategies,
                             "logs": logs,
                             "equity_curve": eq_points,
@@ -1925,47 +2061,28 @@ class RequestHandler(BaseHTTPRequestHandler):
                         if str(r["exit_reason"] or "").upper() != "WEEKEND_VOID"
                     ]
                     today = db.now_ist().strftime("%Y-%m-%d")
-                    for s in strategies:
-                        s_pos = [p for p in positions if p["strategy_slug"] == s["slug"]]
-                        s_grouped = _group_positions_for_stats(s_pos)
-                        s_today = [g for g in s_grouped if g["session_date"] == today]
-                        s_closed = [g for g in s_grouped if g["status"] == "CLOSED"]
-                        s_open_legs = [p for p in s_pos if p["status"] == "OPEN"]
 
-                        booked_pnl = sum(float(g["realized_pnl"]) for g in s_closed)
-                        open_pnl = sum(
+                    def _summarize_pos_subset(sub_pos: list[dict]) -> dict:
+                        g_all = _group_positions_for_stats(sub_pos)
+                        g_today = [g for g in g_all if g["session_date"] == today]
+                        g_closed = [g for g in g_all if g["status"] == "CLOSED"]
+                        o_legs = [p for p in sub_pos if p["status"] == "OPEN"]
+                        booked = sum(float(g["realized_pnl"]) for g in g_closed)
+                        open_v = sum(
                             signed_leg_pnl(_pos_side(p), float(p["entry_price"]), float(p["ltp"]), int(p["qty"]))
-                            for p in s_open_legs
+                            for p in o_legs
                         )
-
-                        s["booked_pnl"] = round(booked_pnl, 2)
-                        s["open_pnl"] = round(open_pnl, 2)
-                        s["open_legs"] = len(s_open_legs)
-                        s["closed_count"] = len(s_closed)
-                        s["net_pnl"] = round(booked_pnl + open_pnl, 2)
-                        s["today_pnl"] = round(sum(float(g["mtm"]) for g in s_today), 2)
-                        s_wins = [g for g in s_closed if float(g["realized_pnl"]) > 0]
-                        s_losses = [g for g in s_closed if float(g["realized_pnl"]) <= 0]
-                        s["wins"] = len(s_wins)
-                        s["losses"] = len(s_losses)
-                        s["win_rate"] = round((len(s_wins) / len(s_closed)) * 100.0, 1) if s_closed else 0.0
-
-                        today_closed = [g for g in s_today if g["status"] == "CLOSED"]
-                        s["today_wins"] = sum(1 for g in today_closed if float(g["realized_pnl"]) > 0)
-                        s["today_losses"] = sum(1 for g in today_closed if float(g["realized_pnl"]) <= 0)
-
-                        gw = sum(float(g["realized_pnl"]) for g in s_wins)
-                        gl = abs(sum(float(g["realized_pnl"]) for g in s_losses))
-                        s["profit_factor"] = round(gw / gl, 2) if gl > 0 else (round(gw, 2) if gw > 0 else 0.0)
-                        s["expectancy"] = round(booked_pnl / len(s_closed), 2) if s_closed else 0.0
-                        s["trades_count"] = len(s_grouped)
-
+                        w_list = [g for g in g_closed if float(g["realized_pnl"]) > 0]
+                        l_list = [g for g in g_closed if float(g["realized_pnl"]) <= 0]
+                        t_closed = [g for g in g_today if g["status"] == "CLOSED"]
+                        gw = sum(float(g["realized_pnl"]) for g in w_list)
+                        gl = abs(sum(float(g["realized_pnl"]) for g in l_list))
                         cum = 0.0
                         peak = 0.0
                         trough = 0.0
                         max_dd = 0.0
-                        for p in s_closed:
-                            cum += float(p["realized_pnl"])
+                        for cp in g_closed:
+                            cum += float(cp["realized_pnl"])
                             if cum > peak:
                                 peak = cum
                             if cum < trough:
@@ -1973,26 +2090,64 @@ class RequestHandler(BaseHTTPRequestHandler):
                             dd = cum - peak
                             if dd < max_dd:
                                 max_dd = dd
-                        if open_pnl != 0.0:
-                            cur_total = cum + open_pnl
+                        if open_v != 0.0:
+                            cur_total = cum + open_v
                             if cur_total > peak:
                                 peak = cur_total
                             if cur_total < trough:
                                 trough = cur_total
-                        s["peak_pnl"] = round(peak, 2)
-                        s["low_pnl"] = round(trough, 2)
-                        s["max_drawdown"] = round(max_dd, 2)
+                        return {
+                            "booked_pnl": round(booked, 2),
+                            "open_pnl": round(open_v, 2),
+                            "open_legs": len(o_legs),
+                            "closed_count": len(g_closed),
+                            "net_pnl": round(booked + open_v, 2),
+                            "today_pnl": round(sum(float(g["mtm"]) for g in g_today), 2),
+                            "wins": len(w_list),
+                            "losses": len(l_list),
+                            "win_rate": round((len(w_list) / len(g_closed)) * 100.0, 1) if g_closed else 0.0,
+                            "today_wins": sum(1 for g in t_closed if float(g["realized_pnl"]) > 0),
+                            "today_losses": sum(1 for g in t_closed if float(g["realized_pnl"]) <= 0),
+                            "profit_factor": round(gw / gl, 2) if gl > 0 else (round(gw, 2) if gw > 0 else 0.0),
+                            "expectancy": round(booked / len(g_closed), 2) if g_closed else 0.0,
+                            "trades_count": len(g_all),
+                            "peak_pnl": round(peak, 2),
+                            "low_pnl": round(trough, 2),
+                            "max_drawdown": round(max_dd, 2),
+                        }
+
+                    for s in strategies:
+                        s_pos = [p for p in positions if p["strategy_slug"] == s["slug"]]
+                        live_pos = [p for p in s_pos if str(p.get("mode") or "PAPER").upper() == "LIVE"]
+                        paper_pos = [p for p in s_pos if str(p.get("mode") or "PAPER").upper() != "LIVE"]
+                        live_stats = _summarize_pos_subset(live_pos)
+                        paper_stats = _summarize_pos_subset(paper_pos)
+                        if str(s["mode"]).upper() == "LIVE_PAPER" and paper_pos:
+                            primary_stats = paper_stats
+                        else:
+                            primary_stats = _summarize_pos_subset(s_pos)
+
+                        s.update(primary_stats)
+                        s["live_net_pnl"] = live_stats["net_pnl"]
+                        s["live_today_pnl"] = live_stats["today_pnl"]
+                        s["live_trades_count"] = live_stats["trades_count"]
+                        s["paper_net_pnl"] = paper_stats["net_pnl"]
+                        s["paper_today_pnl"] = paper_stats["today_pnl"]
+                        s["paper_trades_count"] = paper_stats["trades_count"]
                     self._send_json(200, {"strategies": strategies})
                 finally:
                     conn.close()
                 return
 
             if path == "/api/analytics/pnl":
+                mode_filter = str(qs.get("mode", ["ALL"])[0] or "ALL").strip().upper()
+                if mode_filter not in ("ALL", "LIVE", "PAPER"):
+                    mode_filter = "ALL"
                 conn = db.get_conn()
                 try:
                     _mark_to_market_paper_positions(conn, user_id)
                     conn.commit()
-                    positions = [
+                    all_raw_positions = [
                         dict(r)
                         for r in conn.execute("SELECT * FROM positions WHERE user_id = ? ORDER BY id ASC", (user_id,)).fetchall()
                         if str(r["exit_reason"] or "").upper() != "WEEKEND_VOID"
@@ -2006,6 +2161,25 @@ class RequestHandler(BaseHTTPRequestHandler):
 
                     today_live = 0.0
                     today_paper = 0.0
+                    for p_all in all_raw_positions:
+                        if p_all["session_date"] == today:
+                            p_side_all = _pos_side(p_all)
+                            mtm_all = (
+                                signed_leg_pnl(p_side_all, float(p_all["entry_price"]), float(p_all["ltp"]), int(p_all["qty"]))
+                                if p_all["status"] == "OPEN"
+                                else float(p_all["realized_pnl"])
+                            )
+                            if str(p_all.get("mode") or "PAPER").upper() == "LIVE":
+                                today_live += mtm_all
+                            else:
+                                today_paper += mtm_all
+
+                    positions = (
+                        [p for p in all_raw_positions if str(p.get("mode") or "PAPER").upper() == mode_filter]
+                        if mode_filter in ("LIVE", "PAPER")
+                        else all_raw_positions
+                    )
+
                     week_pnl = 0.0
                     month_pnl = 0.0
                     total_gross = 0.0
@@ -2024,14 +2198,42 @@ class RequestHandler(BaseHTTPRequestHandler):
                     chg_stamp = 0.0
                     chg_gst = 0.0
 
+                    archived_meta_map = {
+                        "manual": {"name": "Manual Orders", "timeframe": "5m", "lots": 1},
+                        "renko_3_blocks_15m": {"name": "Renko 3 Blocks 15M (Archived)", "timeframe": "15m", "lots": 2},
+                        "renko_2_blocks_15m": {"name": "Renko 2 Blocks 15M (Archived)", "timeframe": "15m", "lots": 2},
+                        "renko_3_10_block_size": {"name": "Renko_3_10-Block Size (Archived)", "timeframe": "5m", "lots": 2},
+                        "renko_2_10_block_size": {"name": "Renko_2_10-Block Size (Archived)", "timeframe": "5m", "lots": 2},
+                        "renko_atr_5m": {"name": "Renko_ATR_5M (Archived)", "timeframe": "5m", "lots": 2},
+                        "sensex_renko_5_10_block_size": {"name": "SENSEX_Renko_5_10-Block Size (Archived)", "timeframe": "5m", "lots": 2},
+                        "pdc_renko_atr_5m": {"name": "PDC_Renko_ATR_5M (Archived)", "timeframe": "5m", "lots": 2},
+                        "sensex_pdc_renko_atr_5m": {"name": "SENSEX_PDC_Renko_ATR_5M (Archived)", "timeframe": "5m", "lots": 2},
+                    }
+                    archived_strats: dict[str, dict] = {}
+                    for p in positions:
+                        pslug = str(p.get("strategy_slug") or "manual")
+                        if pslug not in strat_names and pslug not in archived_strats:
+                            preset = archived_meta_map.get(pslug)
+                            nice_name = preset["name"] if preset else (
+                                f"{pslug.replace('_', ' ').title()} (Archived)" if pslug != "manual" else "Manual Orders"
+                            )
+                            archived_strats[pslug] = {
+                                "slug": pslug,
+                                "name": nice_name,
+                                "index_symbol": p.get("index_symbol") or ("SENSEX" if "sensex" in pslug else "NIFTY"),
+                                "timeframe": preset["timeframe"] if preset else ("15m" if "15m" in pslug else "5m"),
+                                "mode": "PAPER" if pslug == "manual" else "ARCHIVED",
+                                "apply_on": "BOTH",
+                                "lots": preset["lots"] if preset else 1,
+                            }
+                            strat_names[pslug] = archived_strats[pslug]
+
                     for p in positions:
                         p_side = _pos_side(p)
+                        p["side"] = p_side
                         mtm = signed_leg_pnl(p_side, float(p["entry_price"]), float(p["ltp"]), int(p["qty"])) if p["status"] == "OPEN" else float(p["realized_pnl"])
-                        if p["session_date"] == today:
-                            if p["mode"] == "LIVE":
-                                today_live += mtm
-                            else:
-                                today_paper += mtm
+                        p["pnl"] = round(mtm, 2)
+                        p["strategy_name"] = strat_names.get(p["strategy_slug"], {}).get("name", p["strategy_slug"])
                         if p["session_date"] >= week_start:
                             week_pnl += mtm
                         if p["session_date"].startswith(month_prefix):
@@ -2069,19 +2271,16 @@ class RequestHandler(BaseHTTPRequestHandler):
                     strat_breakdown.sort(key=lambda x: x["pnl"], reverse=True)
 
                     strategy_reports = [_compute_strategy_report(s, positions, today) for s in strategies]
-                    manual_pos = [p for p in positions if p["strategy_slug"] == "manual"]
-                    if manual_pos:
-                        strategy_reports.append(
-                            _compute_strategy_report(
-                                {"slug": "manual", "name": "Manual Orders", "index_symbol": "NIFTY", "timeframe": "5m", "mode": "PAPER", "apply_on": "BOTH", "lots": 2},
-                                positions,
-                                today,
-                            )
-                        )
+                    for arch_slug in sorted(archived_strats.keys()):
+                        strategy_reports.append(_compute_strategy_report(archived_strats[arch_slug], positions, today))
+
+                    all_positions = list(reversed(positions))
 
                     self._send_json(
                         200,
                         {
+                            "session_date": today,
+                            "mode_filter": mode_filter,
                             "summary": {
                                 "today_live": round(today_live, 2),
                                 "today_paper": round(today_paper, 2),
@@ -2095,6 +2294,7 @@ class RequestHandler(BaseHTTPRequestHandler):
                             "daily": [{"date": k, "pnl": v} for k, v in sorted(daily_map.items())],
                             "by_strategy": strat_breakdown,
                             "strategy_reports": strategy_reports,
+                            "all_positions": all_positions,
                             "by_index": by_index,
                             "by_type": by_type,
                             "charges_breakdown": {
@@ -2118,11 +2318,25 @@ class RequestHandler(BaseHTTPRequestHandler):
                     _mark_to_market_paper_positions(conn, user_id)
                     conn.commit()
                     strat = conn.execute("SELECT * FROM strategies WHERE user_id = ? AND slug = ?", (user_id, slug)).fetchone()
-                    if not strat and slug != "manual":
+                    positions = [dict(r) for r in conn.execute("SELECT * FROM positions WHERE user_id = ? AND strategy_slug = ? ORDER BY id ASC", (user_id, slug)).fetchall()]
+                    if not strat and slug != "manual" and not positions:
                         self._send_json(404, {"error": "Strategy not found"})
                         return
-                    strat_dict = dict(strat) if strat else {"slug": "manual", "name": "Manual Orders", "index_symbol": "NIFTY", "timeframe": "5m", "mode": "PAPER", "apply_on": "BOTH", "lots": 2}
-                    positions = [dict(r) for r in conn.execute("SELECT * FROM positions WHERE user_id = ? AND strategy_slug = ? ORDER BY id ASC", (user_id, slug)).fetchall()]
+                    if strat:
+                        strat_dict = dict(strat)
+                    elif slug == "manual":
+                        strat_dict = {"slug": "manual", "name": "Manual Orders", "index_symbol": "NIFTY", "timeframe": "5m", "mode": "PAPER", "apply_on": "BOTH", "lots": 2}
+                    else:
+                        first_pos = positions[0]
+                        strat_dict = {
+                            "slug": slug,
+                            "name": f"{slug.replace('_', ' ').title()} (Archived)",
+                            "index_symbol": first_pos.get("index_symbol") or ("SENSEX" if "sensex" in slug else "NIFTY"),
+                            "timeframe": "15m" if "15m" in slug else "5m",
+                            "mode": "ARCHIVED",
+                            "apply_on": "BOTH",
+                            "lots": 1,
+                        }
                     today = db.now_ist().strftime("%Y-%m-%d")
                     self._send_json(200, {"report": _compute_strategy_report(strat_dict, positions, today)})
                 finally:
@@ -2264,6 +2478,7 @@ class RequestHandler(BaseHTTPRequestHandler):
                     exit_hm = db.now_ist().strftime("%H:%M")
                     total_net = 0.0
                     last_exit_p = 0.0
+                    closed_legs_cnt = 0
                     for leg in target_legs:
                         resolved = brokers.instrument_master.resolve_option_contract(leg["index_symbol"], int(leg["strike"]), leg["option_type"])
                         exit_p, _ = live_feed.live_stream.get_option_ltp(
@@ -2274,7 +2489,13 @@ class RequestHandler(BaseHTTPRequestHandler):
                             exchange=resolved.get("exchange", "NFO"),
                         )
                         if leg["mode"] == "LIVE":
-                            _close_live_broker_position(conn, user_id, leg, exit_p, "MANUAL")
+                            exit_oid = _close_live_broker_position(conn, user_id, leg, exit_p, "MANUAL")
+                            if not exit_oid:
+                                conn.execute("UPDATE positions SET ltp = ? WHERE id = ?", (exit_p, leg["id"]))
+                                conn.commit()
+                                raise ValueError(
+                                    f"Live broker square-off failed for {leg['contract_symbol']} — position kept OPEN. Verify broker connection or retry."
+                                )
                         leg_side = _pos_side(leg)
                         leg_entry = float(leg["entry_price"])
                         leg_qty = int(leg["qty"])
@@ -2283,6 +2504,7 @@ class RequestHandler(BaseHTTPRequestHandler):
                         net = round(gross - chg, 2)
                         total_net = round(total_net + net, 2)
                         last_exit_p = exit_p
+                        closed_legs_cnt += 1
                         conn.execute(
                             """
                             UPDATE positions
@@ -2297,19 +2519,20 @@ class RequestHandler(BaseHTTPRequestHandler):
                                 "UPDATE users SET paper_capital = paper_capital + ? WHERE id = ?",
                                 (cap_delta, user_id),
                             )
+                        conn.commit()
                     db.add_log(
                         conn,
                         user_id,
                         "EXIT",
                         pos["strategy_slug"],
                         (
-                            f"Manual Iron Condor close ({len(target_legs)} legs) · Net P&L {'+' if total_net >= 0 else ''}₹{total_net:,.2f}"
-                            if len(target_legs) > 1
+                            f"Manual Iron Condor close ({closed_legs_cnt} legs) · Net P&L {'+' if total_net >= 0 else ''}₹{total_net:,.2f}"
+                            if closed_legs_cnt > 1
                             else f"Manual exit @ {last_exit_p:.2f} · {pos['contract_symbol']} · Net P&L {'+' if total_net >= 0 else ''}₹{total_net:,.2f}"
                         ),
                     )
                     conn.commit()
-                    self._send_json(200, {"ok": True, "exit_price": last_exit_p, "realized_pnl": total_net, "closed_legs": len(target_legs)})
+                    self._send_json(200, {"ok": True, "exit_price": last_exit_p, "realized_pnl": total_net, "closed_legs": closed_legs_cnt})
                 finally:
                     conn.close()
                 return
@@ -2324,6 +2547,7 @@ class RequestHandler(BaseHTTPRequestHandler):
                     open_rows = sorted(open_rows, key=lambda r: 0 if _pos_side(r) == "SELL" else 1)
                     exit_hm = db.now_ist().strftime("%H:%M")
                     closed_count = 0
+                    failed_live = 0
                     for pos in open_rows:
                         resolved = brokers.instrument_master.resolve_option_contract(pos["index_symbol"], int(pos["strike"]), pos["option_type"])
                         exit_p, _ = live_feed.live_stream.get_option_ltp(
@@ -2334,7 +2558,11 @@ class RequestHandler(BaseHTTPRequestHandler):
                             exchange=resolved.get("exchange", "NFO"),
                         )
                         if pos["mode"] == "LIVE":
-                            _close_live_broker_position(conn, user_id, pos, exit_p, "KILL")
+                            exit_oid = _close_live_broker_position(conn, user_id, pos, exit_p, "KILL")
+                            if not exit_oid:
+                                failed_live += 1
+                                conn.execute("UPDATE positions SET ltp = ? WHERE id = ?", (exit_p, pos["id"]))
+                                continue
                         p_side = _pos_side(pos)
                         p_entry = float(pos["entry_price"])
                         p_qty = int(pos["qty"])
@@ -2356,15 +2584,28 @@ class RequestHandler(BaseHTTPRequestHandler):
                             )
                         closed_count += 1
 
+                    kill_msg = (
+                        f"KILL SWITCH TRIGGERED · {closed_count} squared off · {failed_live} LIVE position(s) kept OPEN (broker exit failed — square off at broker!)"
+                        if failed_live > 0
+                        else f"KILL SWITCH TRIGGERED · All strategies paused · {closed_count} open position(s) squared off"
+                    )
                     db.add_log(
                         conn,
                         user_id,
-                        "WARN",
+                        "ERROR" if failed_live > 0 else "WARN",
                         "kill_switch",
-                        f"KILL SWITCH TRIGGERED · All strategies paused · {closed_count} open position(s) squared off",
+                        kill_msg,
                     )
                     conn.commit()
-                    self._send_json(200, {"ok": True, "closed_positions": closed_count})
+                    self._send_json(
+                        200,
+                        {
+                            "ok": failed_live == 0,
+                            "closed_positions": closed_count,
+                            "failed_live": failed_live,
+                            "warning": kill_msg if failed_live > 0 else "",
+                        },
+                    )
                 finally:
                     conn.close()
                 return
@@ -2651,6 +2892,14 @@ class RequestHandler(BaseHTTPRequestHandler):
                     conn.close()
                 return
 
+            if path == "/api/strategies/deploy-live-paper":
+                conn = db.get_conn()
+                try:
+                    self._send_json(200, _deploy_all_live_paper(conn, user_id))
+                finally:
+                    conn.close()
+                return
+
             if path == "/api/schedules":
                 v = _validate_schedule_payload(body)
                 ts = db.now_ist_iso()
@@ -2821,16 +3070,16 @@ class RequestHandler(BaseHTTPRequestHandler):
                         self._send_json(404, {"error": "Strategy not found"})
                         return
                     mode = str(body.get("mode", st["mode"])).upper()
-                    if mode not in ("LIVE", "PAPER", "PAUSED"):
-                        raise ValueError("Strategy mode must be LIVE, PAPER, or PAUSED")
-                    if mode == "LIVE" and st["mode"] != "LIVE":
+                    if mode not in ("LIVE", "PAPER", "LIVE_PAPER", "PAUSED"):
+                        raise ValueError("Strategy mode must be LIVE, LIVE_PAPER, PAPER, or PAUSED")
+                    if mode in ("LIVE", "LIVE_PAPER") and st["mode"] not in ("LIVE", "LIVE_PAPER"):
                         _ensure_daily_broker_sessions(conn, user_id)
                         conn_broker = conn.execute(
                             "SELECT broker_code FROM broker_connections WHERE user_id = ? AND status = 'CONNECTED' AND access_token != '' LIMIT 1",
                             (user_id,),
                         ).fetchone()
                         if not conn_broker:
-                            raise ValueError("No broker API is connected for today. Connect Angel One, Zerodha, or Dhan in Brokers before switching to LIVE.")
+                            raise ValueError("No broker API is connected for today. Connect Angel One, Zerodha, or Dhan in Brokers before switching to LIVE or LIVE + PAPER.")
                     lots = int(body.get("lots", st["lots"]))
                     target_pts = float(body.get("target_pts", st["target_pts"] if st["target_pts"] is not None else 20.0))
                     sl_pts = float(body.get("sl_pts", st["sl_pts"] if st["sl_pts"] is not None else 10.0))
@@ -3031,8 +3280,8 @@ class RequestHandler(BaseHTTPRequestHandler):
 def _reconcile_live_orders(conn, user_id: int) -> None:
     """
     Reconciles recent LIVE orders/positions against connected broker order book
-    so real average fill prices and rejections stay synchronized, and auto-chases
-    any pending BUY LIMIT order that has not filled within ~1s.
+    so real average fill prices and rejections stay synchronized (both entry BUY
+    and exit SELL orders), and auto-chases pending LIMIT orders.
     """
     b_rows = conn.execute(
         "SELECT * FROM broker_connections WHERE user_id = ? AND status = 'CONNECTED' AND access_token != ''",
@@ -3044,10 +3293,22 @@ def _reconcile_live_orders(conn, user_id: int) -> None:
         "SELECT * FROM positions WHERE user_id = ? AND status = 'OPEN' AND mode = 'LIVE'",
         (user_id,),
     ).fetchall()
-    if not open_live:
-        return
-
     now_ts = time.time()
+    fast_until = _LIVE_FAST_RECONCILE_UNTIL.get(user_id, 0.0)
+    if (not open_live) and (now_ts >= fast_until):
+        has_pending_orders = conn.execute(
+            """
+            SELECT 1 FROM orders
+            WHERE user_id = ? AND mode = 'LIVE'
+              AND UPPER(status) IN ('OPEN', 'PENDING', 'SUBMITTED', 'VALIDATION PENDING', 'PUT ORDER REQ RECEIVED', 'MODIFY VALIDATION PENDING')
+            LIMIT 1
+            """,
+            (user_id,),
+        ).fetchone()
+        if not has_pending_orders:
+            return
+
+    today = db.now_ist().strftime("%Y-%m-%d")
     for b_row in b_rows:
         code = b_row["broker_code"]
         try:
@@ -3063,7 +3324,7 @@ def _reconcile_live_orders(conn, user_id: int) -> None:
                 for o in orders
             }
             local_orders = conn.execute(
-                "SELECT * FROM orders WHERE user_id = ? AND broker_code = ? AND mode = 'LIVE' ORDER BY id DESC LIMIT 10",
+                "SELECT * FROM orders WHERE user_id = ? AND broker_code = ? AND mode = 'LIVE' ORDER BY id DESC LIMIT 25",
                 (user_id, code),
             ).fetchall()
             for lo in local_orders:
@@ -3099,6 +3360,26 @@ def _reconcile_live_orders(conn, user_id: int) -> None:
                                 "UPDATE positions SET entry_price = ?, target_price = ?, sl_price = ? WHERE id = ?",
                                 (avg_px, new_t, new_s, open_match["id"]),
                             )
+                    elif lo["side"] == "SELL" and str(lo["created_at"] or "")[:10] == today:
+                        closed_match = conn.execute(
+                            """
+                            SELECT * FROM positions
+                            WHERE user_id = ? AND strategy_slug = ? AND broker_code = ? AND mode = 'LIVE'
+                              AND status = 'CLOSED' AND session_date = ? AND contract_symbol = ? AND side = 'BUY'
+                              AND exit_reason NOT LIKE 'BROKER_%'
+                            ORDER BY id DESC LIMIT 1
+                            """,
+                            (user_id, lo["strategy_slug"], code, today, lo["contract_symbol"]),
+                        ).fetchone()
+                        if closed_match:
+                            c_entry = float(closed_match["entry_price"])
+                            c_qty = int(closed_match["qty"])
+                            c_chg = signed_leg_charges("BUY", c_entry, avg_px, c_qty)
+                            c_net = round(signed_leg_pnl("BUY", c_entry, avg_px, c_qty) - c_chg, 2)
+                            conn.execute(
+                                "UPDATE positions SET ltp = ?, exit_price = ?, realized_pnl = ?, charges = ? WHERE id = ?",
+                                (avg_px, avg_px, c_net, c_chg, closed_match["id"]),
+                            )
                 if b_status in ("REJECTED", "CANCELLED") and lo["status"] != b_status:
                     rej_text = str(bo.get("text") or bo.get("omsErrorDescription") or b_status)
                     conn.execute(
@@ -3114,9 +3395,36 @@ def _reconcile_live_orders(conn, user_id: int) -> None:
                             """,
                             (db.now_ist().strftime("%H:%M"), f"BROKER_{b_status}", user_id, lo["strategy_slug"], code, lo["contract_symbol"]),
                         )
-                    db.add_log(conn, user_id, "WARN", lo["strategy_slug"], f"[{code.upper()}] Order #{oid} {b_status}: {rej_text}")
+                    elif lo["side"] == "SELL" and str(lo["created_at"] or "")[:10] == today:
+                        prem_closed = conn.execute(
+                            """
+                            SELECT id, exit_time FROM positions
+                            WHERE user_id = ? AND strategy_slug = ? AND broker_code = ? AND mode = 'LIVE'
+                              AND status = 'CLOSED' AND session_date = ? AND contract_symbol = ?
+                              AND side = 'BUY' AND qty = ? AND exit_reason NOT LIKE 'BROKER_%'
+                            ORDER BY id DESC LIMIT 1
+                            """,
+                            (user_id, lo["strategy_slug"], code, today, lo["contract_symbol"], int(lo["qty"])),
+                        ).fetchone()
+                        if prem_closed:
+                            conn.execute(
+                                """
+                                UPDATE positions
+                                SET status = 'OPEN', exit_price = 0.0, exit_time = '', exit_reason = '', realized_pnl = 0.0, charges = 0.0
+                                WHERE id = ?
+                                """,
+                                (prem_closed["id"],),
+                            )
+                            _LIVE_FAST_RECONCILE_UNTIL[user_id] = now_ts + 15.0
+                    db.add_log(
+                        conn,
+                        user_id,
+                        "ERROR" if lo["side"] == "SELL" else "WARN",
+                        lo["strategy_slug"],
+                        f"[{code.upper()}] {lo['side']} Order #{oid} {b_status}: {rej_text}",
+                    )
                 elif (
-                    lo["side"] == "BUY"
+                    lo["side"] in ("BUY", "SELL")
                     and lo["order_type"] == "LIMIT"
                     and b_status in ("OPEN", "PENDING", "VALIDATION PENDING", "PUT ORDER REQ RECEIVED", "MODIFY VALIDATION PENDING")
                     and (now_ts - _AUTO_CHASED_ORDERS.get(oid, 0.0)) >= 1.5
@@ -3131,7 +3439,12 @@ def _reconcile_live_orders(conn, user_id: int) -> None:
                             exchange=resolved_c.get("exchange", "NFO"),
                         )
                         if cur_ltp > 0:
-                            chase_px = _round_tick_05(cur_ltp + _live_aggressive_buffer(cur_ltp))
+                            buf_c = _live_aggressive_buffer(cur_ltp)
+                            chase_px = (
+                                _round_tick_05(cur_ltp + buf_c)
+                                if lo["side"] == "BUY"
+                                else _round_tick_05(max(0.05, cur_ltp - buf_c))
+                            )
                             qty_c = int(lo["qty"])
                             if code == "zerodha":
                                 client.modify_order(oid, qty_c, "LIMIT", chase_px)
@@ -3149,7 +3462,7 @@ def _reconcile_live_orders(conn, user_id: int) -> None:
                                 user_id,
                                 "ORDER",
                                 lo["strategy_slug"],
-                                f"[{code.upper()}] Auto-chased pending BUY #{oid} -> Limit ₹{chase_px:.2f}",
+                                f"[{code.upper()}] Auto-chased pending {lo['side']} #{oid} -> Limit ₹{chase_px:.2f}",
                             )
                     except Exception:
                         pass
@@ -3195,13 +3508,13 @@ def _in_same_candle_as_closed_trade(today_pos: list, timeframe: str, now_hm: str
 
 def _run_auto_engine_cycle(conn, user_id: int, now_hm: str, today: str, market_open: bool) -> int:
     """
-    Evaluates ALL active (PAPER/LIVE) strategies for a user with auto_engine_enabled=1.
+    Evaluates ALL active (PAPER/LIVE/LIVE_PAPER) strategies for a user with auto_engine_enabled=1.
     Returns count of new orders placed.
     """
     if not market_open:
         return 0
     strategies = conn.execute(
-        "SELECT * FROM strategies WHERE user_id = ? AND mode IN ('PAPER', 'LIVE') ORDER BY CASE WHEN mode = 'LIVE' THEN 0 ELSE 1 END, id ASC",
+        "SELECT * FROM strategies WHERE user_id = ? AND mode IN ('PAPER', 'LIVE', 'LIVE_PAPER') ORDER BY CASE WHEN mode IN ('LIVE', 'LIVE_PAPER') THEN 0 ELSE 1 END, id ASC",
         (user_id,),
     ).fetchall()
     if not strategies:
@@ -3230,24 +3543,31 @@ def _run_auto_engine_cycle(conn, user_id: int, now_hm: str, today: str, market_o
         ).fetchall()
         max_trades = min(2, max(1, int(st["max_trades_per_day"] or 2)))
         is_condor = slug in market_data.IRON_CONDOR_SLUGS
-        if is_condor:
-            any_open_condor = conn.execute(
-                "SELECT 1 FROM positions WHERE user_id = ? AND strategy_slug = ? AND status = 'OPEN' LIMIT 1",
-                (user_id, slug),
-            ).fetchone()
-            if any_open_condor:
-                continue
-        allowed_today, _ = market_data.can_open_strategy_trade_today([dict(p) for p in today_pos], max_trades)
-        if not allowed_today:
-            continue
-
         st_tf = st["timeframe"] or "5m"
-        if _in_same_candle_as_closed_trade(today_pos, st_tf, now_hm, today):
-            continue
-
-        daily_realized = sum(float(p["realized_pnl"]) for p in today_pos if p["status"] == "CLOSED")
         max_loss = float(st["max_daily_loss"] or (5000.0 if is_condor else 2600.0))
-        if daily_realized <= -abs(max_loss):
+
+        exec_modes = _mode_execution_list(st["mode"])
+        eligible_modes: list[str] = []
+        for em in exec_modes:
+            mode_pos = [p for p in today_pos if str(p["mode"] or "PAPER").upper() == em]
+            if is_condor:
+                any_open_condor = conn.execute(
+                    "SELECT 1 FROM positions WHERE user_id = ? AND strategy_slug = ? AND mode = ? AND status = 'OPEN' LIMIT 1",
+                    (user_id, slug, em),
+                ).fetchone()
+                if any_open_condor:
+                    continue
+            allowed_today, _ = market_data.can_open_strategy_trade_today([dict(p) for p in mode_pos], max_trades)
+            if not allowed_today:
+                continue
+            if _in_same_candle_as_closed_trade(mode_pos, st_tf, now_hm, today):
+                continue
+            daily_realized = sum(float(p["realized_pnl"]) for p in mode_pos if p["status"] == "CLOSED")
+            if daily_realized <= -abs(max_loss):
+                continue
+            eligible_modes.append(em)
+
+        if not eligible_modes:
             continue
 
         is_renko = slug in market_data.RENKO_BUILTIN_SLUGS
@@ -3267,14 +3587,15 @@ def _run_auto_engine_cycle(conn, user_id: int, now_hm: str, today: str, market_o
         )
         st_sl_pts = (
             0.0
-            if (is_renko or slug == "orb_30m" or is_condor)
+            if (is_renko or is_condor)
             else (
                 (float(st["sl_pts"]) if (st["sl_pts"] is not None and float(st["sl_pts"]) > 0) else 0.0)
                 if is_playbook
-                else (float(st["sl_pts"]) if st["sl_pts"] is not None else 10.0)
+                else (float(st["sl_pts"]) if st["sl_pts"] is not None else (20.0 if slug == "orb_30m" else 10.0))
             )
         )
         default_sm = "DELTA_15" if is_condor else ("ATM_915" if is_playbook else "ITM1_915")
+        any_mode_pos = [p for p in today_pos if str(p["mode"] or "PAPER").upper() in eligible_modes]
         try:
             scan_res = market_data.scan_live_option_signals(
                 slug=slug,
@@ -3288,7 +3609,7 @@ def _run_auto_engine_cycle(conn, user_id: int, now_hm: str, today: str, market_o
                     "target_pts": st_target_pts,
                     "sl_pts": st_sl_pts,
                     "lots": st["lots"] or 2,
-                    "allow_active_streak": is_renko and len(today_pos) == 0,
+                    "allow_active_streak": is_renko and len(any_mode_pos) == 0,
                 },
                 timeframe=st["timeframe"] or "5m",
                 strike_mode=st["strike_mode"] or default_sm,
@@ -3300,41 +3621,57 @@ def _run_auto_engine_cycle(conn, user_id: int, now_hm: str, today: str, market_o
             continue
 
         chosen = scan_res["chosen"]
-        is_live_mode = str(st["mode"]).upper() == "LIVE"
-        buf_pts = _live_aggressive_buffer(float(chosen["ltp"])) if is_live_mode else 0.50
-        db.add_log(conn, user_id, "SIGNAL", slug, f"[AUTO-ENGINE] {chosen['contract_symbol']} · {chosen['reason']}")
-        try:
-            if is_condor:
-                _place_iron_condor_order_group(conn, user_id, st, scan_res, live_broker, enforce_market_hours=False)
-            else:
-                order_payload = {
-                    "mode": st["mode"],
-                    "broker_code": "paper" if st["mode"] == "PAPER" else live_broker,
-                    "strategy_slug": slug,
-                    "index_symbol": st["index_symbol"],
-                    "strike": chosen["strike"],
-                    "option_type": chosen["option_type"],
-                    "side": "BUY",
-                    "order_type": "LIMIT",
-                    "price": 0.0,
-                    "limit_buffer": buf_pts,
-                    "lots": st["lots"],
-                    "target_pts": st_target_pts,
-                    "sl_pts": st_sl_pts,
-                }
-                if chosen.get("sl_price") is not None and float(chosen.get("sl_price") or 0.0) > 0:
-                    order_payload["sl_price"] = round(max(0.05, float(chosen["sl_price"])), 2)
-                if chosen.get("target_price") is not None and float(chosen.get("target_price") or 0.0) > 0:
-                    order_payload["target_price"] = round(max(0.05, float(chosen["target_price"])), 2)
-                _place_order_core(
-                    conn,
-                    user_id,
-                    order_payload,
-                )
-            conn.commit()
-            placed += 1
-        except Exception as exc:
-            db.add_log(conn, user_id, "ERROR", slug, f"[AUTO-ENGINE] Entry skipped: {exc}")
+        db.add_log(
+            conn,
+            user_id,
+            "SIGNAL",
+            slug,
+            f"[AUTO-ENGINE] [{'+'.join(eligible_modes)}] {chosen['contract_symbol']} · {chosen['reason']}",
+        )
+        for em in eligible_modes:
+            is_live_mode = em == "LIVE"
+            buf_pts = _live_aggressive_buffer(float(chosen["ltp"])) if is_live_mode else 0.50
+            try:
+                if is_condor:
+                    _place_iron_condor_order_group(
+                        conn,
+                        user_id,
+                        st,
+                        scan_res,
+                        live_broker,
+                        exec_mode=em,
+                        enforce_market_hours=False,
+                    )
+                else:
+                    order_payload = {
+                        "mode": em,
+                        "broker_code": "paper" if em == "PAPER" else live_broker,
+                        "strategy_slug": slug,
+                        "index_symbol": st["index_symbol"],
+                        "strike": chosen["strike"],
+                        "option_type": chosen["option_type"],
+                        "side": "BUY",
+                        "order_type": "LIMIT",
+                        "price": 0.0,
+                        "limit_buffer": buf_pts,
+                        "lots": st["lots"],
+                        "target_pts": st_target_pts,
+                        "sl_pts": st_sl_pts,
+                    }
+                    if chosen.get("sl_price") is not None and float(chosen.get("sl_price") or 0.0) > 0:
+                        order_payload["sl_price"] = round(max(0.05, float(chosen["sl_price"])), 2)
+                    if chosen.get("target_price") is not None and float(chosen.get("target_price") or 0.0) > 0:
+                        order_payload["target_price"] = round(max(0.05, float(chosen["target_price"])), 2)
+                    _place_order_core(
+                        conn,
+                        user_id,
+                        order_payload,
+                    )
+                conn.commit()
+                placed += 1
+            except Exception as exc:
+                db.add_log(conn, user_id, "ERROR", slug, f"[AUTO-ENGINE] [{em}] Entry skipped: {exc}")
+                conn.commit()
     return placed
 
 
@@ -3508,7 +3845,7 @@ def _execute_strategy_scan(conn, user_id: int, slug: str, body: dict) -> tuple[i
         }
 
     if st["mode"] == "PAUSED":
-        raise ValueError("Strategy is PAUSED. Switch to PAPER or LIVE before running a signal scan.")
+        raise ValueError("Strategy is PAUSED. Switch to PAPER, LIVE, or LIVE + PAPER before running a signal scan.")
 
     _mark_to_market_paper_positions(conn, user_id)
     today = db.now_ist().strftime("%Y-%m-%d")
@@ -3523,36 +3860,50 @@ def _execute_strategy_scan(conn, user_id: int, slug: str, body: dict) -> tuple[i
     force_exit_time = st["force_exit_time"] or "15:10"
     apply_on = st["apply_on"] or "BOTH"
 
-    daily_realized = sum(
-        float(p["realized_pnl"]) for p in today_pos if p["status"] == "CLOSED"
-    )
     force_paper = bool(body.get("force_execute", False))
-
-    allowed_today, rule_msg = market_data.can_open_strategy_trade_today(
-        [dict(p) for p in today_pos],
-        max_trades,
-    )
-    if not force_paper and not allowed_today:
-        db.add_log(conn, user_id, "INFO" if "Target" in rule_msg else "WARN", slug, rule_msg)
-        conn.commit()
-        return 200, {"triggered": False, "market_open": True, "message": rule_msg}
-
-    if not force_paper and daily_realized <= -abs(max_loss):
-        msg = f"Max daily loss limit (₹{max_loss:,.0f}) reached ({daily_realized:,.2f})"
-        db.add_log(conn, user_id, "WARN", slug, msg)
-        conn.commit()
-        return 200, {"triggered": False, "market_open": True, "message": msg}
-
+    exec_modes = _mode_execution_list(st["mode"], force_paper=force_paper)
     now_hm_scan = db.now_ist().strftime("%H:%M")
-    if not force_paper and _in_same_candle_as_closed_trade(today_pos, st["timeframe"] or "5m", now_hm_scan, today):
-        msg = f"Waiting for next {st['timeframe'] or '5m'} candle after previous SL exit before evaluating 2nd setup"
-        db.add_log(conn, user_id, "INFO", slug, msg)
-        conn.commit()
-        return 200, {"triggered": False, "market_open": True, "message": msg}
+    is_condor_scan = slug in market_data.IRON_CONDOR_SLUGS
+
+    if force_paper:
+        eligible_modes = ["PAPER"]
+    else:
+        eligible_modes = []
+        skip_reasons: list[tuple[str, str]] = []
+        for em in exec_modes:
+            mode_pos = [p for p in today_pos if str(p["mode"] or "PAPER").upper() == em]
+            if is_condor_scan:
+                any_open_condor = conn.execute(
+                    "SELECT 1 FROM positions WHERE user_id = ? AND strategy_slug = ? AND mode = ? AND status = 'OPEN' LIMIT 1",
+                    (user_id, slug, em),
+                ).fetchone()
+                if any_open_condor:
+                    skip_reasons.append(("INFO", f"[{em}] Open Iron Condor position already active"))
+                    continue
+            allowed_today, rule_msg = market_data.can_open_strategy_trade_today(
+                [dict(p) for p in mode_pos],
+                max_trades,
+            )
+            if not allowed_today:
+                skip_reasons.append(("INFO" if "Target" in rule_msg else "WARN", f"[{em}] {rule_msg}"))
+                continue
+            daily_realized = sum(float(p["realized_pnl"]) for p in mode_pos if p["status"] == "CLOSED")
+            if daily_realized <= -abs(max_loss):
+                skip_reasons.append(("WARN", f"[{em}] Max daily loss limit (₹{max_loss:,.0f}) reached ({daily_realized:,.2f})"))
+                continue
+            if _in_same_candle_as_closed_trade(mode_pos, st["timeframe"] or "5m", now_hm_scan, today):
+                skip_reasons.append(("INFO", f"[{em}] Waiting for next {st['timeframe'] or '5m'} candle after previous SL exit before evaluating 2nd setup"))
+                continue
+            eligible_modes.append(em)
+
+        if not eligible_modes:
+            lvl, msg = skip_reasons[0] if skip_reasons else ("INFO", "No active mode eligible for entry")
+            db.add_log(conn, user_id, lvl, slug, msg)
+            conn.commit()
+            return 200, {"triggered": False, "market_open": True, "message": msg}
 
     idx = st["index_symbol"]
     tf = st["timeframe"] or "5m"
-    is_condor_scan = slug in market_data.IRON_CONDOR_SLUGS
     is_playbook_scan = slug in market_data.PLAYBOOK_5M_SLUGS
     strike_mode = st["strike_mode"] or ("DELTA_15" if is_condor_scan else ("ATM_915" if is_playbook_scan else "ITM1_915"))
     is_renko_scan = slug in market_data.RENKO_BUILTIN_SLUGS
@@ -3571,13 +3922,14 @@ def _execute_strategy_scan(conn, user_id: int, slug: str, body: dict) -> tuple[i
     )
     st_sl_pts = (
         0.0
-        if (is_renko_scan or slug == "orb_30m" or is_condor_scan)
+        if (is_renko_scan or is_condor_scan)
         else (
             (float(st["sl_pts"]) if (st["sl_pts"] is not None and float(st["sl_pts"]) > 0) else 0.0)
             if is_playbook_scan
-            else (float(st["sl_pts"]) if st["sl_pts"] is not None else 10.0)
+            else (float(st["sl_pts"]) if st["sl_pts"] is not None else (20.0 if slug == "orb_30m" else 10.0))
         )
     )
+    any_mode_pos = [p for p in today_pos if str(p["mode"] or "PAPER").upper() in eligible_modes]
     scan_res = market_data.scan_live_option_signals(
         slug=slug,
         index_symbol=idx,
@@ -3590,7 +3942,7 @@ def _execute_strategy_scan(conn, user_id: int, slug: str, body: dict) -> tuple[i
             "target_pts": st_target_pts,
             "sl_pts": st_sl_pts,
             "lots": st["lots"] or 2,
-            "allow_active_streak": is_renko_scan and len(today_pos) == 0,
+            "allow_active_streak": is_renko_scan and len(any_mode_pos) == 0,
         },
         timeframe=tf,
         strike_mode=strike_mode,
@@ -3631,60 +3983,80 @@ def _execute_strategy_scan(conn, user_id: int, slug: str, body: dict) -> tuple[i
         (user_id,),
     ).fetchone()
     live_broker = primary_row["broker_code"] if primary_row else "angelone"
-    is_live_scan = str(st["mode"]).upper() == "LIVE"
-    scan_buf = _live_aggressive_buffer(float(chosen["ltp"])) if is_live_scan else 0.50
-    aggressive_limit_price = _round_tick_05(float(chosen["ltp"]) + scan_buf)
 
     db.add_log(
         conn,
         user_id,
         "SIGNAL",
         slug,
-        f"{chosen['contract_symbol']} · {chosen['reason']}",
+        f"[{'+'.join(eligible_modes)}] {chosen['contract_symbol']} · {chosen['reason']}",
     )
-    if is_condor_scan:
-        order_res = _place_iron_condor_order_group(
-            conn,
-            user_id,
-            st,
-            scan_res,
-            live_broker,
-            enforce_market_hours=True,
-        )
-    else:
-        scan_order_payload = {
-            "mode": st["mode"],
-            "broker_code": "paper" if st["mode"] == "PAPER" else live_broker,
-            "strategy_slug": slug,
-            "index_symbol": idx,
-            "strike": chosen["strike"],
-            "option_type": chosen["option_type"],
-            "side": "BUY",
-            "order_type": "LIMIT",
-            "price": aggressive_limit_price,
-            "limit_buffer": scan_buf,
-            "lots": st["lots"],
-            "target_pts": st_target_pts,
-            "sl_pts": st_sl_pts,
-        }
-        if chosen.get("sl_price") is not None and float(chosen.get("sl_price") or 0.0) > 0:
-            scan_order_payload["sl_price"] = round(max(0.05, float(chosen["sl_price"])), 2)
-        if chosen.get("target_price") is not None and float(chosen.get("target_price") or 0.0) > 0:
-            scan_order_payload["target_price"] = round(max(0.05, float(chosen["target_price"])), 2)
-        order_res = _place_order_core(
-            conn,
-            user_id,
-            scan_order_payload,
-            enforce_market_hours=True,
-        )
-    conn.commit()
+    placed_orders = []
+    modes_executed: list[str] = []
+    leg_errors: list[str] = []
+    for em in eligible_modes:
+        is_live_scan = em == "LIVE"
+        scan_buf = _live_aggressive_buffer(float(chosen["ltp"])) if is_live_scan else 0.50
+        aggressive_limit_price = _round_tick_05(float(chosen["ltp"]) + scan_buf)
+        try:
+            if is_condor_scan:
+                order_res = _place_iron_condor_order_group(
+                    conn,
+                    user_id,
+                    st,
+                    scan_res,
+                    live_broker,
+                    exec_mode=em,
+                    enforce_market_hours=True,
+                )
+            else:
+                scan_order_payload = {
+                    "mode": em,
+                    "broker_code": "paper" if em == "PAPER" else live_broker,
+                    "strategy_slug": slug,
+                    "index_symbol": idx,
+                    "strike": chosen["strike"],
+                    "option_type": chosen["option_type"],
+                    "side": "BUY",
+                    "order_type": "LIMIT",
+                    "price": aggressive_limit_price,
+                    "limit_buffer": scan_buf,
+                    "lots": st["lots"],
+                    "target_pts": st_target_pts,
+                    "sl_pts": st_sl_pts,
+                }
+                if chosen.get("sl_price") is not None and float(chosen.get("sl_price") or 0.0) > 0:
+                    scan_order_payload["sl_price"] = round(max(0.05, float(chosen["sl_price"])), 2)
+                if chosen.get("target_price") is not None and float(chosen.get("target_price") or 0.0) > 0:
+                    scan_order_payload["target_price"] = round(max(0.05, float(chosen["target_price"])), 2)
+                order_res = _place_order_core(
+                    conn,
+                    user_id,
+                    scan_order_payload,
+                    enforce_market_hours=True,
+                )
+            conn.commit()
+            placed_orders.append(order_res)
+            modes_executed.append(em)
+        except Exception as leg_exc:
+            leg_errors.append(f"[{em}] {leg_exc}")
+            db.add_log(conn, user_id, "ERROR", slug, f"[{em}] Scan entry failed: {leg_exc}")
+            conn.commit()
+
+    if not placed_orders and leg_errors:
+        raise RuntimeError("; ".join(leg_errors))
+
     return 200, {
         "triggered": True,
         "market_open": True,
+        "mode": st["mode"],
+        "modes_executed": modes_executed,
         "signal": chosen["option_type"],
         "contract": chosen["contract_symbol"],
         "reason": chosen["reason"],
-        "order": order_res,
+        "order": placed_orders[0] if placed_orders else None,
+        "orders": placed_orders,
+        "errors": leg_errors,
     }
 
 

@@ -158,7 +158,7 @@ export interface StrategyRecord {
   index_symbol: 'NIFTY' | 'SENSEX';
   filename: string;
   description: string;
-  mode: 'LIVE' | 'PAPER' | 'PAUSED';
+  mode: 'LIVE' | 'PAPER' | 'LIVE_PAPER' | 'PAUSED';
   lots: number;
   target_pct: number;
   sl_pct: number;
@@ -174,6 +174,12 @@ export interface StrategyRecord {
   timeframe: string;
   code_text: string;
   today_pnl?: number;
+  live_today_pnl?: number;
+  paper_today_pnl?: number;
+  live_net_pnl?: number;
+  paper_net_pnl?: number;
+  live_trades_count?: number;
+  paper_trades_count?: number;
   net_pnl?: number;
   booked_pnl?: number;
   open_pnl?: number;
@@ -236,6 +242,7 @@ export interface DashboardResponse {
     total_strategies: number;
   };
   positions: PositionRecord[];
+  session_date?: string;
   strategies: StrategyRecord[];
   logs: LogEntry[];
   equity_curve: Array<{ label: string; idx: number; equity: number }>;
@@ -314,7 +321,7 @@ export interface StrategyPerformanceReport {
   description?: string;
   index_symbol: 'NIFTY' | 'SENSEX' | string;
   timeframe: string;
-  mode: 'LIVE' | 'PAPER' | 'PAUSED' | string;
+  mode: 'LIVE' | 'PAPER' | 'LIVE_PAPER' | 'PAUSED' | string;
   apply_on: string;
   strike_mode?: string;
   lots: number;
@@ -337,6 +344,12 @@ export interface StrategyPerformanceReport {
   realized_pnl: number;
   unrealized_pnl: number;
   today_pnl: number;
+  live_net_pnl?: number;
+  paper_net_pnl?: number;
+  live_today_pnl?: number;
+  paper_today_pnl?: number;
+  live_trades_count?: number;
+  paper_trades_count?: number;
   avg_win: number;
   avg_loss: number;
   expectancy: number;
@@ -387,9 +400,12 @@ export interface PnlAnalyticsResponse {
     total_charges: number;
     total_trades: number;
   };
+  session_date?: string;
+  mode_filter?: 'ALL' | 'LIVE' | 'PAPER';
   daily: Array<{ date: string; pnl: number }>;
   by_strategy: Array<{ slug: string; name: string; index_symbol: string; pnl: number }>;
   strategy_reports?: StrategyPerformanceReport[];
+  all_positions?: Array<PositionRecord & { strategy_name?: string }>;
   by_index: Record<string, number>;
   by_type: Record<string, number>;
   charges_breakdown: {
@@ -402,7 +418,7 @@ export interface PnlAnalyticsResponse {
 }
 
 export type ScheduleWeekday = 'MON' | 'TUE' | 'WED' | 'THU' | 'FRI' | 'SAT' | 'SUN';
-export type ScheduleDeployMode = 'PAPER' | 'LIVE' | 'LOGIN_ONLY';
+export type ScheduleDeployMode = 'PAPER' | 'LIVE' | 'LIVE_PAPER' | 'LOGIN_ONLY';
 
 export interface ScheduleRecord {
   id: number;

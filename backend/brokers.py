@@ -223,25 +223,28 @@ class ZerodhaKiteClient:
         status, data, latency = _http_json(f"{self.BASE}/user/margins", headers=self.headers)
         if status >= 400 or data.get("status") == "error":
             raise RuntimeError(data.get("message") or f"Zerodha authentication error (HTTP {status})")
-        eq = data.get("data", {}).get("equity", {})
-        avail = float(eq.get("available", {}).get("live_balance", 0.0) or eq.get("net", 0.0))
-        used = float(eq.get("utilised", {}).get("debits", 0.0))
-        return {"margin_available": avail, "margin_used": used, "latency_ms": latency, "raw": data.get("data", {})}
+        d_obj = data.get("data") or {}
+        eq = d_obj.get("equity") or {}
+        avail_obj = eq.get("available") or {}
+        used_obj = eq.get("utilised") or {}
+        avail = float(avail_obj.get("live_balance") or eq.get("net") or 0.0)
+        used = float(used_obj.get("debits") or 0.0)
+        return {"margin_available": avail, "margin_used": used, "latency_ms": latency, "raw": d_obj}
 
     def get_positions(self) -> list[dict]:
         status, data, _ = _http_json(f"{self.BASE}/portfolio/positions", headers=self.headers)
         if status >= 400 or data.get("status") == "error":
             raise RuntimeError(data.get("message") or f"Zerodha positions HTTP {status}")
-        net = data.get("data", {}).get("net", [])
+        net = (data.get("data") or {}).get("net") or []
         return [
             {
                 "broker": "zerodha",
                 "symbol": p.get("tradingsymbol", ""),
                 "exchange": p.get("exchange", ""),
-                "qty": int(p.get("quantity", 0)),
-                "avg_price": float(p.get("average_price", 0.0)),
-                "ltp": float(p.get("last_price", 0.0)),
-                "pnl": float(p.get("pnl", 0.0)),
+                "qty": int(float(p.get("quantity") or 0)),
+                "avg_price": float(p.get("average_price") or 0.0),
+                "ltp": float(p.get("last_price") or 0.0),
+                "pnl": float(p.get("pnl") or 0.0),
                 "product": p.get("product", "NRML"),
             }
             for p in net
@@ -251,13 +254,13 @@ class ZerodhaKiteClient:
         status, data, _ = _http_json(f"{self.BASE}/portfolio/holdings", headers=self.headers)
         if status >= 400 or data.get("status") == "error":
             raise RuntimeError(data.get("message") or f"Zerodha holdings HTTP {status}")
-        return data.get("data", [])
+        return data.get("data") or []
 
     def get_orders(self) -> list[dict]:
         status, data, _ = _http_json(f"{self.BASE}/orders", headers=self.headers)
         if status >= 400 or data.get("status") == "error":
             raise RuntimeError(data.get("message") or f"Zerodha orders HTTP {status}")
-        return data.get("data", [])
+        return data.get("data") or []
 
     def place_order(self, exchange: str, tradingsymbol: str, side: str, qty: int, order_type: str, price: float = 0.0, product: str = "NRML") -> dict:
         payload = {
@@ -277,7 +280,10 @@ class ZerodhaKiteClient:
         status, data, latency = _http_json(f"{self.BASE}/orders/regular", method="POST", headers=hdrs, body=payload)
         if status >= 400 or data.get("status") == "error":
             raise RuntimeError(data.get("message") or f"Zerodha order rejected (HTTP {status})")
-        return {"order_id": data.get("data", {}).get("order_id", ""), "latency_ms": latency}
+        order_id = str((data.get("data") or {}).get("order_id") or "").strip()
+        if not order_id:
+            raise RuntimeError(data.get("message") or "Zerodha returned an empty order_id")
+        return {"order_id": order_id, "latency_ms": latency}
 
     def cancel_order(self, order_id: str, variety: str = "regular") -> dict:
         status, data, _ = _http_json(f"{self.BASE}/orders/{variety}/{order_id}", method="DELETE", headers=self.headers)
@@ -299,14 +305,14 @@ class ZerodhaKiteClient:
         status, data, latency = _http_json(f"{self.BASE}/orders/{variety}/{order_id}", method="PUT", headers=hdrs, body=payload)
         if status >= 400 or data.get("status") == "error":
             raise RuntimeError(data.get("message") or f"Zerodha modify rejected (HTTP {status})")
-        return {"order_id": data.get("data", {}).get("order_id", order_id), "latency_ms": latency}
+        return {"order_id": str((data.get("data") or {}).get("order_id") or order_id), "latency_ms": latency}
 
     def get_ltp(self, instruments: list[str]) -> dict:
         qs = "&".join(f"i={urllib.parse.quote(inst)}" for inst in instruments)
         status, data, latency = _http_json(f"{self.BASE}/quote/ltp?{qs}", headers=self.headers)
         if status >= 400 or data.get("status") == "error":
             raise RuntimeError(data.get("message") or f"Zerodha LTP HTTP {status}")
-        return {"data": data.get("data", {}), "latency_ms": latency}
+        return {"data": data.get("data") or {}, "latency_ms": latency}
 
 
 class DhanHQClient:
@@ -325,24 +331,24 @@ class DhanHQClient:
         status, data, latency = _http_json(f"{self.BASE}/fundlimit", headers=self.headers)
         if status >= 400 or data.get("errorCode") or data.get("status") == "error":
             raise RuntimeError(data.get("errorMessage") or data.get("message") or f"Dhan authentication error (HTTP {status})")
-        avail = float(data.get("availabelBalance", data.get("availableBalance", 0.0)))
-        used = float(data.get("utilizedAmount", 0.0))
+        avail = float(data.get("availabelBalance") or data.get("availableBalance") or 0.0)
+        used = float(data.get("utilizedAmount") or 0.0)
         return {"margin_available": avail, "margin_used": used, "latency_ms": latency, "raw": data}
 
     def get_positions(self) -> list[dict]:
         status, data, _ = _http_json(f"{self.BASE}/positions", headers=self.headers)
         if status >= 400:
             raise RuntimeError(data.get("errorMessage") or f"Dhan positions HTTP {status}")
-        items = data if isinstance(data, list) else data.get("data", [])
+        items = data if isinstance(data, list) else (data.get("data") or [])
         return [
             {
                 "broker": "dhan",
                 "symbol": p.get("tradingSymbol", ""),
                 "exchange": p.get("exchangeSegment", ""),
-                "qty": int(p.get("netQty", 0)),
-                "avg_price": float(p.get("costPrice", 0.0)),
-                "ltp": float(p.get("drvOptionPrice", p.get("buyAvg", 0.0))),
-                "pnl": float(p.get("unrealizedProfit", 0.0)) + float(p.get("realizedProfit", 0.0)),
+                "qty": int(float(p.get("netQty") or 0)),
+                "avg_price": float(p.get("costPrice") or 0.0),
+                "ltp": float(p.get("drvOptionPrice") or p.get("buyAvg") or 0.0),
+                "pnl": float(p.get("unrealizedProfit") or 0.0) + float(p.get("realizedProfit") or 0.0),
                 "product": p.get("productType", "MARGIN"),
             }
             for p in items
@@ -352,13 +358,13 @@ class DhanHQClient:
         status, data, _ = _http_json(f"{self.BASE}/holdings", headers=self.headers)
         if status >= 400:
             raise RuntimeError(data.get("errorMessage") or f"Dhan holdings HTTP {status}")
-        return data if isinstance(data, list) else data.get("data", [])
+        return data if isinstance(data, list) else (data.get("data") or [])
 
     def get_orders(self) -> list[dict]:
         status, data, _ = _http_json(f"{self.BASE}/orders", headers=self.headers)
         if status >= 400:
             raise RuntimeError(data.get("errorMessage") or f"Dhan orders HTTP {status}")
-        return data if isinstance(data, list) else data.get("data", [])
+        return data if isinstance(data, list) else (data.get("data") or [])
 
     def place_order(self, exchange_segment: str, security_id: str, side: str, qty: int, order_type: str, price: float = 0.0, product_type: str = "INTRADAY") -> dict:
         payload = {
@@ -376,7 +382,10 @@ class DhanHQClient:
         status, data, latency = _http_json(f"{self.BASE}/orders", method="POST", headers=self.headers, body=payload)
         if status >= 400 or data.get("errorCode"):
             raise RuntimeError(data.get("errorMessage") or f"Dhan order rejected (HTTP {status})")
-        return {"order_id": str(data.get("orderId", "")), "latency_ms": latency}
+        order_id = str(data.get("orderId") or "").strip()
+        if not order_id:
+            raise RuntimeError(data.get("errorMessage") or "Dhan returned an empty orderId")
+        return {"order_id": order_id, "latency_ms": latency}
 
     def cancel_order(self, order_id: str) -> dict:
         status, data, _ = _http_json(f"{self.BASE}/orders/{order_id}", method="DELETE", headers=self.headers)
@@ -398,7 +407,7 @@ class DhanHQClient:
         status, data, latency = _http_json(f"{self.BASE}/orders/{order_id}", method="PUT", headers=self.headers, body=payload)
         if status >= 400 or data.get("errorCode"):
             raise RuntimeError(data.get("errorMessage") or f"Dhan modify rejected (HTTP {status})")
-        return {"order_id": str(data.get("orderId", order_id)), "latency_ms": latency}
+        return {"order_id": str(data.get("orderId") or order_id), "latency_ms": latency}
 
     def get_ltp(self, exchange_segment: str, security_ids: list[int]) -> dict:
         status, data, latency = _http_json(
@@ -409,7 +418,7 @@ class DhanHQClient:
         )
         if status >= 400 or data.get("errorCode"):
             raise RuntimeError(data.get("errorMessage") or f"Dhan LTP HTTP {status}")
-        return {"data": data.get("data", {}), "latency_ms": latency}
+        return {"data": data.get("data") or {}, "latency_ms": latency}
 
 
 class AngelOneClient:
@@ -476,10 +485,10 @@ class AngelOneClient:
                 "broker": "angelone",
                 "symbol": p.get("tradingsymbol", ""),
                 "exchange": p.get("exchange", ""),
-                "qty": int(p.get("netqty", 0)),
-                "avg_price": float(p.get("netprice", 0.0)),
-                "ltp": float(p.get("ltp", 0.0)),
-                "pnl": float(p.get("pnl", 0.0)),
+                "qty": int(float(p.get("netqty") or 0)),
+                "avg_price": float(p.get("netprice") or 0.0),
+                "ltp": float(p.get("ltp") or 0.0),
+                "pnl": float(p.get("pnl") or 0.0),
                 "product": p.get("producttype", "INTRADAY"),
             }
             for p in items
@@ -489,7 +498,7 @@ class AngelOneClient:
         status, data, _ = _http_json(f"{self.BASE}/rest/secure/angelbroking/portfolio/v1/getAllHolding", headers=self.headers)
         if status >= 400 or not data.get("status"):
             raise RuntimeError(data.get("message") or f"Angel One holdings HTTP {status}")
-        return data.get("data", {}).get("holdings", [])
+        return (data.get("data") or {}).get("holdings") or []
 
     def get_orders(self) -> list[dict]:
         status, data, _ = _http_json(f"{self.BASE}/rest/secure/angelbroking/order/v1/getOrderBook", headers=self.headers)
@@ -514,7 +523,10 @@ class AngelOneClient:
         status, data, latency = _http_json(f"{self.BASE}/rest/secure/angelbroking/order/v1/placeOrder", method="POST", headers=self.headers, body=payload)
         if status >= 400 or not data.get("status"):
             raise RuntimeError(data.get("message") or f"Angel One order rejected (HTTP {status})")
-        return {"order_id": str(data.get("data", {}).get("orderid", "")), "latency_ms": latency}
+        order_id = str((data.get("data") or {}).get("orderid") or "").strip()
+        if not order_id:
+            raise RuntimeError(data.get("message") or "Angel One returned an empty orderid")
+        return {"order_id": order_id, "latency_ms": latency}
 
     def cancel_order(self, order_id: str, variety: str = "NORMAL") -> dict:
         status, data, _ = _http_json(

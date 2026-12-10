@@ -1,9 +1,10 @@
 import React, { useEffect, useState } from 'react';
-import { Download, FileText, Play, BarChart3, ArrowUpRight } from 'lucide-react';
+import { Download, FileText, Play, BarChart3, ArrowUpRight, History } from 'lucide-react';
 import { apiRequest } from '../api/client';
 import { PnlAnalyticsResponse, StrategyPerformanceReport } from '../types/trading';
 import { formatINR, formatSignedINR } from '../utils/formatting';
 import { buildStrategyDetailsSummary, exportStrategyReportPdf } from '../utils/pdfReport';
+import { filterPnlPositions, PnlPositionScope } from '../utils/positionFilter';
 import { EquityCurveChart } from '../components/EquityCurveChart';
 import { useTheme } from '../utils/ThemeContext';
 
@@ -19,10 +20,14 @@ export const PnlPage: React.FC<PnlPageProps> = ({ initialStrategySlug, onOpenBac
   const [loading, setLoading] = useState(true);
   const [selectedSlug, setSelectedSlug] = useState<string>(initialStrategySlug || '');
   const [fallbackReport, setFallbackReport] = useState<StrategyPerformanceReport | null>(null);
+  const [posScope, setPosScope] = useState<PnlPositionScope>('ALL');
+  const [posStrategyFilter, setPosStrategyFilter] = useState<string>('ALL');
+  const [modeFilter, setModeFilter] = useState<'ALL' | 'LIVE' | 'PAPER'>('ALL');
 
   useEffect(() => {
     setLoading(true);
-    apiRequest<PnlAnalyticsResponse>('/api/analytics/pnl')
+    const query = modeFilter === 'ALL' ? '' : `?mode=${modeFilter}`;
+    apiRequest<PnlAnalyticsResponse>(`/api/analytics/pnl${query}`)
       .then((res) => {
         setData(res);
         const reports = res.strategy_reports || [];
@@ -33,7 +38,7 @@ export const PnlPage: React.FC<PnlPageProps> = ({ initialStrategySlug, onOpenBac
         }
       })
       .finally(() => setLoading(false));
-  }, []);
+  }, [modeFilter]);
 
   useEffect(() => {
     if (initialStrategySlug) {
@@ -78,7 +83,7 @@ export const PnlPage: React.FC<PnlPageProps> = ({ initialStrategySlug, onOpenBac
   if (loading) {
     return (
       <div className="space-y-4">
-        <div className="h-8 w-56 animate-pulse rounded bg-slate-200 dark:bg-[#12203B]" />
+        <div className="h-8 w-56 animate-pulse rounded bg-violet-200/70 dark:bg-[#231C38]" />
         <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-5">
           {[1, 2, 3, 4, 5].map((i) => (
             <div key={i} className="glass-panel h-24 animate-pulse rounded-xl" />
@@ -93,6 +98,24 @@ export const PnlPage: React.FC<PnlPageProps> = ({ initialStrategySlug, onOpenBac
   const maxStratAbs = Math.max(1, ...(data?.by_strategy.map((x) => Math.abs(x.pnl)) || [1]));
   const daily = data?.daily || [];
   const maxDailyAbs = Math.max(100, ...daily.map((d) => Math.abs(d.pnl)));
+  const allPositions = data?.all_positions || [];
+  const scopeCounts = {
+    ALL: allPositions.length,
+    PAST: filterPnlPositions(allPositions, 'PAST', data?.session_date).length,
+    TODAY: filterPnlPositions(allPositions, 'TODAY', data?.session_date).length,
+  };
+  const scopedPositions = filterPnlPositions(allPositions, posScope, data?.session_date).filter((p) =>
+    posStrategyFilter === 'ALL' ? true : p.strategy_slug === posStrategyFilter
+  );
+  const positionStrategies = Array.from(
+    new Map(
+      allPositions.map((p) => [
+        p.strategy_slug,
+        { slug: p.strategy_slug, name: p.strategy_name || p.strategy_slug },
+      ])
+    ).values()
+  );
+  const activeSlugSet = new Set(reports.filter((r) => r.mode !== 'ARCHIVED').map((r) => r.slug));
 
   return (
     <div className="space-y-6">
@@ -100,8 +123,34 @@ export const PnlPage: React.FC<PnlPageProps> = ({ initialStrategySlug, onOpenBac
         <div>
           <h1 className="text-2xl font-bold tracking-tight text-slate-900 dark:text-white">Profit &amp; Loss · Strategy Reports</h1>
           <p className="mt-1 text-xs text-slate-500 dark:text-slate-400">
-            Consolidated portfolio book and per-strategy quantitative performance report across live and paper trades.
+            Consolidated portfolio book, past &amp; current session positions, and per-strategy quantitative performance report.
           </p>
+        </div>
+
+        <div
+          role="group"
+          aria-label="Filter analytics by execution mode"
+          className="flex items-center gap-0.5 rounded-lg border border-violet-500/18 bg-violet-50/75 p-0.5 font-mono dark:border-violet-300/15 dark:bg-[#100D1B]/75"
+        >
+          {([
+            { id: 'ALL', label: 'All Modes' },
+            { id: 'LIVE', label: 'Live Only' },
+            { id: 'PAPER', label: 'Paper Only' },
+          ] as const).map((tab) => (
+            <button
+              key={tab.id}
+              type="button"
+              aria-pressed={modeFilter === tab.id}
+              onClick={() => setModeFilter(tab.id)}
+              className={`rounded-md px-3 py-1.5 text-[11px] font-semibold transition-colors whitespace-nowrap shrink-0 ${
+                modeFilter === tab.id
+                  ? 'mint-gloss-btn'
+                  : 'text-slate-600 hover:text-slate-900 dark:text-slate-400 dark:hover:text-slate-200'
+              }`}
+            >
+              {tab.label}
+            </button>
+          ))}
         </div>
       </div>
 
@@ -189,11 +238,157 @@ export const PnlPage: React.FC<PnlPageProps> = ({ initialStrategySlug, onOpenBac
         </div>
       </div>
 
+      {/* Past & Current Positions Ledger (full history including archived strategies) */}
+      <div className="glass-panel rounded-xl p-5" data-testid="pnl-positions-ledger">
+        <div className="mb-4 flex flex-wrap items-center justify-between gap-3 border-b border-violet-500/18 pb-3 dark:border-violet-300/15">
+          <div className="flex items-center gap-2">
+            <History className="h-4 w-4 text-violet-600 dark:text-violet-300" />
+            <div>
+              <h2 className="text-sm font-semibold text-slate-900 dark:text-white">Past &amp; Current Positions</h2>
+              <p className="text-[11px] text-slate-500 dark:text-slate-400">
+                Complete position history across past sessions, today, and archived strategies.
+              </p>
+            </div>
+          </div>
+
+          <div className="flex flex-wrap items-center gap-2">
+            <div className="flex items-center gap-0.5 rounded-lg border border-violet-500/18 bg-violet-50/75 p-0.5 font-mono dark:border-violet-300/15 dark:bg-[#100D1B]/75">
+              {([
+                { id: 'ALL', label: `All (${scopeCounts.ALL})` },
+                { id: 'PAST', label: `Past Sessions (${scopeCounts.PAST})` },
+                { id: 'TODAY', label: `Today (${scopeCounts.TODAY})` },
+              ] as const).map((tab) => (
+                <button
+                  key={tab.id}
+                  type="button"
+                  onClick={() => setPosScope(tab.id)}
+                  className={`rounded-md px-2.5 py-1 text-[11px] font-semibold transition-colors whitespace-nowrap shrink-0 ${
+                    posScope === tab.id
+                      ? 'mint-gloss-btn'
+                      : 'text-slate-600 hover:text-slate-900 dark:text-slate-400 dark:hover:text-slate-200'
+                  }`}
+                >
+                  {tab.label}
+                </button>
+              ))}
+            </div>
+
+            <select
+              aria-label="Filter positions by strategy"
+              value={posStrategyFilter}
+              onChange={(e) => setPosStrategyFilter(e.target.value)}
+              className="glass-input rounded-lg px-2.5 py-1.5 text-xs font-medium text-slate-900 dark:text-white"
+            >
+              <option value="ALL" className="bg-white text-[#18132B] dark:bg-[#141022] dark:text-white">
+                All Strategies ({positionStrategies.length})
+              </option>
+              {positionStrategies.map((ps) => (
+                <option key={ps.slug} value={ps.slug} className="bg-white text-[#18132B] dark:bg-[#141022] dark:text-white">
+                  {ps.name}
+                </option>
+              ))}
+            </select>
+
+            <span className="font-mono text-[11px] text-slate-500 dark:text-slate-400 tabular-nums">
+              {scopedPositions.length} shown
+            </span>
+          </div>
+        </div>
+
+        {scopedPositions.length === 0 ? (
+          <div className="py-8 text-center text-xs text-slate-500 dark:text-slate-400">
+            No positions match this session filter yet.
+          </div>
+        ) : (
+          <div className="overflow-x-auto">
+            <table className="w-full text-left text-xs font-mono tabular-nums">
+              <thead>
+                <tr className="border-b border-violet-500/18 text-[11px] uppercase tracking-wider text-slate-500 dark:border-violet-300/15 dark:text-slate-400">
+                  <th className="py-2 pr-3 font-medium">Date</th>
+                  <th className="py-2 pr-3 font-medium">Route</th>
+                  <th className="py-2 pr-3 font-medium">Strategy</th>
+                  <th className="py-2 pr-3 font-medium">Contract</th>
+                  <th className="py-2 pr-3 font-medium">Entry</th>
+                  <th className="py-2 pr-3 font-medium">Exit / LTP</th>
+                  <th className="py-2 pr-3 text-right font-medium">Qty</th>
+                  <th className="py-2 pr-3 font-medium">State</th>
+                  <th className="py-2 pr-3 text-right font-medium">Charges</th>
+                  <th className="py-2 text-right font-medium">Net P&amp;L</th>
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-violet-500/10 dark:divide-violet-300/10">
+                {scopedPositions.map((pos) => {
+                  const isArchived = !activeSlugSet.has(pos.strategy_slug);
+                  return (
+                    <tr
+                      key={pos.id}
+                      onClick={() => setSelectedSlug(pos.strategy_slug)}
+                      className="cursor-pointer transition-colors hover:bg-violet-500/5 dark:hover:bg-violet-400/[0.06]"
+                    >
+                      <td className="py-2.5 pr-3 text-slate-500 dark:text-slate-400 whitespace-nowrap">{pos.session_date}</td>
+                      <td className="py-2.5 pr-3 whitespace-nowrap">
+                        <span
+                          className={
+                            pos.mode === 'LIVE'
+                              ? 'font-semibold text-emerald-600 dark:text-emerald-300'
+                              : 'text-violet-600 dark:text-violet-300'
+                          }
+                        >
+                          {pos.mode}
+                        </span>{' '}
+                        <span className="text-slate-500 dark:text-slate-400">· {pos.broker_code.toUpperCase()}</span>
+                      </td>
+                      <td className="py-2.5 pr-3 font-sans text-slate-800 dark:text-slate-200 whitespace-nowrap">
+                        <span className="font-medium">{pos.strategy_name || pos.strategy_slug}</span>
+                        {isArchived && (
+                          <span className="ml-1.5 font-mono text-[10px] font-semibold uppercase text-amber-600 dark:text-amber-300">
+                            ARCHIVED
+                          </span>
+                        )}
+                      </td>
+                      <td className="py-2.5 pr-3 font-semibold text-emerald-600 dark:text-emerald-300 whitespace-nowrap">
+                        <span className="inline-flex items-center gap-1.5">
+                          {pos.side === 'SELL' && (
+                            <span className="rounded border border-amber-500/35 bg-amber-500/12 px-1 py-0.5 text-[9px] font-bold text-amber-700 dark:border-amber-400/35 dark:bg-amber-400/12 dark:text-amber-300">
+                              SELL
+                            </span>
+                          )}
+                          <span>{pos.contract_symbol}</span>
+                        </span>
+                      </td>
+                      <td className="py-2.5 pr-3 text-violet-600 dark:text-violet-300 whitespace-nowrap">
+                        {pos.entry_price.toFixed(2)} <span className="text-slate-500">{pos.entry_time}</span>
+                      </td>
+                      <td className="py-2.5 pr-3 text-slate-800 dark:text-slate-200 whitespace-nowrap">
+                        {(pos.status === 'OPEN' ? pos.ltp : pos.exit_price).toFixed(2)}{' '}
+                        <span className="text-slate-500">{pos.status === 'OPEN' ? 'LTP' : pos.exit_time}</span>
+                      </td>
+                      <td className="py-2.5 pr-3 text-right text-slate-800 dark:text-slate-200">{pos.qty}</td>
+                      <td className="py-2.5 pr-3 text-slate-700 dark:text-slate-300 whitespace-nowrap">
+                        {pos.status === 'OPEN' ? 'OPEN' : pos.exit_reason || 'CLOSED'}
+                      </td>
+                      <td className="py-2.5 pr-3 text-right text-slate-500 dark:text-slate-400">{formatINR(pos.charges, true)}</td>
+                      <td
+                        className={`py-2.5 text-right font-semibold whitespace-nowrap ${
+                          pos.pnl >= 0 ? 'text-emerald-600 dark:text-emerald-300' : 'text-rose-600 dark:text-rose-400'
+                        }`}
+                      >
+                        {formatSignedINR(pos.pnl)}
+                      </td>
+                    </tr>
+                  );
+                })}
+              </tbody>
+            </table>
+          </div>
+        )}
+      </div>
+
       {/* Strategy Performance Comparison Matrix */}
       <div className="glass-panel rounded-xl p-5">
-        <div className="mb-4 flex flex-wrap items-center justify-between gap-3 border-b border-blue-500/15 pb-3 dark:border-slate-400/15">
+        <div className="mb-4 flex flex-wrap items-center justify-between gap-3 border-b border-violet-500/18 pb-3 dark:border-violet-300/15">
           <div className="flex items-center gap-2">
-            <BarChart3 className="h-4 w-4 text-emerald-600 dark:text-emerald-300" />
+            <BarChart3 className="h-4 w-4 text-violet-600 dark:text-violet-300" />
             <div>
               <h2 className="text-sm font-semibold text-slate-900 dark:text-white">Strategy Performance Matrix</h2>
               <p className="text-[11px] text-slate-500 dark:text-slate-400">
@@ -214,7 +409,7 @@ export const PnlPage: React.FC<PnlPageProps> = ({ initialStrategySlug, onOpenBac
           <div className="overflow-x-auto">
             <table className="w-full text-left text-xs font-mono tabular-nums">
               <thead>
-                <tr className="border-b border-blue-500/15 text-[11px] uppercase tracking-wider text-slate-500 dark:border-slate-400/15 dark:text-slate-400">
+                <tr className="border-b border-violet-500/18 text-[11px] uppercase tracking-wider text-slate-500 dark:border-violet-300/15 dark:text-slate-400">
                   <th className="py-2.5 pr-3 font-medium">Strategy</th>
                   <th className="py-2.5 pr-3 font-medium">Mode</th>
                   <th className="py-2.5 pr-3 font-medium">TF</th>
@@ -228,7 +423,7 @@ export const PnlPage: React.FC<PnlPageProps> = ({ initialStrategySlug, onOpenBac
                   <th className="py-2.5 text-right font-medium">Report</th>
                 </tr>
               </thead>
-              <tbody className="divide-y divide-blue-500/10 dark:divide-slate-400/10">
+              <tbody className="divide-y divide-violet-500/10 dark:divide-violet-300/10">
                 {reports.map((rep) => {
                   const isSelected = selectedReport?.slug === rep.slug;
                   return (
@@ -236,26 +431,30 @@ export const PnlPage: React.FC<PnlPageProps> = ({ initialStrategySlug, onOpenBac
                       key={rep.slug}
                       onClick={() => setSelectedSlug(rep.slug)}
                       className={`cursor-pointer transition-colors ${
-                        isSelected ? 'bg-emerald-500/10 dark:bg-emerald-400/10' : 'hover:bg-blue-500/5 dark:hover:bg-slate-400/5'
+                        isSelected ? 'bg-violet-500/12 dark:bg-violet-500/15' : 'hover:bg-violet-500/5 dark:hover:bg-violet-400/[0.06]'
                       }`}
                     >
                       <td className="py-2.5 pr-3 font-sans">
                         <div className="flex items-center gap-2">
                           <span className="font-semibold text-slate-900 dark:text-white whitespace-nowrap">{rep.name}</span>
-                          <span className="font-mono text-[10px] text-emerald-600 dark:text-emerald-300/90">{rep.index_symbol}</span>
+                          <span className="font-mono text-[10px] text-violet-600 dark:text-violet-300">{rep.index_symbol}</span>
                         </div>
                       </td>
                       <td className="py-2.5 pr-3">
                         <span
                           className={
-                            rep.mode === 'LIVE'
+                            rep.mode === 'LIVE_PAPER'
+                              ? 'font-semibold text-teal-700 dark:text-teal-300'
+                              : rep.mode === 'LIVE'
                               ? 'font-semibold text-emerald-600 dark:text-emerald-300'
                               : rep.mode === 'PAPER'
-                              ? 'text-sky-600 dark:text-sky-300'
+                              ? 'text-violet-600 dark:text-violet-300'
+                              : rep.mode === 'ARCHIVED'
+                              ? 'text-amber-600 dark:text-amber-300'
                               : 'text-slate-500'
                           }
                         >
-                          {rep.mode}
+                          {rep.mode === 'LIVE_PAPER' ? 'LIVE + PAPER' : rep.mode}
                         </span>
                       </td>
                       <td className="py-2.5 pr-3 text-slate-700 dark:text-slate-300">{rep.timeframe || '5m'}</td>
@@ -303,7 +502,7 @@ export const PnlPage: React.FC<PnlPageProps> = ({ initialStrategySlug, onOpenBac
                           className={`inline-flex items-center gap-1 rounded-md px-2.5 py-1 text-[11px] font-medium transition-colors whitespace-nowrap shrink-0 ${
                             isSelected
                               ? 'mint-gloss-btn font-semibold'
-                              : 'border border-slate-300 bg-white/85 text-slate-700 hover:border-emerald-500/45 hover:text-emerald-700 dark:border-slate-400/20 dark:bg-slate-900/50 dark:text-slate-200 dark:hover:border-emerald-400/40 dark:hover:text-emerald-300'
+                              : 'border border-violet-300/70 bg-white/85 text-slate-700 hover:border-violet-500/55 hover:text-violet-700 dark:border-violet-300/20 dark:bg-[#141022]/75 dark:text-slate-200 dark:hover:border-violet-400/45 dark:hover:text-violet-200'
                           }`}
                         >
                           <span>{isSelected ? 'Viewing' : 'Inspect'}</span>
@@ -322,13 +521,13 @@ export const PnlPage: React.FC<PnlPageProps> = ({ initialStrategySlug, onOpenBac
       {/* Selected Strategy Deep-Dive Report */}
       {selectedReport && (
         <div className="glass-panel rounded-xl p-5 space-y-5" data-testid="strategy-deep-dive-report">
-          <div className="flex flex-wrap items-center justify-between gap-3 border-b border-blue-500/15 pb-4 dark:border-slate-400/15">
+          <div className="flex flex-wrap items-center justify-between gap-3 border-b border-violet-500/18 pb-4 dark:border-violet-300/15">
             <div>
               <div className="flex flex-wrap items-center gap-2">
                 <h2 className="text-lg font-bold text-slate-900 dark:text-white">{selectedReport.name} · Performance Report</h2>
               </div>
               <div className="mt-1 flex flex-wrap items-center gap-2 font-mono text-[11px] text-slate-500 dark:text-slate-400">
-                <span className="font-semibold text-emerald-600 dark:text-emerald-300">{selectedReport.index_symbol}</span>
+                <span className="font-semibold text-violet-600 dark:text-violet-300">{selectedReport.index_symbol}</span>
                 <span>·</span>
                 <span>{selectedReport.timeframe || '5m'} timeframe</span>
                 <span>·</span>
@@ -336,7 +535,7 @@ export const PnlPage: React.FC<PnlPageProps> = ({ initialStrategySlug, onOpenBac
                 <span>·</span>
                 <span>{selectedReport.lots} {selectedReport.lots === 1 ? 'lot' : 'lots'}</span>
                 <span>·</span>
-                <span>Mode: {selectedReport.mode}</span>
+                <span>Mode: {selectedReport.mode === 'LIVE_PAPER' ? 'LIVE + PAPER' : selectedReport.mode}</span>
               </div>
             </div>
 
@@ -348,7 +547,7 @@ export const PnlPage: React.FC<PnlPageProps> = ({ initialStrategySlug, onOpenBac
                 className="glass-input rounded-lg px-3 py-1.5 text-xs font-medium text-slate-900 dark:text-white"
               >
                 {reports.map((r) => (
-                  <option key={r.slug} value={r.slug} className="bg-white text-slate-900 dark:bg-[#070E20] dark:text-white">
+                  <option key={r.slug} value={r.slug} className="bg-white text-[#18132B] dark:bg-[#141022] dark:text-white">
                     {r.name} ({r.index_symbol})
                   </option>
                 ))}
@@ -357,9 +556,9 @@ export const PnlPage: React.FC<PnlPageProps> = ({ initialStrategySlug, onOpenBac
               <button
                 type="button"
                 onClick={() => exportStrategyReportPdf(selectedReport)}
-                className="inline-flex items-center gap-1.5 rounded-lg border border-emerald-500/40 bg-emerald-500/12 px-3 py-1.5 text-xs font-semibold text-emerald-700 hover:bg-emerald-500/20 whitespace-nowrap shrink-0 dark:border-emerald-400/35 dark:bg-emerald-400/12 dark:text-emerald-200 dark:hover:bg-emerald-400/20"
+                className="inline-flex items-center gap-1.5 rounded-lg border border-violet-500/40 bg-violet-500/12 px-3 py-1.5 text-xs font-semibold text-violet-700 hover:bg-violet-500/20 whitespace-nowrap shrink-0 dark:border-violet-400/35 dark:bg-violet-400/14 dark:text-violet-200 dark:hover:bg-violet-400/22"
               >
-                <FileText className="h-3.5 w-3.5 text-emerald-600 dark:text-emerald-300" />
+                <FileText className="h-3.5 w-3.5 text-violet-600 dark:text-violet-300" />
                 <span>Export PDF</span>
               </button>
 
@@ -367,7 +566,7 @@ export const PnlPage: React.FC<PnlPageProps> = ({ initialStrategySlug, onOpenBac
                 type="button"
                 onClick={() => handleExportStrategyCsv(selectedReport)}
                 disabled={selectedReport.trades.length === 0}
-                className="inline-flex items-center gap-1.5 rounded-lg border border-slate-300 bg-white/85 px-3 py-1.5 text-xs font-medium text-slate-700 shadow-xs hover:border-emerald-500/45 hover:text-emerald-700 disabled:opacity-40 whitespace-nowrap shrink-0 dark:border-slate-400/20 dark:bg-slate-900/50 dark:text-slate-200 dark:shadow-none dark:hover:border-emerald-400/40 dark:hover:text-emerald-300"
+                className="inline-flex items-center gap-1.5 rounded-lg border border-violet-300/70 bg-white/85 px-3 py-1.5 text-xs font-medium text-slate-700 shadow-xs hover:border-violet-500/50 hover:text-violet-700 disabled:opacity-40 whitespace-nowrap shrink-0 dark:border-violet-300/20 dark:bg-[#141022]/75 dark:text-slate-200 dark:shadow-none dark:hover:border-violet-400/45 dark:hover:text-violet-200"
               >
                 <Download className="h-3.5 w-3.5" />
                 <span>Export CSV</span>
@@ -388,7 +587,7 @@ export const PnlPage: React.FC<PnlPageProps> = ({ initialStrategySlug, onOpenBac
 
           {/* 6 Strategy KPI Strips */}
           <div className="grid grid-cols-2 gap-3 sm:grid-cols-3 lg:grid-cols-6">
-            <div className="rounded-lg border border-blue-500/15 bg-slate-100/85 p-3.5 dark:border-slate-400/12 dark:bg-[#050C1B]/65">
+            <div className="rounded-lg border border-violet-500/18 bg-violet-50/75 p-3.5 dark:border-violet-300/12 dark:bg-[#100D1B]/72">
               <div className="text-[11px] uppercase tracking-wider text-slate-500 dark:text-slate-400">Net P&amp;L</div>
               <div
                 className={`mt-1.5 font-mono text-lg font-bold tabular-nums ${
@@ -404,9 +603,22 @@ export const PnlPage: React.FC<PnlPageProps> = ({ initialStrategySlug, onOpenBac
               <div className="mt-0.5 font-mono text-[10px] text-slate-500 dark:text-slate-400">
                 Today {formatSignedINR(selectedReport.today_pnl)}
               </div>
+              {modeFilter === 'ALL' &&
+                (selectedReport.live_trades_count ?? 0) > 0 &&
+                (selectedReport.paper_trades_count ?? 0) > 0 && (
+                  <div className="mt-1 font-mono text-[10px] text-slate-500 dark:text-slate-400">
+                    <span className="text-emerald-600 dark:text-emerald-300">
+                      Live {formatSignedINR(selectedReport.live_net_pnl ?? 0)}
+                    </span>
+                    {' · '}
+                    <span className="text-violet-600 dark:text-violet-300">
+                      Paper {formatSignedINR(selectedReport.paper_net_pnl ?? 0)}
+                    </span>
+                  </div>
+                )}
             </div>
 
-            <div className="rounded-lg border border-blue-500/15 bg-slate-100/85 p-3.5 dark:border-slate-400/12 dark:bg-[#050C1B]/65">
+            <div className="rounded-lg border border-violet-500/18 bg-violet-50/75 p-3.5 dark:border-violet-300/12 dark:bg-[#100D1B]/72">
               <div className="text-[11px] uppercase tracking-wider text-slate-500 dark:text-slate-400">Win Rate</div>
               <div className="mt-1.5 font-mono text-lg font-bold text-slate-900 dark:text-white tabular-nums">
                 {selectedReport.win_rate.toFixed(1)}%
@@ -416,7 +628,7 @@ export const PnlPage: React.FC<PnlPageProps> = ({ initialStrategySlug, onOpenBac
               </div>
             </div>
 
-            <div className="rounded-lg border border-blue-500/15 bg-slate-100/85 p-3.5 dark:border-slate-400/12 dark:bg-[#050C1B]/65">
+            <div className="rounded-lg border border-violet-500/18 bg-violet-50/75 p-3.5 dark:border-violet-300/12 dark:bg-[#100D1B]/72">
               <div className="text-[11px] uppercase tracking-wider text-slate-500 dark:text-slate-400">Profit Factor</div>
               <div className="mt-1.5 font-mono text-lg font-bold text-emerald-600 dark:text-emerald-300 tabular-nums">
                 {selectedReport.profit_factor.toFixed(2)}
@@ -426,7 +638,7 @@ export const PnlPage: React.FC<PnlPageProps> = ({ initialStrategySlug, onOpenBac
               </div>
             </div>
 
-            <div className="rounded-lg border border-blue-500/15 bg-slate-100/85 p-3.5 dark:border-slate-400/12 dark:bg-[#050C1B]/65">
+            <div className="rounded-lg border border-violet-500/18 bg-violet-50/75 p-3.5 dark:border-violet-300/12 dark:bg-[#100D1B]/72">
               <div className="text-[11px] uppercase tracking-wider text-slate-500 dark:text-slate-400">Expectancy</div>
               <div
                 className={`mt-1.5 font-mono text-lg font-bold tabular-nums ${
@@ -440,7 +652,7 @@ export const PnlPage: React.FC<PnlPageProps> = ({ initialStrategySlug, onOpenBac
               </div>
             </div>
 
-            <div className="rounded-lg border border-blue-500/15 bg-slate-100/85 p-3.5 dark:border-slate-400/12 dark:bg-[#050C1B]/65">
+            <div className="rounded-lg border border-violet-500/18 bg-violet-50/75 p-3.5 dark:border-violet-300/12 dark:bg-[#100D1B]/72">
               <div className="text-[11px] uppercase tracking-wider text-slate-500 dark:text-slate-400">Max Drawdown</div>
               <div className="mt-1.5 font-mono text-lg font-bold text-rose-600 dark:text-rose-400 tabular-nums">
                 {selectedReport.max_drawdown < 0 ? formatSignedINR(selectedReport.max_drawdown) : formatINR(0)}
@@ -450,7 +662,7 @@ export const PnlPage: React.FC<PnlPageProps> = ({ initialStrategySlug, onOpenBac
               </div>
             </div>
 
-            <div className="rounded-lg border border-blue-500/15 bg-slate-100/85 p-3.5 dark:border-slate-400/12 dark:bg-[#050C1B]/65">
+            <div className="rounded-lg border border-violet-500/18 bg-violet-50/75 p-3.5 dark:border-violet-300/12 dark:bg-[#100D1B]/72">
               <div className="text-[11px] uppercase tracking-wider text-slate-500 dark:text-slate-400">Best / Worst</div>
               <div className="mt-1.5 font-mono text-sm font-bold text-emerald-600 dark:text-emerald-300 tabular-nums">
                 {formatSignedINR(selectedReport.best_trade)}
@@ -485,10 +697,10 @@ export const PnlPage: React.FC<PnlPageProps> = ({ initialStrategySlug, onOpenBac
             return (
               <div
                 data-testid="strategy-report-details"
-                className="rounded-lg border border-blue-500/15 bg-slate-100/85 p-4 space-y-2.5 dark:border-slate-400/12 dark:bg-[#050C1B]/65"
+                className="rounded-lg border border-violet-500/18 bg-violet-50/75 p-4 space-y-2.5 dark:border-violet-300/12 dark:bg-[#100D1B]/72"
               >
                 <div className="flex flex-wrap items-center justify-between gap-2">
-                  <div className="text-[11px] font-semibold uppercase tracking-wider text-emerald-600 dark:text-emerald-300">
+                  <div className="text-[11px] font-semibold uppercase tracking-wider text-violet-600 dark:text-violet-300">
                     Strategy Details &amp; Rules
                   </div>
                   <span className="font-mono text-[11px] text-slate-500 dark:text-slate-400">
@@ -497,7 +709,7 @@ export const PnlPage: React.FC<PnlPageProps> = ({ initialStrategySlug, onOpenBac
                 </div>
                 <div className="grid grid-cols-1 gap-2 sm:grid-cols-2 lg:grid-cols-4 font-mono text-[11px]">
                   {details.rows.map((row) => (
-                    <div key={row.label} className="rounded-md border border-blue-500/10 bg-white/85 px-2.5 py-2 dark:border-transparent dark:bg-slate-900/55">
+                    <div key={row.label} className="rounded-md border border-violet-500/12 bg-white/85 px-2.5 py-2 dark:border-violet-300/10 dark:bg-[#141022]/75">
                       <div className="text-[10px] uppercase tracking-wider text-slate-500 dark:text-slate-400">{row.label}</div>
                       <div className="mt-0.5 text-slate-900 dark:text-slate-200">{row.value}</div>
                     </div>
@@ -510,7 +722,7 @@ export const PnlPage: React.FC<PnlPageProps> = ({ initialStrategySlug, onOpenBac
 
           {/* Equity Curve + Breakdowns */}
           <div className="grid grid-cols-1 gap-4 xl:grid-cols-[1.4fr_1fr]">
-            <div className="rounded-lg border border-blue-500/15 bg-slate-100/85 p-4 dark:border-slate-400/12 dark:bg-[#050C1B]/65">
+            <div className="rounded-lg border border-violet-500/18 bg-violet-50/75 p-4 dark:border-violet-300/12 dark:bg-[#100D1B]/72">
               <div className="mb-2 flex items-center justify-between text-[11px] font-mono uppercase tracking-wider text-slate-500 dark:text-slate-400">
                 <span>Cumulative Equity Curve · {selectedReport.name}</span>
                 <span>{selectedReport.closed_trades} closed trades</span>
@@ -529,7 +741,7 @@ export const PnlPage: React.FC<PnlPageProps> = ({ initialStrategySlug, onOpenBac
 
             <div className="space-y-3">
               {/* CE vs PE Split */}
-              <div className="rounded-lg border border-blue-500/15 bg-slate-100/85 p-4 dark:border-slate-400/12 dark:bg-[#050C1B]/65">
+              <div className="rounded-lg border border-violet-500/18 bg-violet-50/75 p-4 dark:border-violet-300/12 dark:bg-[#100D1B]/72">
                 <div className="mb-2.5 text-[11px] font-medium uppercase tracking-wider text-slate-500 dark:text-slate-400">
                   Option Side Attribution
                 </div>
@@ -558,7 +770,7 @@ export const PnlPage: React.FC<PnlPageProps> = ({ initialStrategySlug, onOpenBac
               </div>
 
               {/* Exit Reason Breakdown */}
-              <div className="rounded-lg border border-blue-500/15 bg-slate-100/85 p-4 dark:border-slate-400/12 dark:bg-[#050C1B]/65">
+              <div className="rounded-lg border border-violet-500/18 bg-violet-50/75 p-4 dark:border-violet-300/12 dark:bg-[#100D1B]/72">
                 <div className="mb-2.5 text-[11px] font-medium uppercase tracking-wider text-slate-500 dark:text-slate-400">
                   Exit Reason Distribution
                 </div>
@@ -577,7 +789,7 @@ export const PnlPage: React.FC<PnlPageProps> = ({ initialStrategySlug, onOpenBac
                   </div>
                   <div>
                     <div className="text-[10px] text-slate-500 dark:text-slate-400">Time / EOD</div>
-                    <div className="mt-1 text-base font-bold text-sky-600 dark:text-sky-300">
+                    <div className="mt-1 text-base font-bold text-violet-600 dark:text-violet-300">
                       {selectedReport.exit_breakdown.time}
                     </div>
                   </div>
@@ -629,14 +841,14 @@ export const PnlPage: React.FC<PnlPageProps> = ({ initialStrategySlug, onOpenBac
               </span>
             </div>
             {selectedReport.trades.length === 0 ? (
-              <div className="rounded-lg border border-blue-500/15 bg-slate-100/75 py-6 text-center text-xs text-slate-500 dark:border-slate-400/12 dark:bg-[#050C1B]/50 dark:text-slate-400">
+              <div className="rounded-lg border border-violet-500/18 bg-violet-50/75 py-6 text-center text-xs text-slate-500 dark:border-violet-300/12 dark:bg-[#100D1B]/60 dark:text-slate-400">
                 No executed trades logged for {selectedReport.name} yet. Run a scan or backtest to inspect trade attribution.
               </div>
             ) : (
               <div className="overflow-x-auto">
                 <table className="w-full text-left text-xs font-mono tabular-nums">
                   <thead>
-                    <tr className="border-b border-blue-500/15 text-[11px] uppercase tracking-wider text-slate-500 dark:border-slate-400/15 dark:text-slate-400">
+                    <tr className="border-b border-violet-500/18 text-[11px] uppercase tracking-wider text-slate-500 dark:border-violet-300/15 dark:text-slate-400">
                       <th className="py-2 pr-3 font-medium">Date</th>
                       <th className="py-2 pr-3 font-medium">Mode</th>
                       <th className="py-2 pr-3 font-medium">Contract</th>
@@ -648,9 +860,9 @@ export const PnlPage: React.FC<PnlPageProps> = ({ initialStrategySlug, onOpenBac
                       <th className="py-2 text-right font-medium">Net P&amp;L</th>
                     </tr>
                   </thead>
-                  <tbody className="divide-y divide-blue-500/10 dark:divide-slate-400/10">
-                    {selectedReport.trades.slice(0, 30).map((t) => (
-                      <tr key={t.id} className="hover:bg-blue-500/5 dark:hover:bg-slate-400/5">
+                  <tbody className="divide-y divide-violet-500/10 dark:divide-violet-300/10">
+                    {selectedReport.trades.map((t) => (
+                      <tr key={t.id} className="hover:bg-violet-500/5 dark:hover:bg-violet-400/[0.06]">
                         <td className="py-2 pr-3 text-slate-500 dark:text-slate-400">{t.session_date}</td>
                         <td className="py-2 pr-3 text-slate-700 dark:text-slate-300">{t.mode}</td>
                         <td className="py-2 pr-3 font-semibold text-emerald-600 dark:text-emerald-300">
@@ -663,7 +875,7 @@ export const PnlPage: React.FC<PnlPageProps> = ({ initialStrategySlug, onOpenBac
                             <span>{t.contract_symbol}</span>
                           </span>
                         </td>
-                        <td className="py-2 pr-3 text-sky-600 dark:text-sky-300">
+                        <td className="py-2 pr-3 text-violet-600 dark:text-violet-300">
                           {t.entry_price.toFixed(2)} <span className="text-slate-500">{t.entry_time}</span>
                         </td>
                         <td className="py-2 pr-3 text-slate-800 dark:text-slate-200">
@@ -741,16 +953,16 @@ export const PnlPage: React.FC<PnlPageProps> = ({ initialStrategySlug, onOpenBac
                         y={y}
                         width={barW}
                         height={Math.max(3, barH)}
-                        fill={d.pnl >= 0 ? (isLight ? '#059669' : '#34D399') : (isLight ? '#E11D48' : '#FB7185')}
+                        fill={d.pnl >= 0 ? (isLight ? '#16A34A' : '#22C55E') : (isLight ? '#DC2626' : '#EF4444')}
                         rx={3}
                       />
                       <text
                         x={x + barW / 2}
                         y={210}
                         textAnchor="middle"
-                        fill={isLight ? '#475569' : '#7D93B8'}
+                        fill={isLight ? '#475569' : '#A7A3B8'}
                         fontSize="9"
-                        fontFamily="Roboto Mono, monospace"
+                        fontFamily="JetBrains Mono, monospace"
                       >
                         {d.date.slice(5)}
                       </text>
@@ -779,9 +991,9 @@ export const PnlPage: React.FC<PnlPageProps> = ({ initialStrategySlug, onOpenBac
                     className="block w-full text-left group"
                   >
                     <div className="flex items-center justify-between text-xs">
-                      <span className="font-medium text-slate-800 group-hover:text-emerald-600 transition-colors dark:text-slate-200 dark:group-hover:text-emerald-300">
+                      <span className="font-medium text-slate-800 group-hover:text-violet-600 transition-colors dark:text-slate-200 dark:group-hover:text-violet-300">
                         {st.name}{' '}
-                        <span className="font-mono text-[11px] text-emerald-600 dark:text-emerald-300/90">· {st.index_symbol}</span>
+                        <span className="font-mono text-[11px] text-violet-600 dark:text-violet-300/90">· {st.index_symbol}</span>
                       </span>
                       <span
                         className={`font-mono font-semibold tabular-nums ${
@@ -791,7 +1003,7 @@ export const PnlPage: React.FC<PnlPageProps> = ({ initialStrategySlug, onOpenBac
                         {formatSignedINR(st.pnl)}
                       </span>
                     </div>
-                    <div className="mt-1.5 h-1.5 w-full overflow-hidden rounded-full bg-slate-200 dark:bg-slate-900/80">
+                    <div className="mt-1.5 h-1.5 w-full overflow-hidden rounded-full bg-violet-100 dark:bg-[#141022]">
                       <div
                         className={`h-full rounded-full ${st.pnl >= 0 ? 'bg-emerald-500 dark:bg-emerald-400' : 'bg-rose-500 dark:bg-rose-400'}`}
                         style={{ width: `${st.pnl === 0 ? 0 : widthPct}%` }}

@@ -240,7 +240,7 @@ export const BrokersPage: React.FC<BrokersPageProps> = ({ paperCapital, onRefres
     const isExpired = b?.status === 'EXPIRED';
     const isError = b?.status === 'ERROR';
     return (
-      <div className="mb-4 flex items-start justify-between gap-2 border-b border-blue-500/15 pb-3 dark:border-slate-400/15">
+      <div className="mb-4 flex items-start justify-between gap-2 border-b border-violet-500/15 pb-3 dark:border-violet-300/15">
         <div>
           <h2 className="text-sm font-semibold text-slate-900 dark:text-white">{b?.display_name || fallbackTitle}</h2>
           <p className="mt-0.5 text-[11px] text-slate-500 dark:text-slate-400">{subtitle}</p>
@@ -285,7 +285,7 @@ export const BrokersPage: React.FC<BrokersPageProps> = ({ paperCapital, onRefres
             type="button"
             onClick={handleDailyLogin}
             disabled={dailyLoggingIn || loading}
-            className="vibrant-sky-btn flex items-center gap-2 rounded-lg px-3.5 py-2 text-xs font-semibold disabled:opacity-50 whitespace-nowrap shrink-0"
+            className="vibrant-violet-btn flex items-center gap-2 rounded-lg px-3.5 py-2 text-xs font-semibold disabled:opacity-50 whitespace-nowrap shrink-0"
           >
             <KeyRound className={`h-3.5 w-3.5 ${dailyLoggingIn ? 'animate-pulse' : ''}`} />
             <span>{dailyLoggingIn ? 'Checking Daily Sessions…' : 'Daily Broker Login'}</span>
@@ -294,9 +294,9 @@ export const BrokersPage: React.FC<BrokersPageProps> = ({ paperCapital, onRefres
             type="button"
             onClick={handleSync}
             disabled={syncing || loading}
-            className="flex items-center gap-2 rounded-lg border border-slate-300 bg-white/85 px-3.5 py-2 text-xs font-medium text-slate-700 shadow-xs transition-colors hover:border-emerald-500/45 hover:text-slate-900 disabled:opacity-50 whitespace-nowrap shrink-0 dark:border-slate-400/20 dark:bg-slate-900/50 dark:text-slate-200 dark:shadow-none dark:hover:border-emerald-400/35 dark:hover:text-white"
+            className="flex items-center gap-2 rounded-lg border border-slate-300 bg-white/85 px-3.5 py-2 text-xs font-medium text-slate-700 shadow-xs transition-colors hover:border-violet-500/45 hover:text-slate-900 disabled:opacity-50 whitespace-nowrap shrink-0 dark:border-violet-300/20 dark:bg-[#141022]/75 dark:text-slate-200 dark:shadow-none dark:hover:border-violet-400/35 dark:hover:text-white"
           >
-            <RefreshCw className={`h-3.5 w-3.5 ${syncing ? 'animate-spin text-emerald-500 dark:text-emerald-300' : ''}`} />
+            <RefreshCw className={`h-3.5 w-3.5 ${syncing ? 'animate-spin text-violet-500 dark:text-violet-300' : ''}`} />
             <span>Sync Live Portfolio</span>
           </button>
         </div>
@@ -320,7 +320,7 @@ export const BrokersPage: React.FC<BrokersPageProps> = ({ paperCapital, onRefres
         <div className="flex flex-wrap items-center gap-x-4 gap-y-1">
           <span className="text-slate-500 dark:text-slate-400">
             Stream:{' '}
-            <span className={data?.feed_status?.ws_connected ? 'font-semibold text-emerald-600 dark:text-emerald-300' : 'font-semibold text-sky-600 dark:text-sky-300'}>
+            <span className={data?.feed_status?.ws_connected ? 'font-semibold text-emerald-600 dark:text-emerald-300' : 'font-semibold text-violet-600 dark:text-violet-300'}>
               {data?.feed_status?.feed_mode || 'Async Live Feed'}
             </span>
           </span>
@@ -346,7 +346,7 @@ export const BrokersPage: React.FC<BrokersPageProps> = ({ paperCapital, onRefres
           type="button"
           onClick={handleRefreshScripMaster}
           disabled={refreshingMaster}
-          className="rounded-lg border border-slate-300 bg-white/85 px-3 py-1.5 text-[11px] font-medium text-slate-700 shadow-xs transition-colors hover:border-emerald-500/45 hover:text-emerald-700 disabled:opacity-50 whitespace-nowrap shrink-0 dark:border-slate-400/20 dark:bg-slate-900/50 dark:text-slate-200 dark:shadow-none dark:hover:border-emerald-400/40 dark:hover:text-emerald-300"
+          className="rounded-lg border border-slate-300 bg-white/85 px-3 py-1.5 text-[11px] font-medium text-slate-700 shadow-xs transition-colors hover:border-violet-500/45 hover:text-violet-700 disabled:opacity-50 whitespace-nowrap shrink-0 dark:border-violet-300/20 dark:bg-[#141022]/75 dark:text-slate-200 dark:shadow-none dark:hover:border-violet-400/40 dark:hover:text-violet-300"
         >
           {refreshingMaster ? 'Syncing Contracts…' : 'Refresh Scrip Master'}
         </button>
@@ -432,7 +432,7 @@ export const BrokersPage: React.FC<BrokersPageProps> = ({ paperCapital, onRefres
             </div>
           </div>
 
-          <div className="mt-4 flex flex-wrap items-center gap-2 border-t border-blue-500/15 pt-3 dark:border-slate-400/15">
+          <div className="mt-4 flex flex-wrap items-center gap-2 border-t border-violet-500/15 pt-3 dark:border-violet-300/15">
             <button
               type="button"
               onClick={() =>
@@ -536,7 +536,7 @@ export const BrokersPage: React.FC<BrokersPageProps> = ({ paperCapital, onRefres
             </div>
           </div>
 
-          <div className="mt-4 flex flex-wrap items-center gap-2 border-t border-blue-500/15 pt-3 dark:border-slate-400/15">
+          <div className="mt-4 flex flex-wrap items-center gap-2 border-t border-violet-500/15 pt-3 dark:border-violet-300/15">
             <button
               type="button"
               onClick={() => handleConnect('dhan', { client_id: dClientId, access_token: dAccessToken })}
@@ -661,7 +661,7 @@ export const BrokersPage: React.FC<BrokersPageProps> = ({ paperCapital, onRefres
             </div>
           </div>
 
-          <div className="mt-4 flex flex-wrap items-center gap-2 border-t border-blue-500/15 pt-3 dark:border-slate-400/15">
+          <div className="mt-4 flex flex-wrap items-center gap-2 border-t border-violet-500/15 pt-3 dark:border-violet-300/15">
             <button
               type="button"
               onClick={() =>
@@ -709,7 +709,7 @@ export const BrokersPage: React.FC<BrokersPageProps> = ({ paperCapital, onRefres
 
       {/* Cross-Broker Portfolio & Paper Wallet */}
       <div className="glass-panel rounded-xl p-4">
-        <div className="mb-4 flex flex-wrap items-center justify-between gap-3 border-b border-blue-500/15 pb-3 dark:border-slate-400/15">
+        <div className="mb-4 flex flex-wrap items-center justify-between gap-3 border-b border-violet-500/15 pb-3 dark:border-violet-300/15">
           <div className="flex flex-wrap items-center gap-1.5">
             {(
               [
@@ -725,7 +725,7 @@ export const BrokersPage: React.FC<BrokersPageProps> = ({ paperCapital, onRefres
                 onClick={() => setActiveTab(tab.id)}
                 className={`rounded-md px-3 py-1.5 text-xs font-medium transition-colors whitespace-nowrap shrink-0 ${
                   activeTab === tab.id
-                    ? 'border border-emerald-500/40 bg-emerald-500/12 text-emerald-700 dark:border-emerald-400/30 dark:bg-emerald-400/15 dark:text-emerald-200'
+                    ? 'border border-violet-500/40 bg-violet-500/12 text-violet-700 dark:border-violet-400/35 dark:bg-violet-400/15 dark:text-violet-200'
                     : 'text-slate-600 hover:text-slate-900 dark:text-slate-400 dark:hover:text-slate-200'
                 }`}
               >
@@ -746,7 +746,7 @@ export const BrokersPage: React.FC<BrokersPageProps> = ({ paperCapital, onRefres
               <div className="overflow-x-auto">
                 <table className="w-full text-left text-xs font-mono tabular-nums">
                   <thead>
-                    <tr className="border-b border-blue-500/15 text-[11px] uppercase tracking-wider text-slate-500 dark:border-slate-400/15 dark:text-slate-400">
+                    <tr className="border-b border-violet-500/15 text-[11px] uppercase tracking-wider text-slate-500 dark:border-violet-300/15 dark:text-slate-400">
                       <th className="py-2 pr-3">Broker</th>
                       <th className="py-2 pr-3">Symbol</th>
                       <th className="py-2 pr-3">Exchange</th>
@@ -757,10 +757,10 @@ export const BrokersPage: React.FC<BrokersPageProps> = ({ paperCapital, onRefres
                       <th className="py-2 text-right">P&amp;L</th>
                     </tr>
                   </thead>
-                  <tbody className="divide-y divide-blue-500/10 dark:divide-slate-400/10">
+                  <tbody className="divide-y divide-violet-500/10 dark:divide-violet-300/10">
                     {data.live_positions.map((p, i) => (
-                      <tr key={i} className="hover:bg-blue-500/5 dark:hover:bg-slate-400/5">
-                        <td className="py-2.5 pr-3 uppercase text-emerald-600 dark:text-emerald-300">{p.broker}</td>
+                      <tr key={i} className="hover:bg-violet-500/5 dark:hover:bg-violet-400/5">
+                        <td className="py-2.5 pr-3 uppercase text-violet-600 dark:text-violet-300">{p.broker}</td>
                         <td className="py-2.5 pr-3 font-semibold text-slate-900 dark:text-white">{p.symbol}</td>
                         <td className="py-2.5 pr-3 text-slate-500 dark:text-slate-400">{p.exchange}</td>
                         <td className="py-2.5 pr-3 text-slate-500 dark:text-slate-400">{p.product}</td>
@@ -785,7 +785,7 @@ export const BrokersPage: React.FC<BrokersPageProps> = ({ paperCapital, onRefres
               <div className="overflow-x-auto">
                 <table className="w-full text-left text-xs font-mono tabular-nums">
                   <thead>
-                    <tr className="border-b border-blue-500/15 text-[11px] uppercase tracking-wider text-slate-500 dark:border-slate-400/15 dark:text-slate-400">
+                    <tr className="border-b border-violet-500/15 text-[11px] uppercase tracking-wider text-slate-500 dark:border-violet-300/15 dark:text-slate-400">
                       <th className="py-2 pr-3">Symbol</th>
                       <th className="py-2 pr-3">Exchange</th>
                       <th className="py-2 pr-3 text-right">Qty</th>
@@ -794,7 +794,7 @@ export const BrokersPage: React.FC<BrokersPageProps> = ({ paperCapital, onRefres
                       <th className="py-2 text-right">P&amp;L</th>
                     </tr>
                   </thead>
-                  <tbody className="divide-y divide-blue-500/10 dark:divide-slate-400/10">
+                  <tbody className="divide-y divide-violet-500/10 dark:divide-violet-300/10">
                     {data.live_holdings.map((h, i) => {
                       const sym = String(h.tradingsymbol ?? h.tradingSymbol ?? h.symbol ?? '—');
                       const exch = String(h.exchange ?? 'NSE');
@@ -803,7 +803,7 @@ export const BrokersPage: React.FC<BrokersPageProps> = ({ paperCapital, onRefres
                       const ltp = Number(h.last_price ?? h.ltp ?? 0);
                       const pnl = Number(h.pnl ?? h.profitandloss ?? (ltp - avg) * qty);
                       return (
-                        <tr key={i} className="hover:bg-blue-500/5 dark:hover:bg-slate-400/5">
+                        <tr key={i} className="hover:bg-violet-500/5 dark:hover:bg-violet-400/5">
                           <td className="py-2.5 pr-3 font-semibold text-slate-900 dark:text-white">{sym}</td>
                           <td className="py-2.5 pr-3 text-slate-500 dark:text-slate-400">{exch}</td>
                           <td className="py-2.5 pr-3 text-right text-slate-800 dark:text-slate-200">{qty}</td>
@@ -832,7 +832,7 @@ export const BrokersPage: React.FC<BrokersPageProps> = ({ paperCapital, onRefres
               <div className="overflow-x-auto">
                 <table className="w-full text-left text-xs font-mono tabular-nums">
                   <thead>
-                    <tr className="border-b border-blue-500/15 text-[11px] uppercase tracking-wider text-slate-500 dark:border-slate-400/15 dark:text-slate-400">
+                    <tr className="border-b border-violet-500/15 text-[11px] uppercase tracking-wider text-slate-500 dark:border-violet-300/15 dark:text-slate-400">
                       <th className="py-2 pr-3">Order ID</th>
                       <th className="py-2 pr-3">Symbol</th>
                       <th className="py-2 pr-3">Side</th>
@@ -843,7 +843,7 @@ export const BrokersPage: React.FC<BrokersPageProps> = ({ paperCapital, onRefres
                       <th className="py-2 text-right">Action</th>
                     </tr>
                   </thead>
-                  <tbody className="divide-y divide-blue-500/10 dark:divide-slate-400/10">
+                  <tbody className="divide-y divide-violet-500/10 dark:divide-violet-300/10">
                     {data.live_orders.map((o, i) => {
                       const orderId = String(o.order_id ?? o.orderId ?? o.orderid ?? '');
                       const sym = String(o.tradingsymbol ?? o.tradingSymbol ?? '—');
@@ -855,7 +855,7 @@ export const BrokersPage: React.FC<BrokersPageProps> = ({ paperCapital, onRefres
                       const brokerGuess = o.orderId ? 'dhan' : o.orderid ? 'angelone' : 'zerodha';
                       const canCancel = /open|pending|trigger/i.test(status) && Boolean(orderId);
                       return (
-                        <tr key={orderId || i} className="hover:bg-blue-500/5 dark:hover:bg-slate-400/5">
+                        <tr key={orderId || i} className="hover:bg-violet-500/5 dark:hover:bg-violet-400/5">
                           <td className="py-2.5 pr-3 text-slate-500 dark:text-slate-400">#{orderId || i + 1}</td>
                           <td className="py-2.5 pr-3 font-semibold text-slate-900 dark:text-white">{sym}</td>
                           <td className={`py-2.5 pr-3 font-semibold ${side === 'BUY' ? 'text-emerald-600 dark:text-emerald-300' : 'text-rose-600 dark:text-rose-400'}`}>

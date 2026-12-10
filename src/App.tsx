@@ -12,6 +12,7 @@ import { SchedulesPage } from './pages/SchedulesPage';
 import { BacktestPage } from './pages/BacktestPage';
 import { PnlPage } from './pages/PnlPage';
 import { LogsPage } from './pages/LogsPage';
+import { filterCurrentDayPositions } from './utils/positionFilter';
 
 interface StreamTickPayload {
   tick_seq: number;
@@ -41,6 +42,7 @@ export default function App() {
   const [orderModalOpen, setOrderModalOpen] = useState(false);
   const [killModalOpen, setKillModalOpen] = useState(false);
   const [killing, setKilling] = useState(false);
+  const [killWarning, setKillWarning] = useState('');
   const openPosSigRef = useRef<string | null>(null);
 
   const loadWorkspace = useCallback(async () => {
@@ -50,12 +52,13 @@ export default function App() {
         apiRequest<DashboardResponse>('/api/dashboard'),
         apiRequest<{ brokers: BrokerConnection[] }>('/api/brokers'),
       ]);
-      openPosSigRef.current = dash.positions
+      const currentDayPositions = filterCurrentDayPositions(dash.positions, dash.session_date);
+      openPosSigRef.current = currentDayPositions
         .filter((p) => p.status === 'OPEN')
         .map((p) => p.id)
         .sort((a, b) => a - b)
         .join(',');
-      setDashboard(dash);
+      setDashboard({ ...dash, positions: currentDayPositions });
       setUser(dash.user);
       setBrokers(brk.brokers);
       setRefreshTick((t) => t + 1);
@@ -123,14 +126,15 @@ export default function App() {
             return { ...pos, ltp: liveOp.ltp, pnl: liveOp.pnl };
           });
 
-          const todayPrefix = prev.positions.find((p) => p.status === 'OPEN')?.session_date;
+          const todayPrefix = prev.session_date || prev.positions.find((p) => p.status === 'OPEN')?.session_date;
+          const scopedPositions = filterCurrentDayPositions(updatedPositions, todayPrefix);
           let nextLivePnl = prev.kpis.live_pnl;
           let nextPaperPnl = prev.kpis.paper_pnl;
           if (incomingOpen.length > 0 && todayPrefix) {
-            nextLivePnl = updatedPositions
+            nextLivePnl = scopedPositions
               .filter((p) => p.session_date === todayPrefix && p.mode === 'LIVE')
               .reduce((acc, p) => acc + p.pnl, 0);
-            nextPaperPnl = updatedPositions
+            nextPaperPnl = scopedPositions
               .filter((p) => p.session_date === todayPrefix && p.mode === 'PAPER')
               .reduce((acc, p) => acc + p.pnl, 0);
           }
@@ -139,7 +143,7 @@ export default function App() {
             ...prev,
             market: payload.market && payload.market.tickers ? payload.market : prev.market,
             feed_status: payload.feed_status || prev.feed_status,
-            positions: updatedPositions,
+            positions: scopedPositions,
             kpis: {
               ...prev.kpis,
               live_pnl: Number(nextLivePnl.toFixed(2)),
@@ -172,10 +176,23 @@ export default function App() {
 
   const handleKillSwitch = async () => {
     setKilling(true);
+    setKillWarning('');
     try {
-      await apiRequest('/api/kill-switch', { method: 'POST', body: '{}' });
+      const res = await apiRequest<{ ok: boolean; closed_positions?: number; failed_live?: number; warning?: string }>(
+        '/api/kill-switch',
+        { method: 'POST', body: '{}' }
+      );
       setKillModalOpen(false);
+      if (res.failed_live && res.failed_live > 0) {
+        setKillWarning(
+          res.warning ||
+            `${res.failed_live} LIVE broker position(s) could not be closed automatically and remain OPEN for retry or manual exit.`
+        );
+      }
       await loadWorkspace();
+    } catch (err) {
+      setKillModalOpen(false);
+      setKillWarning(err instanceof Error ? err.message : 'Kill switch request failed.');
     } finally {
       setKilling(false);
     }
@@ -183,7 +200,7 @@ export default function App() {
 
   if (authChecking) {
     return (
-      <div className="navy-canvas flex min-h-screen items-center justify-center text-sm text-slate-600 dark:text-slate-300">
+      <div className="smartalgo-canvas flex min-h-screen items-center justify-center text-sm text-slate-600 dark:text-slate-300">
         Verifying session…
       </div>
     );
@@ -200,7 +217,7 @@ export default function App() {
   }
 
   return (
-    <div className="navy-canvas flex h-screen overflow-hidden text-slate-900 dark:text-[#EDF4FF]">
+    <div className="smartalgo-canvas flex h-screen overflow-hidden text-slate-900 dark:text-white">
       <Sidebar
         activeRoute={route}
         onNavigate={(r) => setRoute(r)}
@@ -223,9 +240,24 @@ export default function App() {
         />
 
         <main className="flex-1 overflow-y-auto p-4 lg:p-6">
+          {killWarning && (
+            <div
+              role="alert"
+              className="mb-4 flex items-center justify-between gap-3 rounded-lg border border-rose-500/45 bg-rose-50 px-4 py-2.5 text-xs text-rose-800 dark:border-rose-400/40 dark:bg-rose-500/15 dark:text-rose-200"
+            >
+              <span>{killWarning}</span>
+              <button
+                type="button"
+                onClick={() => setKillWarning('')}
+                className="shrink-0 font-semibold text-rose-700 hover:underline dark:text-rose-200"
+              >
+                Dismiss
+              </button>
+            </div>
+          )}
           {!dashboard ? (
             <div className="space-y-4">
-              <div className="h-8 w-56 animate-pulse rounded bg-slate-200 dark:bg-[#12203B]" />
+              <div className="h-8 w-56 animate-pulse rounded bg-violet-100 dark:bg-[#231C38]" />
               <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-5">
                 {[1, 2, 3, 4, 5].map((i) => (
                   <div key={i} className="glass-panel h-28 animate-pulse rounded-xl" />
@@ -308,7 +340,7 @@ export default function App() {
       />
 
       {killModalOpen && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/45 dark:bg-[#020612]/80 backdrop-blur-sm p-4">
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/50 dark:bg-[#05040A]/82 backdrop-blur-sm p-4">
           <div
             role="dialog"
             aria-modal="true"
@@ -319,7 +351,7 @@ export default function App() {
               Activate Emergency Kill Switch?
             </h2>
             <p className="mt-2 text-xs leading-relaxed text-slate-600 dark:text-slate-300">
-              This immediately pauses all running LIVE and PAPER Python strategies and squares off all open positions at current market prices.
+              This immediately pauses all running LIVE, PAPER, and LIVE + PAPER Python strategies and squares off all open positions at current market prices.
             </p>
             <div className="mt-5 flex justify-end gap-3">
               <button

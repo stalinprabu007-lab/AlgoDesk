@@ -16,12 +16,12 @@ test('getStrategyDisplayMeta identifies orb_30m trailing SL proportional to targ
   const meta = getStrategyDisplayMeta({
     slug: 'orb_30m',
     target_pts: 30,
-    sl_pts: 0,
+    sl_pts: 20,
     index_symbol: 'NIFTY',
   });
   assert.equal(meta.isOrb30m, true);
   assert.equal(meta.isRenko, false);
-  assert.equal(meta.trailingSlLabel, 'Trail @+24->Peak-12 (min BE+2)');
+  assert.equal(meta.trailingSlLabel, 'Trail @+26->Peak-12 (min BE+2)');
 });
 
 test('getStrategyDisplayMeta identifies all 6 Playbook 5M strategies including Option PDH+PDL+PULLBACK without misclassifying as Renko', () => {

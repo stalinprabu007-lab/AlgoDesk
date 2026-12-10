@@ -26,15 +26,15 @@ const SAMPLE_STRATEGIES: StrategyRecord[] = [
   },
   {
     id: 2,
-    slug: 'renko_atr_5m',
-    name: 'Renko_ATR_5M',
+    slug: 'nifty_breakout_bot',
+    name: 'NIFTY Breakout Bot',
     index_symbol: 'NIFTY',
-    filename: 'renko_atr_5m.py',
-    description: 'Renko ATR',
+    filename: 'nifty_breakout_bot.py',
+    description: '09:30 ORB Breakout',
     mode: 'PAUSED',
     lots: 2,
-    target_pct: 0,
-    sl_pct: 0,
+    target_pct: 20,
+    sl_pct: 10,
     timeframe: '5m',
     code_text: '',
   },
@@ -121,6 +121,18 @@ test('formatScheduleScope produces concise terminal scope summary', () => {
       SAMPLE_STRATEGIES
     ),
     'Auto Broker Login · Deploy LIVE · ORB_30M · Auto-Engine ON'
+  );
+  assert.equal(
+    formatScheduleScope(
+      {
+        auto_daily_login: true,
+        deploy_mode: 'LIVE_PAPER',
+        strategy_slugs: ['orb_30m'],
+        enable_auto_engine: true,
+      },
+      SAMPLE_STRATEGIES
+    ),
+    'Auto Broker Login · Deploy LIVE + PAPER · ORB_30M · Auto-Engine ON'
   );
   assert.equal(
     formatScheduleScope(

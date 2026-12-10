@@ -65,15 +65,15 @@ export const LogsPage: React.FC = () => {
           <button
             type="button"
             onClick={() => setPaused((p) => !p)}
-            className="flex items-center gap-1.5 rounded-lg border border-slate-300 bg-white/85 px-3 py-2 text-xs font-medium text-slate-700 shadow-xs hover:border-emerald-500/45 hover:text-slate-900 whitespace-nowrap shrink-0 dark:border-slate-400/20 dark:bg-slate-900/50 dark:text-slate-200 dark:shadow-none dark:hover:border-emerald-400/35 dark:hover:text-white"
+            className="flex items-center gap-1.5 rounded-lg border border-slate-300 bg-white/85 px-3 py-2 text-xs font-medium text-slate-700 shadow-xs hover:border-violet-500/45 hover:text-slate-900 whitespace-nowrap shrink-0 dark:border-violet-300/20 dark:bg-[#141022]/75 dark:text-slate-200 dark:shadow-none dark:hover:border-violet-400/35 dark:hover:text-white"
           >
-            {paused ? <Play className="h-3.5 w-3.5 text-emerald-600 dark:text-emerald-300" /> : <Pause className="h-3.5 w-3.5 text-sky-600 dark:text-sky-300" />}
+            {paused ? <Play className="h-3.5 w-3.5 text-emerald-600 dark:text-emerald-300" /> : <Pause className="h-3.5 w-3.5 text-violet-600 dark:text-violet-300" />}
             <span>{paused ? 'Resume stream' : 'Pause stream'}</span>
           </button>
           <button
             type="button"
             onClick={handleExport}
-            className="flex items-center gap-1.5 rounded-lg border border-slate-300 bg-white/85 px-3 py-2 text-xs font-medium text-slate-700 shadow-xs hover:border-emerald-500/45 hover:text-slate-900 whitespace-nowrap shrink-0 dark:border-slate-400/20 dark:bg-slate-900/50 dark:text-slate-200 dark:shadow-none dark:hover:border-emerald-400/35 dark:hover:text-white"
+            className="flex items-center gap-1.5 rounded-lg border border-slate-300 bg-white/85 px-3 py-2 text-xs font-medium text-slate-700 shadow-xs hover:border-violet-500/45 hover:text-slate-900 whitespace-nowrap shrink-0 dark:border-violet-300/20 dark:bg-[#141022]/75 dark:text-slate-200 dark:shadow-none dark:hover:border-violet-400/35 dark:hover:text-white"
           >
             <Download className="h-3.5 w-3.5" />
             <span>Export</span>
@@ -91,7 +91,7 @@ export const LogsPage: React.FC = () => {
               onClick={() => setLevelFilter(lvl)}
               className={`rounded-md px-2.5 py-1.5 font-mono text-xs font-medium transition-colors whitespace-nowrap shrink-0 ${
                 levelFilter === lvl
-                  ? 'border border-emerald-500/40 bg-emerald-500/12 text-emerald-700 dark:border-emerald-400/35 dark:bg-emerald-400/15 dark:text-emerald-200'
+                  ? 'border border-violet-500/40 bg-violet-500/12 text-violet-700 dark:border-violet-400/35 dark:bg-violet-400/15 dark:text-violet-200'
                   : 'text-slate-600 hover:text-slate-900 dark:text-slate-400 dark:hover:text-slate-200'
               }`}
             >
@@ -110,9 +110,9 @@ export const LogsPage: React.FC = () => {
             onChange={(e) => setSourceFilter(e.target.value)}
             className="glass-input rounded-lg px-3 py-1.5 text-xs text-slate-800 dark:text-slate-200"
           >
-            <option value="ALL" className="bg-white text-slate-900 dark:bg-[#070E20] dark:text-white">All sources</option>
+            <option value="ALL" className="bg-white text-slate-900 dark:bg-[#141022] dark:text-white">All sources</option>
             {sources.map((src) => (
-              <option key={src} value={src} className="bg-white text-slate-900 dark:bg-[#070E20] dark:text-white">
+              <option key={src} value={src} className="bg-white text-slate-900 dark:bg-[#141022] dark:text-white">
                 {src}
               </option>
             ))}
@@ -133,11 +133,11 @@ export const LogsPage: React.FC = () => {
 
       {/* Console Log Stream */}
       <div className="glass-panel rounded-xl">
-        <div className="flex items-center justify-between border-b border-blue-500/15 px-4 py-2.5 font-mono text-[11px] text-slate-500 dark:border-slate-400/15 dark:text-slate-400">
+        <div className="flex items-center justify-between border-b border-violet-500/15 px-4 py-2.5 font-mono text-[11px] text-slate-500 dark:border-violet-300/15 dark:text-slate-400">
           <span>{paused ? 'paused' : 'streaming'} · {logs.length} lines</span>
           <span>IST</span>
         </div>
-        <div className="max-h-[580px] divide-y divide-blue-500/10 overflow-y-auto px-4 py-2 font-mono text-xs dark:divide-slate-400/10">
+        <div className="max-h-[580px] divide-y divide-violet-500/10 overflow-y-auto px-4 py-2 font-mono text-xs dark:divide-violet-300/10">
           {logs.length === 0 ? (
             <div className="py-10 text-center text-slate-500">No log entries match your current filter.</div>
           ) : (
@@ -150,9 +150,9 @@ export const LogsPage: React.FC = () => {
                       log.level === 'EXIT'
                         ? 'text-emerald-600 dark:text-emerald-300'
                         : log.level === 'ORDER'
-                        ? 'text-teal-600 dark:text-teal-300'
+                        ? 'text-fuchsia-600 dark:text-fuchsia-300'
                         : log.level === 'SIGNAL'
-                        ? 'text-sky-600 dark:text-sky-300'
+                        ? 'text-violet-600 dark:text-violet-300'
                         : log.level === 'ERROR'
                         ? 'text-rose-600 dark:text-rose-400'
                         : log.level === 'WARN'

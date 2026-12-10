@@ -1,9 +1,13 @@
 import React, { useEffect, useRef, useState } from 'react';
-import { Play, Download, FileText, ChevronDown, ChevronUp } from 'lucide-react';
+import { Play, Download, FileText, ChevronDown, ChevronUp, BarChart3, X } from 'lucide-react';
 import { apiRequest } from '../api/client';
 import { BacktestResult, StrategyRecord } from '../types/trading';
 import { formatINR, formatSignedINR } from '../utils/formatting';
-import { exportBacktestReportPdf } from '../utils/pdfReport';
+import {
+  exportBacktestReportPdf,
+  exportOrb30mComparisonPdf,
+  ORB30M_COMPARISON_DATA,
+} from '../utils/pdfReport';
 import {
   formatStrikeLabel,
   getItmDepth,
@@ -38,13 +42,12 @@ export const BacktestPage: React.FC<BacktestPageProps> = ({ strategies, initialS
   const [running, setRunning] = useState(false);
   const [error, setError] = useState('');
   const [showRules, setShowRules] = useState(false);
+  const [showOrbComparison, setShowOrbComparison] = useState(false);
   const requestSeqRef = useRef(0);
 
   const activeStrategy = strategies.find((s) => s.slug === selectedSlug) || strategies[0];
   const meta = getStrategyDisplayMeta(activeStrategy, selectedSlug);
   const {
-    isRenko,
-    isAtrRenko,
     isOrb30m,
     isPlaybook5m,
     trailingSlLabel,
@@ -165,6 +168,26 @@ export const BacktestPage: React.FC<BacktestPageProps> = ({ strategies, initialS
           </p>
         </div>
         <div className="flex flex-wrap items-center gap-2">
+          {isOrb30m && (
+            <>
+              <button
+                type="button"
+                onClick={() => setShowOrbComparison(true)}
+                className="flex items-center gap-2 rounded-lg border border-violet-500/40 bg-violet-50 px-3.5 py-2 text-xs font-semibold text-violet-700 hover:bg-violet-100 dark:border-violet-400/35 dark:bg-violet-400/12 dark:text-violet-200 dark:hover:bg-violet-400/20 whitespace-nowrap shrink-0"
+              >
+                <BarChart3 className="h-3.5 w-3.5 text-violet-600 dark:text-violet-300" />
+                <span>View SL Comparison</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => exportOrb30mComparisonPdf()}
+                className="flex items-center gap-2 rounded-lg border border-fuchsia-500/40 bg-fuchsia-50 px-3.5 py-2 text-xs font-semibold text-fuchsia-700 hover:bg-fuchsia-100 dark:border-fuchsia-400/35 dark:bg-fuchsia-400/12 dark:text-fuchsia-200 dark:hover:bg-fuchsia-400/20 whitespace-nowrap shrink-0"
+              >
+                <Download className="h-3.5 w-3.5 text-fuchsia-600 dark:text-fuchsia-300" />
+                <span>SL Comparison PDF</span>
+              </button>
+            </>
+          )}
           <button
             type="button"
             onClick={() =>
@@ -174,7 +197,7 @@ export const BacktestPage: React.FC<BacktestPageProps> = ({ strategies, initialS
                 lots,
                 targetPts,
                 slPts,
-                isRenko,
+                isRenko: false,
                 isOrb30m,
                 isPlaybook5m,
                 filename: activeStrategy?.filename,
@@ -189,9 +212,9 @@ export const BacktestPage: React.FC<BacktestPageProps> = ({ strategies, initialS
               })
             }
             disabled={!result}
-            className="flex items-center gap-2 rounded-lg border border-emerald-500/40 bg-emerald-50 px-3.5 py-2 text-xs font-semibold text-emerald-700 hover:bg-emerald-100 dark:border-emerald-400/35 dark:bg-emerald-400/12 dark:text-emerald-200 dark:hover:bg-emerald-400/20 disabled:opacity-40 whitespace-nowrap shrink-0"
+            className="flex items-center gap-2 rounded-lg border border-violet-500/40 bg-violet-50 px-3.5 py-2 text-xs font-semibold text-violet-700 hover:bg-violet-100 dark:border-violet-400/35 dark:bg-violet-400/12 dark:text-violet-200 dark:hover:bg-violet-400/20 disabled:opacity-40 whitespace-nowrap shrink-0"
           >
-            <FileText className="h-3.5 w-3.5 text-emerald-600 dark:text-emerald-300" />
+            <FileText className="h-3.5 w-3.5 text-violet-600 dark:text-violet-300" />
             <span>Export PDF</span>
           </button>
 
@@ -199,7 +222,7 @@ export const BacktestPage: React.FC<BacktestPageProps> = ({ strategies, initialS
             type="button"
             onClick={handleExportCsv}
             disabled={!result || result.trades.length === 0}
-            className="flex items-center gap-2 rounded-lg border border-slate-300 bg-white/85 px-3.5 py-2 text-xs font-medium text-slate-700 shadow-xs hover:border-emerald-500/45 hover:text-slate-900 dark:border-slate-400/20 dark:bg-slate-900/50 dark:text-slate-200 dark:shadow-none dark:hover:border-emerald-400/35 dark:hover:text-white disabled:opacity-40 whitespace-nowrap shrink-0"
+            className="flex items-center gap-2 rounded-lg border border-slate-300 bg-white/85 px-3.5 py-2 text-xs font-medium text-slate-700 shadow-xs hover:border-violet-500/45 hover:text-slate-900 dark:border-violet-300/20 dark:bg-[#141022]/75 dark:text-slate-200 dark:shadow-none dark:hover:border-violet-400/35 dark:hover:text-white disabled:opacity-40 whitespace-nowrap shrink-0"
           >
             <Download className="h-3.5 w-3.5" />
             <span>Export CSV</span>
@@ -227,14 +250,14 @@ export const BacktestPage: React.FC<BacktestPageProps> = ({ strategies, initialS
               className="glass-input w-full rounded-lg px-3 py-2 text-xs font-medium text-slate-900 dark:text-white"
             >
               {strategies.map((s) => (
-                <option key={s.slug} value={s.slug} className="bg-white text-slate-900 dark:bg-[#070E20] dark:text-white">
+                <option key={s.slug} value={s.slug} className="bg-white text-slate-900 dark:bg-[#141022] dark:text-white">
                   {s.name}
                 </option>
               ))}
             </select>
             {activeStrategy && (
               <div className="mt-2 flex items-center gap-2 font-mono text-[11px] text-slate-500 dark:text-slate-400">
-                <span className="font-semibold text-emerald-600 dark:text-emerald-300">{activeStrategy.index_symbol}</span>
+                <span className="font-semibold text-violet-600 dark:text-violet-300">{activeStrategy.index_symbol}</span>
                 <span>·</span>
                 <span>{activeStrategy.filename}</span>
               </div>
@@ -243,7 +266,7 @@ export const BacktestPage: React.FC<BacktestPageProps> = ({ strategies, initialS
 
           <div>
             <div className="mb-1.5 text-[11px] font-medium uppercase tracking-wider text-slate-500 dark:text-slate-400">Period</div>
-            <div className="grid grid-cols-4 gap-1 rounded-lg border border-blue-500/15 bg-slate-100/85 dark:border-slate-400/15 dark:bg-[#050C1B]/75 p-1">
+            <div className="grid grid-cols-4 gap-1 rounded-lg border border-violet-500/15 bg-slate-100/85 dark:border-violet-300/15 dark:bg-[#100D1B]/75 p-1">
               {(['1M', '3M', '6M', '1Y'] as const).map((p) => (
                 <button
                   key={p}
@@ -266,7 +289,7 @@ export const BacktestPage: React.FC<BacktestPageProps> = ({ strategies, initialS
 
           <div>
             <div className="mb-1.5 text-[11px] font-medium uppercase tracking-wider text-slate-500 dark:text-slate-400">Strike Depth</div>
-            <div className="grid grid-cols-4 gap-1 rounded-lg border border-blue-500/15 bg-slate-100/85 dark:border-slate-400/15 dark:bg-[#050C1B]/75 p-1">
+            <div className="grid grid-cols-4 gap-1 rounded-lg border border-violet-500/15 bg-slate-100/85 dark:border-violet-300/15 dark:bg-[#100D1B]/75 p-1">
               {([0, 1, 2, 3] as const).map((d) => (
                 <button
                   key={d}
@@ -289,7 +312,7 @@ export const BacktestPage: React.FC<BacktestPageProps> = ({ strategies, initialS
 
           <div>
             <div className="mb-1.5 text-[11px] font-medium uppercase tracking-wider text-slate-500 dark:text-slate-400">Candle Time</div>
-            <div className="grid grid-cols-3 gap-1 rounded-lg border border-blue-500/15 bg-slate-100/85 dark:border-slate-400/15 dark:bg-[#050C1B]/75 p-1">
+            <div className="grid grid-cols-3 gap-1 rounded-lg border border-violet-500/15 bg-slate-100/85 dark:border-violet-300/15 dark:bg-[#100D1B]/75 p-1">
               {(['3m', '5m', '15m'] as const).map((tfOpt) => (
                 <button
                   key={tfOpt}
@@ -310,67 +333,59 @@ export const BacktestPage: React.FC<BacktestPageProps> = ({ strategies, initialS
             </div>
           </div>
 
-          {!isRenko && (
-            <>
-              <div>
-                <div className="mb-1 flex items-center justify-between font-mono text-[11px]">
-                  <span className="font-sans uppercase tracking-wider text-slate-500 dark:text-slate-400">Target</span>
-                  <span className="font-semibold text-emerald-600 dark:text-emerald-300">
-                    {isPlaybook5m && targetPts <= 0 ? `Auto ${getPlaybookRLabel(selectedSlug)}` : `+${targetPts} pts`}
-                  </span>
-                </div>
-                <input
-                  type="range"
-                  min={isPlaybook5m ? 0 : 6}
-                  max={60}
-                  step={1}
-                  value={targetPts}
-                  onChange={(e) => setTargetPts(Number(e.target.value))}
-                  className="w-full accent-emerald-500 dark:accent-emerald-400"
-                />
-              </div>
+          <div>
+            <div className="mb-1 flex items-center justify-between font-mono text-[11px]">
+              <span className="font-sans uppercase tracking-wider text-slate-500 dark:text-slate-400">Target</span>
+              <span className="font-semibold text-emerald-600 dark:text-emerald-300">
+                {isPlaybook5m && targetPts <= 0 ? `Auto ${getPlaybookRLabel(selectedSlug)}` : `+${targetPts} pts`}
+              </span>
+            </div>
+            <input
+              type="range"
+              min={isPlaybook5m ? 0 : 6}
+              max={60}
+              step={1}
+              value={targetPts}
+              onChange={(e) => setTargetPts(Number(e.target.value))}
+              className="w-full accent-violet-500 dark:accent-violet-400"
+            />
+          </div>
 
-              {!isOrb30m || slPts > 0 ? (
-                <div>
-                  <div className="mb-1 flex items-center justify-between font-mono text-[11px]">
-                    <span className="font-sans uppercase tracking-wider text-slate-500 dark:text-slate-400">Stop-Loss</span>
-                    <span className="font-semibold text-rose-600 dark:text-rose-400">
-                      {isPlaybook5m && slPts <= 0 ? `Swing Low + ${getPlaybookTrailBadge(selectedSlug)}` : `-${slPts} pts`}
-                    </span>
-                  </div>
-                  <input
-                    type="range"
-                    min={isPlaybook5m ? 0 : 4}
-                    max={40}
-                    step={1}
-                    value={slPts}
-                    onChange={(e) => setSlPts(Number(e.target.value))}
-                    className="w-full accent-emerald-500 dark:accent-emerald-400"
-                  />
-                </div>
-              ) : (
-                <div className="flex items-center justify-between rounded-lg border border-blue-500/15 bg-slate-100/85 dark:border-slate-400/15 dark:bg-[#050C1B]/65 px-2.5 py-2 font-mono text-[11px]">
-                  <span className="font-sans uppercase tracking-wider text-slate-500 dark:text-slate-400">Stop-Loss</span>
-                  <span className="font-semibold text-rose-600 dark:text-rose-400">Breakout Low + Trail</span>
-                </div>
-              )}
-            </>
+          {!isOrb30m || slPts > 0 ? (
+            <div>
+              <div className="mb-1 flex items-center justify-between font-mono text-[11px]">
+                <span className="font-sans uppercase tracking-wider text-slate-500 dark:text-slate-400">Stop-Loss</span>
+                <span className="font-semibold text-rose-600 dark:text-rose-400">
+                  {isPlaybook5m && slPts <= 0 ? `Swing Low + ${getPlaybookTrailBadge(selectedSlug)}` : `-${slPts} pts`}
+                </span>
+              </div>
+              <input
+                type="range"
+                min={isPlaybook5m ? 0 : 4}
+                max={40}
+                step={1}
+                value={slPts}
+                onChange={(e) => setSlPts(Number(e.target.value))}
+                className="w-full accent-violet-500 dark:accent-violet-400"
+              />
+            </div>
+          ) : (
+            <div className="flex items-center justify-between rounded-lg border border-violet-500/15 bg-slate-100/85 dark:border-violet-300/15 dark:bg-[#100D1B]/70 px-2.5 py-2 font-mono text-[11px]">
+              <span className="font-sans uppercase tracking-wider text-slate-500 dark:text-slate-400">Stop-Loss</span>
+              <span className="font-semibold text-rose-600 dark:text-rose-400">Breakout Low + Trail</span>
+            </div>
           )}
 
           {activeStrategy && (
-            <div className="rounded-lg border border-blue-500/15 bg-slate-100/85 dark:border-slate-400/12 dark:bg-[#050C1B]/65 p-2.5">
+            <div className="rounded-lg border border-violet-500/15 bg-slate-100/85 dark:border-violet-300/15 dark:bg-[#100D1B]/70 p-2.5">
               <button
                 type="button"
                 onClick={() => setShowRules((v) => !v)}
                 aria-expanded={showRules}
-                className="flex w-full items-center justify-between text-[11px] font-medium text-slate-700 hover:text-emerald-600 dark:text-slate-300 dark:hover:text-emerald-300 transition-colors"
+                className="flex w-full items-center justify-between text-[11px] font-medium text-slate-700 hover:text-violet-600 dark:text-slate-300 dark:hover:text-violet-300 transition-colors"
               >
                 <span>
-                  {isRenko
-                    ? isAtrRenko
-                      ? 'Renko Red Close · ATR14'
-                      : 'Renko Red Close · 10pt'
-                    : isPlaybook5m
+                  {isPlaybook5m
                     ? `${targetPts > 0 ? `TGT +${targetPts}` : getPlaybookRLabel(selectedSlug)} / ${slPts > 0 ? `SL -${slPts}` : 'Swing'} · ${getPlaybookTrailBadge(selectedSlug)}`
                     : isOrb30m && slPts <= 0
                     ? `TGT +${targetPts} / B/O Low · Trail`
@@ -386,28 +401,24 @@ export const BacktestPage: React.FC<BacktestPageProps> = ({ strategies, initialS
               </button>
 
               {showRules && (
-                <div className="mt-2.5 space-y-2 border-t border-blue-500/12 dark:border-slate-400/12 pt-2.5 text-[11px]">
-                  {isRenko && (
-                    <div className="rounded border border-emerald-500/25 bg-emerald-500/10 p-2 text-slate-700 dark:border-emerald-400/20 dark:text-slate-300 leading-relaxed">
-                      <span className="font-semibold text-emerald-700 dark:text-emerald-300">Dynamic Exit:</span>{' '}
-                      {isAtrRenko ? 'ATR(14)' : '10-pt'} option blocks ·{' '}
-                      {meta.renkoBacktestDesc} · Exit Target &amp; SL on 1st Red block close.
-                    </div>
-                  )}
+                <div className="mt-2.5 space-y-2 border-t border-violet-500/15 dark:border-violet-300/15 pt-2.5 text-[11px]">
                   {isPlaybook5m && (
-                    <div className="rounded border border-emerald-500/25 bg-emerald-500/10 p-2 text-slate-700 dark:border-emerald-400/20 dark:text-slate-300 leading-relaxed">
-                      <span className="font-semibold text-emerald-700 dark:text-emerald-300">{playbookRuleLabel}:</span>{' '}
+                    <div className="rounded border border-violet-500/25 bg-violet-500/10 p-2 text-slate-700 dark:border-violet-400/20 dark:text-slate-300 leading-relaxed">
+                      <span className="font-semibold text-violet-700 dark:text-violet-300">{playbookRuleLabel}:</span>{' '}
                       {playbookBacktestDesc}
                     </div>
                   )}
                   {isOrb30m && (
-                    <div className="rounded border border-emerald-500/25 bg-emerald-500/10 p-2 text-slate-700 dark:border-emerald-400/20 dark:text-slate-300 leading-relaxed">
-                      <span className="font-semibold text-emerald-700 dark:text-emerald-300">ORB_30M + Trailing SL:</span>{' '}
-                      Marks 1st 30m high (09:15–09:45). On {timeframe || '5m'} close above (&gt;= 09:45), enters next open with initial SL at breakout low, +{targetPts} pts Target, and Trailing SL (+{Math.max(14, Number((targetPts * 0.8).toFixed(1)))} pts gain locks max(Entry+2, Peak-{Math.max(8, Number((targetPts * 0.4).toFixed(1)))})).
+                    <div className="rounded border border-violet-500/25 bg-violet-500/10 p-2 text-slate-700 dark:border-violet-400/20 dark:text-slate-300 leading-relaxed">
+                      <span className="font-semibold text-violet-700 dark:text-violet-300">ORB_30M + Trailing SL:</span>{' '}
+                      Marks 1st 30m high (09:15–09:45). On {timeframe || '5m'} close above (&gt;= 09:45), enters next open with{' '}
+                      {slPts > 0 ? `-${slPts} pts SL` : 'initial SL at breakout low'}, +{targetPts} pts Target, and Trailing SL (+
+                      {Math.max(14, Number((targetPts * (26 / 30)).toFixed(1)))} pts gain locks max(Entry+2, Peak-
+                      {Math.max(8, Number((targetPts * 0.4).toFixed(1)))})).
                     </div>
                   )}
-                  {activeStrategy.description && !isRenko && !isPlaybook5m && !isOrb30m && (
-                    <div className="rounded border border-emerald-500/25 bg-emerald-500/10 p-2 text-slate-700 dark:border-emerald-400/20 dark:text-slate-300 leading-relaxed">
+                  {activeStrategy.description && !isPlaybook5m && !isOrb30m && (
+                    <div className="rounded border border-violet-500/25 bg-violet-500/10 p-2 text-slate-700 dark:border-violet-400/20 dark:text-slate-300 leading-relaxed">
                       {activeStrategy.description}
                     </div>
                   )}
@@ -546,7 +557,7 @@ export const BacktestPage: React.FC<BacktestPageProps> = ({ strategies, initialS
             <div className="mb-3 flex flex-wrap items-center justify-between gap-2 font-mono text-xs uppercase tracking-wider text-slate-500 dark:text-slate-400">
               <span>
                 Equity Curve &amp; Drawdown · {activeStrategy?.name} · {result?.period || period} ·{' '}
-                <span className="font-semibold text-emerald-600 dark:text-emerald-300">{result?.timeframe || timeframe || '5m'}</span>
+                <span className="font-semibold text-violet-600 dark:text-violet-300">{result?.timeframe || timeframe || '5m'}</span>
               </span>
               <span>
                 {result?.coverage_start && result?.coverage_end
@@ -651,7 +662,7 @@ export const BacktestPage: React.FC<BacktestPageProps> = ({ strategies, initialS
                     pnl: t.pnl,
                   }))}
                 plannedBracket={
-                  !isRenko && targetPts > 0 && slPts > 0
+                  targetPts > 0 && slPts > 0
                     ? { targetPts, slPts, label: 'Replay' }
                     : undefined
                 }
@@ -670,7 +681,7 @@ export const BacktestPage: React.FC<BacktestPageProps> = ({ strategies, initialS
               <div className="overflow-x-auto">
                 <table className="w-full text-left text-xs font-mono tabular-nums">
                   <thead>
-                    <tr className="border-b border-blue-500/15 dark:border-slate-400/15 text-[11px] uppercase tracking-wider text-slate-500 dark:text-slate-400">
+                    <tr className="border-b border-violet-500/15 dark:border-violet-300/15 text-[11px] uppercase tracking-wider text-slate-500 dark:text-slate-400">
                       <th className="py-2 pr-3">Date</th>
                       <th className="py-2 pr-3">Contract</th>
                       <th className="py-2 pr-3">Entry</th>
@@ -680,12 +691,12 @@ export const BacktestPage: React.FC<BacktestPageProps> = ({ strategies, initialS
                       <th className="py-2 text-right">Net P&amp;L</th>
                     </tr>
                   </thead>
-                  <tbody className="divide-y divide-blue-500/10 dark:divide-slate-400/10">
+                  <tbody className="divide-y divide-violet-500/10 dark:divide-violet-300/10">
                     {result.trades.slice(0, 20).map((t) => (
-                      <tr key={t.id} className="hover:bg-blue-500/5 dark:hover:bg-slate-400/5">
+                      <tr key={t.id} className="hover:bg-violet-500/5 dark:hover:bg-violet-400/5">
                         <td className="py-2 pr-3 text-slate-500 dark:text-slate-400">{t.date}</td>
                         <td className="py-2 pr-3 font-semibold text-emerald-600 dark:text-emerald-300">{t.contract}</td>
-                        <td className="py-2 pr-3 text-sky-600 dark:text-sky-300">
+                        <td className="py-2 pr-3 text-violet-600 dark:text-violet-300">
                           {t.entry.toFixed(2)} <span className="text-slate-500">{t.entry_time}</span>
                         </td>
                         <td className="py-2 pr-3 text-slate-700 dark:text-slate-200">
@@ -711,6 +722,111 @@ export const BacktestPage: React.FC<BacktestPageProps> = ({ strategies, initialS
           )}
         </div>
       </div>
+
+      {showOrbComparison && (
+        <div
+          className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/70 p-4 backdrop-blur-xs"
+          role="dialog"
+          aria-modal="true"
+          aria-label="ORB_30M SL and Trailing SL Comparison"
+        >
+          <div className="glass-panel max-h-[90vh] w-full max-w-5xl overflow-y-auto rounded-2xl p-5 shadow-2xl">
+            <div className="flex flex-wrap items-start justify-between gap-3 border-b border-violet-500/15 pb-3 dark:border-violet-300/15">
+              <div>
+                <h2 className="text-lg font-bold text-slate-900 dark:text-white">
+                  ORB_30M: Stop-Loss &amp; Trailing SL Comparison
+                </h2>
+                <p className="mt-0.5 text-xs text-slate-500 dark:text-slate-400">
+                  NIFTY 50 · 5m Timeframe · 2 Lots (130 Qty) · +30 Pts Target · Max Daily Loss ₹2,600
+                </p>
+              </div>
+              <div className="flex items-center gap-2">
+                <button
+                  type="button"
+                  onClick={() => exportOrb30mComparisonPdf()}
+                  className="flex items-center gap-1.5 rounded-lg border border-violet-500/40 bg-violet-50 px-3 py-1.5 text-xs font-semibold text-violet-700 hover:bg-violet-100 dark:border-violet-400/35 dark:bg-violet-400/12 dark:text-violet-200 dark:hover:bg-violet-400/20"
+                >
+                  <Download className="h-3.5 w-3.5" />
+                  <span>Download PDF</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setShowOrbComparison(false)}
+                  aria-label="Close comparison dialog"
+                  className="rounded-lg border border-slate-300 bg-white/80 p-1.5 text-slate-600 hover:text-slate-900 dark:border-violet-300/20 dark:bg-[#141022]/70 dark:text-slate-300 dark:hover:text-white"
+                >
+                  <X className="h-4 w-4" />
+                </button>
+              </div>
+            </div>
+
+            <div className="mt-4 rounded-xl border border-emerald-500/35 bg-emerald-500/10 p-3.5 text-xs text-slate-700 dark:text-slate-200">
+              <div className="font-bold text-emerald-700 dark:text-emerald-300">
+                Recommended Winner: SL 20 pts + Trailing SL @ +26 pts (Peak - 12, min BE+2)
+              </div>
+              <div className="mt-1 leading-relaxed">
+                3M Net P&amp;L: <span className="font-semibold text-emerald-700 dark:text-emerald-300">+₹41,080</span> (58.9% win rate, PF 1.66) · 1M Net P&amp;L:{' '}
+                <span className="font-semibold text-emerald-700 dark:text-emerald-300">+₹18,023</span> (63.2% win rate, PF 1.96) · 0 MAX_LOSS_CAP exits.
+              </div>
+            </div>
+
+            {(['3M', '1M'] as const).map((winKey) => (
+              <div key={winKey} className="mt-5">
+                <div className="mb-2 text-xs font-bold uppercase tracking-wider text-slate-700 dark:text-slate-200">
+                  {winKey === '3M' ? 'Three-Month Comparison (2026-09-11 to 2026-12-10)' : 'One-Month Comparison (2026-11-11 to 2026-12-10)'}
+                </div>
+                <div className="overflow-x-auto rounded-xl border border-violet-500/15 dark:border-violet-300/15">
+                  <table className="w-full text-left text-xs font-mono tabular-nums">
+                    <thead>
+                      <tr className="bg-slate-100 text-[11px] uppercase tracking-wider text-slate-600 dark:bg-[#141022]/80 dark:text-slate-300">
+                        <th className="px-3 py-2">Setup Variant</th>
+                        <th className="px-2 py-2 text-right">Trades</th>
+                        <th className="px-2 py-2 text-right">Win %</th>
+                        <th className="px-3 py-2 text-right">Net P&amp;L</th>
+                        <th className="px-2 py-2 text-right">PF</th>
+                        <th className="px-3 py-2 text-right">Max DD</th>
+                        <th className="px-2 py-2 text-right">TGT</th>
+                        <th className="px-2 py-2 text-right">TRL</th>
+                        <th className="px-2 py-2 text-right">SL</th>
+                        <th className="px-2 py-2 text-right">CAP</th>
+                      </tr>
+                    </thead>
+                    <tbody className="divide-y divide-violet-500/10 dark:divide-violet-300/10">
+                      {ORB30M_COMPARISON_DATA[winKey].map((r) => (
+                        <tr
+                          key={r.label}
+                          className={
+                            r.winner
+                              ? 'bg-emerald-500/12 font-semibold text-emerald-900 dark:bg-emerald-400/15 dark:text-emerald-100'
+                              : 'hover:bg-violet-500/5 dark:hover:bg-violet-400/5'
+                          }
+                        >
+                          <td className="px-3 py-2 font-sans">{r.label}</td>
+                          <td className="px-2 py-2 text-right">{r.trades}</td>
+                          <td className="px-2 py-2 text-right">{r.winRate.toFixed(1)}%</td>
+                          <td
+                            className={`px-3 py-2 text-right font-semibold ${
+                              r.netPnl >= 0 ? 'text-emerald-600 dark:text-emerald-300' : 'text-rose-600 dark:text-rose-400'
+                            }`}
+                          >
+                            {formatSignedINR(r.netPnl)}
+                          </td>
+                          <td className="px-2 py-2 text-right">{r.pf.toFixed(2)}</td>
+                          <td className="px-3 py-2 text-right text-rose-600 dark:text-rose-400">{formatINR(r.dd)}</td>
+                          <td className="px-2 py-2 text-right">{r.target}</td>
+                          <td className="px-2 py-2 text-right">{r.trail}</td>
+                          <td className="px-2 py-2 text-right">{r.sl}</td>
+                          <td className="px-2 py-2 text-right">{r.cap}</td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                </div>
+              </div>
+            ))}
+          </div>
+        </div>
+      )}
     </div>
   );
 };

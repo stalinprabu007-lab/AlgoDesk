@@ -1,6 +1,6 @@
 export type ThemeMode = 'dark' | 'light';
 
-export const THEME_STORAGE_KEY = 'algodesk_theme';
+export const THEME_STORAGE_KEY = 'algodesk_theme_v2';
 
 export function normalizeThemeMode(raw?: string | null): ThemeMode {
   return raw === 'light' ? 'light' : 'dark';

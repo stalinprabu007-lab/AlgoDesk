@@ -51,12 +51,13 @@ export const StrategiesPage: React.FC<StrategiesPageProps> = ({
   const [loading, setLoading] = useState(true);
   const [deployingPaper, setDeployingPaper] = useState(false);
   const [deployingLive, setDeployingLive] = useState(false);
-  const [modeFilter, setModeFilter] = useState<'ALL' | 'LIVE' | 'PAPER'>('ALL');
+  const [deployingLivePaper, setDeployingLivePaper] = useState(false);
+  const [modeFilter, setModeFilter] = useState<'ALL' | 'LIVE' | 'LIVE_PAPER' | 'PAPER'>('ALL');
   const [stateFilter, setStateFilter] = useState<'ANY' | 'ACTIVE' | 'PAUSED'>('ANY');
   const [indexFilter, setIndexFilter] = useState<'ANY' | 'NIFTY' | 'SENSEX'>('ANY');
   const [tfFilter, setTfFilter] = useState<'ANY' | '3m' | '5m' | '15m' | '1h'>('ANY');
   const [applyFilter, setApplyFilter] = useState<'ANY' | 'BOTH' | 'CE' | 'PE'>('ANY');
-  const [setupFilter, setSetupFilter] = useState<'ANY' | 'PLAYBOOK' | 'ORB' | 'RENKO' | 'CUSTOM'>('ANY');
+  const [setupFilter, setSetupFilter] = useState<'ANY' | 'PLAYBOOK' | 'ORB' | 'CUSTOM'>('ANY');
 
   const [editing, setEditing] = useState<StrategyRecord | null>(null);
   const [deletingTarget, setDeletingTarget] = useState<StrategyRecord | null>(null);
@@ -159,7 +160,33 @@ export const StrategiesPage: React.FC<StrategiesPageProps> = ({
     }
   };
 
-  const handleModeChange = async (st: StrategyRecord, nextMode: 'LIVE' | 'PAPER' | 'PAUSED') => {
+  const handleDeployAllLivePaper = async () => {
+    setDeployingLivePaper(true);
+    try {
+      const res = await apiRequest<{
+        ok: boolean;
+        deployed_count: number;
+        broker_name: string;
+        auto_engine_enabled: boolean;
+        market_open: boolean;
+        market_status: string;
+      }>('/api/strategies/deploy-live-paper', { method: 'POST', body: '{}' });
+      setFeedback({
+        type: 'ok',
+        text: `Activated all ${res.deployed_count} strategies in LIVE + PAPER mode via ${res.broker_name} · Auto-Engine ON${
+          res.market_open ? ' (live + paper routing active)' : ` (${res.market_status})`
+        }.`,
+      });
+      await loadStrategies(false);
+      onRefreshParent();
+    } catch (err) {
+      setFeedback({ type: 'err', text: err instanceof Error ? err.message : 'Could not activate Live + Paper strategies' });
+    } finally {
+      setDeployingLivePaper(false);
+    }
+  };
+
+  const handleModeChange = async (st: StrategyRecord, nextMode: 'LIVE' | 'PAPER' | 'LIVE_PAPER' | 'PAUSED') => {
     const prevMode = st.mode;
     setStrategies((prev) => patchStrategyList(prev, st.slug, { mode: nextMode }));
     try {
@@ -170,7 +197,9 @@ export const StrategiesPage: React.FC<StrategiesPageProps> = ({
       setFeedback({
         type: 'ok',
         text:
-          nextMode === 'LIVE'
+          nextMode === 'LIVE_PAPER'
+            ? `${st.name} activated in LIVE + PAPER mode (routes real broker orders + mirrored paper book).`
+            : nextMode === 'LIVE'
             ? `${st.name} activated in LIVE mode (routes real broker orders).`
             : nextMode === 'PAPER'
             ? `${st.name} activated in PAPER mode.`
@@ -208,15 +237,27 @@ export const StrategiesPage: React.FC<StrategiesPageProps> = ({
   const handleRunScan = async (st: StrategyRecord, forceExecute: boolean) => {
     setFeedback(null);
     try {
-      const res = await apiRequest<{ triggered: boolean; signal?: string; contract?: string; message?: string }>(
+      const res = await apiRequest<{
+        triggered: boolean;
+        signal?: string;
+        contract?: string;
+        message?: string;
+        modes_executed?: string[];
+      }>(
         `/api/strategies/${st.slug}/scan`,
         { method: 'POST', body: JSON.stringify({ force_execute: forceExecute }) }
       );
       const legSummary = res.contract || (res.signal ? `BUY ${res.signal}` : 'order');
+      const modeLabel =
+        res.modes_executed && res.modes_executed.length > 0
+          ? res.modes_executed.join(' + ')
+          : st.mode === 'LIVE_PAPER'
+          ? 'LIVE + PAPER'
+          : st.mode.toLowerCase();
       setFeedback({
         type: 'ok',
         text: res.triggered
-          ? `${st.name} placed a ${st.mode.toLowerCase()} ${legSummary} on live ${st.index_symbol} prices.`
+          ? `${st.name} placed a ${modeLabel} ${legSummary} on live ${st.index_symbol} prices.`
           : res.message || `${st.name}: No entry signal on the latest candle.`,
       });
       await loadStrategies();
@@ -333,12 +374,14 @@ export const StrategiesPage: React.FC<StrategiesPageProps> = ({
   };
 
   const liveCount = strategies.filter((s) => s.mode === 'LIVE').length;
+  const livePaperCount = strategies.filter((s) => s.mode === 'LIVE_PAPER').length;
   const paperCount = strategies.filter((s) => s.mode === 'PAPER').length;
   const activeCount = strategies.filter((s) => s.mode !== 'PAUSED').length;
   const pausedCount = strategies.filter((s) => s.mode === 'PAUSED').length;
 
   const filteredStrategies = strategies.filter((st) => {
     if (modeFilter === 'LIVE' && st.mode !== 'LIVE') return false;
+    if (modeFilter === 'LIVE_PAPER' && st.mode !== 'LIVE_PAPER') return false;
     if (modeFilter === 'PAPER' && st.mode !== 'PAPER') return false;
     if (stateFilter === 'ACTIVE' && st.mode === 'PAUSED') return false;
     if (stateFilter === 'PAUSED' && st.mode !== 'PAUSED') return false;
@@ -346,12 +389,10 @@ export const StrategiesPage: React.FC<StrategiesPageProps> = ({
     if (tfFilter !== 'ANY' && (st.timeframe || '5m') !== tfFilter) return false;
     if (applyFilter !== 'ANY' && (st.apply_on || 'BOTH') !== applyFilter) return false;
     if (setupFilter === 'PLAYBOOK' && !isPlaybook5mSlug(st.slug)) return false;
-    if (setupFilter === 'RENKO' && !st.slug.includes('renko')) return false;
     if (setupFilter === 'ORB' && !st.slug.includes('orb') && !st.slug.includes('breakout')) return false;
     if (
       setupFilter === 'CUSTOM' &&
-      (st.slug.includes('renko') ||
-        st.slug.includes('orb') ||
+      (st.slug.includes('orb') ||
         st.slug.includes('breakout') ||
         isPlaybook5mSlug(st.slug))
     )
@@ -369,10 +410,11 @@ export const StrategiesPage: React.FC<StrategiesPageProps> = ({
         <div className="flex flex-wrap items-center gap-2">
           <h1 className="mr-1 text-lg font-bold tracking-tight text-slate-900 dark:text-white">Trading Strategies</h1>
 
-          <div className="flex items-center gap-0.5 rounded-lg border border-blue-500/15 bg-slate-100/85 dark:border-slate-400/15 dark:bg-[#050C1B]/80 p-0.5 font-mono">
+          <div className="flex items-center gap-0.5 rounded-lg border border-violet-500/18 bg-violet-50/75 dark:border-violet-300/15 dark:bg-[#100D1B]/75 p-0.5 font-mono">
             {([
               { id: 'ALL', label: `ALL ${strategies.length}` },
               { id: 'LIVE', label: `LIVE ${liveCount}` },
+              { id: 'LIVE_PAPER', label: `LIVE+PAPER ${livePaperCount}` },
               { id: 'PAPER', label: `PAPER ${paperCount}` },
             ] as const).map((tab) => (
               <button
@@ -381,7 +423,7 @@ export const StrategiesPage: React.FC<StrategiesPageProps> = ({
                 onClick={() => setModeFilter(tab.id)}
                 className={`rounded-md px-2 py-1 text-[11px] font-semibold transition-colors whitespace-nowrap shrink-0 ${
                   modeFilter === tab.id
-                    ? 'bg-emerald-600 text-white shadow-xs dark:bg-emerald-400/18 dark:text-emerald-200 dark:border dark:border-emerald-400/35 dark:shadow-none'
+                    ? 'mint-gloss-btn'
                     : 'text-slate-600 hover:text-slate-900 dark:text-slate-400 dark:hover:text-slate-200'
                 }`}
               >
@@ -390,7 +432,7 @@ export const StrategiesPage: React.FC<StrategiesPageProps> = ({
             ))}
           </div>
 
-          <div className="flex items-center gap-0.5 rounded-lg border border-blue-500/15 bg-slate-100/85 dark:border-slate-400/15 dark:bg-[#050C1B]/80 p-0.5 font-mono">
+          <div className="flex items-center gap-0.5 rounded-lg border border-violet-500/18 bg-violet-50/75 dark:border-violet-300/15 dark:bg-[#100D1B]/75 p-0.5 font-mono">
             {([
               { id: 'ANY', label: 'ANY STATE' },
               { id: 'ACTIVE', label: `ACTIVE ${activeCount}` },
@@ -402,7 +444,7 @@ export const StrategiesPage: React.FC<StrategiesPageProps> = ({
                 onClick={() => setStateFilter(tab.id)}
                 className={`rounded-md px-2 py-1 text-[11px] font-semibold transition-colors whitespace-nowrap shrink-0 ${
                   stateFilter === tab.id
-                    ? 'bg-sky-600 text-white shadow-xs dark:bg-sky-400/15 dark:text-sky-200 dark:border dark:border-sky-400/30 dark:shadow-none'
+                    ? 'bg-violet-600 text-white shadow-xs dark:bg-violet-500/25 dark:text-violet-200 dark:border dark:border-violet-400/35 dark:shadow-none'
                     : 'text-slate-600 hover:text-slate-900 dark:text-slate-400 dark:hover:text-slate-200'
                 }`}
               >
@@ -427,8 +469,8 @@ export const StrategiesPage: React.FC<StrategiesPageProps> = ({
           <button
             type="button"
             onClick={handleDeployAllPaper}
-            disabled={deployingPaper || deployingLive || loading}
-            className="inline-flex items-center gap-1.5 rounded-lg border border-sky-500/40 bg-sky-50/90 px-3 py-1.5 text-xs font-semibold text-sky-700 shadow-xs transition-colors hover:bg-sky-100 dark:border-sky-400/35 dark:bg-sky-400/12 dark:text-sky-200 dark:shadow-none dark:hover:bg-sky-400/20 disabled:opacity-50 whitespace-nowrap shrink-0"
+            disabled={deployingPaper || deployingLive || deployingLivePaper || loading}
+            className="inline-flex items-center gap-1.5 rounded-lg border border-violet-500/40 bg-violet-50/90 px-3 py-1.5 text-xs font-semibold text-violet-700 shadow-xs transition-colors hover:bg-violet-100 dark:border-violet-400/35 dark:bg-violet-500/15 dark:text-violet-200 dark:shadow-none dark:hover:bg-violet-500/25 disabled:opacity-50 whitespace-nowrap shrink-0"
           >
             <Play className="h-3.5 w-3.5" />
             <span>{deployingPaper ? 'Activating…' : 'Activate All Paper'}</span>
@@ -436,8 +478,18 @@ export const StrategiesPage: React.FC<StrategiesPageProps> = ({
 
           <button
             type="button"
+            onClick={handleDeployAllLivePaper}
+            disabled={deployingLivePaper || deployingPaper || deployingLive || loading}
+            className="inline-flex items-center gap-1.5 rounded-lg border border-teal-500/45 bg-teal-50/90 px-3 py-1.5 text-xs font-semibold text-teal-800 shadow-xs transition-colors hover:bg-teal-100 dark:border-teal-400/40 dark:bg-teal-500/15 dark:text-teal-200 dark:shadow-none dark:hover:bg-teal-500/25 disabled:opacity-50 whitespace-nowrap shrink-0"
+          >
+            <Play className="h-3.5 w-3.5" />
+            <span>{deployingLivePaper ? 'Activating…' : 'Activate All Live+Paper'}</span>
+          </button>
+
+          <button
+            type="button"
             onClick={handleDeployAllLive}
-            disabled={deployingLive || deployingPaper || loading}
+            disabled={deployingLive || deployingPaper || deployingLivePaper || loading}
             className="inline-flex items-center gap-1.5 rounded-lg border border-emerald-500/45 bg-emerald-50/90 px-3 py-1.5 text-xs font-semibold text-emerald-700 shadow-xs transition-colors hover:bg-emerald-100 dark:border-emerald-400/40 dark:bg-emerald-500/15 dark:text-emerald-200 dark:shadow-none dark:hover:bg-emerald-500/25 disabled:opacity-50 whitespace-nowrap shrink-0"
           >
             <Play className="h-3.5 w-3.5" />
@@ -468,13 +520,13 @@ export const StrategiesPage: React.FC<StrategiesPageProps> = ({
               onChange={(e) => setIndexFilter(e.target.value as 'ANY' | 'NIFTY' | 'SENSEX')}
               className="bg-transparent font-mono font-medium text-slate-800 dark:text-slate-200 focus:outline-none cursor-pointer"
             >
-              <option value="ANY" className="bg-white text-slate-900 dark:bg-[#070E20] dark:text-white">Any</option>
-              <option value="NIFTY" className="bg-white text-slate-900 dark:bg-[#070E20] dark:text-white">NIFTY</option>
-              <option value="SENSEX" className="bg-white text-slate-900 dark:bg-[#070E20] dark:text-white">SENSEX</option>
+              <option value="ANY" className="bg-white text-[#18132B] dark:bg-[#141022] dark:text-white">Any</option>
+              <option value="NIFTY" className="bg-white text-[#18132B] dark:bg-[#141022] dark:text-white">NIFTY</option>
+              <option value="SENSEX" className="bg-white text-[#18132B] dark:bg-[#141022] dark:text-white">SENSEX</option>
             </select>
           </label>
 
-          <span className="hidden h-3 w-px bg-blue-500/20 dark:bg-slate-400/15 sm:inline-block" />
+          <span className="hidden h-3 w-px bg-violet-500/20 dark:bg-violet-300/15 sm:inline-block" />
 
           <label className="inline-flex items-center gap-1.5 text-slate-500 dark:text-slate-400">
             <span>TF</span>
@@ -484,15 +536,15 @@ export const StrategiesPage: React.FC<StrategiesPageProps> = ({
               onChange={(e) => setTfFilter(e.target.value as 'ANY' | '3m' | '5m' | '15m' | '1h')}
               className="bg-transparent font-mono font-medium text-slate-800 dark:text-slate-200 focus:outline-none cursor-pointer"
             >
-              <option value="ANY" className="bg-white text-slate-900 dark:bg-[#070E20] dark:text-white">Any</option>
-              <option value="3m" className="bg-white text-slate-900 dark:bg-[#070E20] dark:text-white">3m</option>
-              <option value="5m" className="bg-white text-slate-900 dark:bg-[#070E20] dark:text-white">5m</option>
-              <option value="15m" className="bg-white text-slate-900 dark:bg-[#070E20] dark:text-white">15m</option>
-              <option value="1h" className="bg-white text-slate-900 dark:bg-[#070E20] dark:text-white">1h</option>
+              <option value="ANY" className="bg-white text-[#18132B] dark:bg-[#141022] dark:text-white">Any</option>
+              <option value="3m" className="bg-white text-[#18132B] dark:bg-[#141022] dark:text-white">3m</option>
+              <option value="5m" className="bg-white text-[#18132B] dark:bg-[#141022] dark:text-white">5m</option>
+              <option value="15m" className="bg-white text-[#18132B] dark:bg-[#141022] dark:text-white">15m</option>
+              <option value="1h" className="bg-white text-[#18132B] dark:bg-[#141022] dark:text-white">1h</option>
             </select>
           </label>
 
-          <span className="hidden h-3 w-px bg-blue-500/20 dark:bg-slate-400/15 sm:inline-block" />
+          <span className="hidden h-3 w-px bg-violet-500/20 dark:bg-violet-300/15 sm:inline-block" />
 
           <label className="inline-flex items-center gap-1.5 text-slate-500 dark:text-slate-400">
             <span>SIDE</span>
@@ -502,28 +554,27 @@ export const StrategiesPage: React.FC<StrategiesPageProps> = ({
               onChange={(e) => setApplyFilter(e.target.value as 'ANY' | 'BOTH' | 'CE' | 'PE')}
               className="bg-transparent font-mono font-medium text-slate-800 dark:text-slate-200 focus:outline-none cursor-pointer"
             >
-              <option value="ANY" className="bg-white text-slate-900 dark:bg-[#070E20] dark:text-white">Any</option>
-              <option value="BOTH" className="bg-white text-slate-900 dark:bg-[#070E20] dark:text-white">CE+PE</option>
-              <option value="CE" className="bg-white text-slate-900 dark:bg-[#070E20] dark:text-white">CE</option>
-              <option value="PE" className="bg-white text-slate-900 dark:bg-[#070E20] dark:text-white">PE</option>
+              <option value="ANY" className="bg-white text-[#18132B] dark:bg-[#141022] dark:text-white">Any</option>
+              <option value="BOTH" className="bg-white text-[#18132B] dark:bg-[#141022] dark:text-white">CE+PE</option>
+              <option value="CE" className="bg-white text-[#18132B] dark:bg-[#141022] dark:text-white">CE</option>
+              <option value="PE" className="bg-white text-[#18132B] dark:bg-[#141022] dark:text-white">PE</option>
             </select>
           </label>
 
-          <span className="hidden h-3 w-px bg-blue-500/20 dark:bg-slate-400/15 sm:inline-block" />
+          <span className="hidden h-3 w-px bg-violet-500/20 dark:bg-violet-300/15 sm:inline-block" />
 
           <label className="inline-flex items-center gap-1.5 text-slate-500 dark:text-slate-400">
             <span>SETUP</span>
             <select
               aria-label="Filter by setup"
               value={setupFilter}
-              onChange={(e) => setSetupFilter(e.target.value as 'ANY' | 'PLAYBOOK' | 'ORB' | 'RENKO' | 'CUSTOM')}
+              onChange={(e) => setSetupFilter(e.target.value as 'ANY' | 'PLAYBOOK' | 'ORB' | 'CUSTOM')}
               className="bg-transparent font-mono font-medium text-slate-800 dark:text-slate-200 focus:outline-none cursor-pointer"
             >
-              <option value="ANY" className="bg-white text-slate-900 dark:bg-[#070E20] dark:text-white">Any</option>
-              <option value="PLAYBOOK" className="bg-white text-slate-900 dark:bg-[#070E20] dark:text-white">Playbook 5M</option>
-              <option value="ORB" className="bg-white text-slate-900 dark:bg-[#070E20] dark:text-white">ORB</option>
-              <option value="RENKO" className="bg-white text-slate-900 dark:bg-[#070E20] dark:text-white">Renko</option>
-              <option value="CUSTOM" className="bg-white text-slate-900 dark:bg-[#070E20] dark:text-white">Custom</option>
+              <option value="ANY" className="bg-white text-[#18132B] dark:bg-[#141022] dark:text-white">Any</option>
+              <option value="PLAYBOOK" className="bg-white text-[#18132B] dark:bg-[#141022] dark:text-white">Playbook 5M</option>
+              <option value="ORB" className="bg-white text-[#18132B] dark:bg-[#141022] dark:text-white">ORB</option>
+              <option value="CUSTOM" className="bg-white text-[#18132B] dark:bg-[#141022] dark:text-white">Custom</option>
             </select>
           </label>
         </div>
@@ -538,7 +589,7 @@ export const StrategiesPage: React.FC<StrategiesPageProps> = ({
                 setApplyFilter('ANY');
                 setSetupFilter('ANY');
               }}
-              className="font-semibold text-emerald-600 hover:text-emerald-700 dark:text-emerald-300 dark:hover:text-emerald-200"
+              className="font-semibold text-violet-600 hover:text-violet-700 dark:text-violet-300 dark:hover:text-violet-200"
             >
               Reset
             </button>
@@ -553,8 +604,8 @@ export const StrategiesPage: React.FC<StrategiesPageProps> = ({
           aria-live="polite"
           className={`fixed bottom-5 right-5 z-40 flex max-w-md items-center gap-3 rounded-lg border px-4 py-2.5 text-xs shadow-2xl backdrop-blur-md ${
             feedback.type === 'ok'
-              ? 'border-emerald-500/40 bg-white/95 text-emerald-700 dark:border-emerald-400/40 dark:bg-[#071525]/95 dark:text-emerald-200'
-              : 'border-rose-500/40 bg-white/95 text-rose-700 dark:border-rose-400/40 dark:bg-[#1B0D18]/95 dark:text-rose-200'
+              ? 'border-emerald-500/40 bg-white/95 text-emerald-700 dark:border-emerald-400/40 dark:bg-[#141022]/95 dark:text-emerald-200'
+              : 'border-rose-500/40 bg-white/95 text-rose-700 dark:border-rose-400/40 dark:bg-[#22101A]/95 dark:text-rose-200'
           }`}
         >
           <span className="flex-1">{feedback.text}</span>
@@ -622,37 +673,39 @@ export const StrategiesPage: React.FC<StrategiesPageProps> = ({
             return (
               <div
                 key={st.slug}
-                className="glass-panel flex min-w-0 flex-col justify-between rounded-xl p-3 transition-colors hover:border-emerald-500/40 dark:hover:border-emerald-400/30"
+                className="glass-panel flex min-w-0 flex-col justify-between rounded-xl p-3 transition-colors hover:border-violet-500/45 dark:hover:border-violet-400/35"
               >
                 <div>
-                  {/* Row 1: Index + Status + Separate Paper & Live Activation Buttons */}
-                  <div className="flex items-center justify-between gap-2">
+                  {/* Row 1: Index + Status + Paper / Live+Paper / Live Activation Buttons */}
+                  <div className="flex flex-wrap items-center justify-between gap-1.5">
                     <div className="flex items-center gap-1.5 font-mono text-[10px]">
                       <span className="text-[11px] font-bold text-slate-800 dark:text-slate-200">{st.index_symbol}</span>
                       <span
                         className={`rounded px-1.5 py-0.5 font-bold tracking-wider ${
                           isPaused
-                            ? 'bg-slate-200/85 text-slate-600 dark:bg-slate-700/60 dark:text-slate-300'
+                            ? 'bg-slate-200/85 text-slate-600 dark:bg-violet-950/60 dark:text-slate-300'
+                            : st.mode === 'LIVE_PAPER'
+                            ? 'bg-teal-500/15 text-teal-800 border border-teal-500/35 dark:bg-teal-500/20 dark:text-teal-200 dark:border-teal-400/35'
                             : st.mode === 'LIVE'
                             ? 'bg-emerald-500/15 text-emerald-700 border border-emerald-500/35 dark:bg-emerald-500/20 dark:text-emerald-300 dark:border-emerald-400/35'
-                            : 'bg-sky-500/15 text-sky-700 border border-sky-500/35 dark:bg-sky-500/20 dark:text-sky-300 dark:border-sky-400/35'
+                            : 'bg-violet-500/15 text-violet-700 border border-violet-500/35 dark:bg-violet-500/20 dark:text-violet-300 dark:border-violet-400/35'
                         }`}
                       >
-                        {isPaused ? 'STOPPED' : 'RUNNING'}
+                        {isPaused ? 'STOPPED' : st.mode === 'LIVE_PAPER' ? 'LIVE+PAPER' : 'RUNNING'}
                       </span>
                     </div>
 
-                    <div className="flex items-center gap-1 shrink-0 font-mono text-[10px]">
+                    <div className="flex flex-wrap items-center gap-1 shrink-0 font-mono text-[10px]">
                       <button
                         type="button"
                         aria-label={`Activate Paper for ${st.name}`}
                         aria-pressed={st.mode === 'PAPER'}
                         onClick={() => handleModeChange(st, 'PAPER')}
                         title="Activate Paper trading for this strategy"
-                        className={`inline-flex items-center gap-1 rounded px-2 py-0.5 font-semibold transition-colors whitespace-nowrap ${
+                        className={`inline-flex items-center gap-1 rounded px-1.5 py-0.5 font-semibold transition-colors whitespace-nowrap ${
                           st.mode === 'PAPER'
-                            ? 'border border-sky-500/50 bg-sky-500/15 text-sky-700 dark:border-sky-400/50 dark:bg-sky-500/25 dark:text-sky-200'
-                            : 'border border-slate-300 bg-white/85 text-slate-600 hover:border-sky-500/45 hover:text-sky-700 dark:border-slate-400/20 dark:bg-slate-900/50 dark:text-slate-400 dark:hover:border-sky-400/35 dark:hover:text-sky-200'
+                            ? 'border border-violet-500/50 bg-violet-500/15 text-violet-700 dark:border-violet-400/50 dark:bg-violet-500/25 dark:text-violet-200'
+                            : 'border border-violet-300/70 bg-white/85 text-slate-600 hover:border-violet-500/50 hover:text-violet-700 dark:border-violet-300/20 dark:bg-[#141022]/75 dark:text-slate-400 dark:hover:border-violet-400/40 dark:hover:text-violet-200'
                         }`}
                       >
                         <Play className="h-2.5 w-2.5" />
@@ -661,14 +714,30 @@ export const StrategiesPage: React.FC<StrategiesPageProps> = ({
 
                       <button
                         type="button"
+                        aria-label={`Activate Live + Paper for ${st.name}`}
+                        aria-pressed={st.mode === 'LIVE_PAPER'}
+                        onClick={() => handleModeChange(st, 'LIVE_PAPER')}
+                        title="Run LIVE broker orders and mirrored PAPER book simultaneously"
+                        className={`inline-flex items-center gap-1 rounded px-1.5 py-0.5 font-semibold transition-colors whitespace-nowrap ${
+                          st.mode === 'LIVE_PAPER'
+                            ? 'border border-teal-500/50 bg-teal-500/15 text-teal-800 dark:border-teal-400/50 dark:bg-teal-500/25 dark:text-teal-200'
+                            : 'border border-violet-300/70 bg-white/85 text-slate-600 hover:border-teal-500/45 hover:text-teal-700 dark:border-violet-300/20 dark:bg-[#141022]/75 dark:text-slate-400 dark:hover:border-teal-400/40 dark:hover:text-teal-200'
+                        }`}
+                      >
+                        <Play className="h-2.5 w-2.5" />
+                        <span>Live+Paper</span>
+                      </button>
+
+                      <button
+                        type="button"
                         aria-label={`Activate Live for ${st.name}`}
                         aria-pressed={st.mode === 'LIVE'}
                         onClick={() => handleModeChange(st, 'LIVE')}
                         title="Activate Live broker trading for this strategy"
-                        className={`inline-flex items-center gap-1 rounded px-2 py-0.5 font-semibold transition-colors whitespace-nowrap ${
+                        className={`inline-flex items-center gap-1 rounded px-1.5 py-0.5 font-semibold transition-colors whitespace-nowrap ${
                           st.mode === 'LIVE'
                             ? 'border border-emerald-500/50 bg-emerald-500/15 text-emerald-700 dark:border-emerald-400/50 dark:bg-emerald-500/25 dark:text-emerald-200'
-                            : 'border border-slate-300 bg-white/85 text-slate-600 hover:border-emerald-500/45 hover:text-emerald-700 dark:border-slate-400/20 dark:bg-slate-900/50 dark:text-slate-400 dark:hover:border-emerald-400/35 dark:hover:text-emerald-200'
+                            : 'border border-violet-300/70 bg-white/85 text-slate-600 hover:border-emerald-500/45 hover:text-emerald-700 dark:border-violet-300/20 dark:bg-[#141022]/75 dark:text-slate-400 dark:hover:border-emerald-400/35 dark:hover:text-emerald-200'
                         }`}
                       >
                         <Play className="h-2.5 w-2.5" />
@@ -686,26 +755,27 @@ export const StrategiesPage: React.FC<StrategiesPageProps> = ({
                         value={itmDepth}
                         onChange={(e) => handleStrikeDepthChange(st, Number(e.target.value) as ItmDepth)}
                         title="Select option strike depth (ATM, ITM1, ITM2, ITM3)"
-                        className="shrink-0 cursor-pointer rounded border border-sky-500/30 bg-sky-50/90 px-1 py-0.5 font-mono text-[10px] font-semibold text-sky-700 hover:border-sky-500/55 focus:border-emerald-500/50 focus:outline-none dark:border-slate-400/20 dark:bg-slate-900/60 dark:text-sky-300 dark:hover:border-sky-400/45 dark:focus:border-emerald-400/50"
+                        className="shrink-0 cursor-pointer rounded border border-violet-500/30 bg-violet-50/90 px-1 py-0.5 font-mono text-[10px] font-semibold text-violet-700 hover:border-violet-500/55 focus:border-violet-500/60 focus:outline-none dark:border-violet-300/20 dark:bg-[#141022]/75 dark:text-violet-300 dark:hover:border-violet-400/45 dark:focus:border-violet-400/50"
                       >
-                        <option value={0} className="bg-white text-slate-900 dark:bg-[#070E20] dark:text-white">ATM</option>
-                        <option value={1} className="bg-white text-slate-900 dark:bg-[#070E20] dark:text-white">ITM1</option>
-                        <option value={2} className="bg-white text-slate-900 dark:bg-[#070E20] dark:text-white">ITM2</option>
-                        <option value={3} className="bg-white text-slate-900 dark:bg-[#070E20] dark:text-white">ITM3</option>
+                        <option value={0} className="bg-white text-[#18132B] dark:bg-[#141022] dark:text-white">ATM</option>
+                        <option value={1} className="bg-white text-[#18132B] dark:bg-[#141022] dark:text-white">ITM1</option>
+                        <option value={2} className="bg-white text-[#18132B] dark:bg-[#141022] dark:text-white">ITM2</option>
+                        <option value={3} className="bg-white text-[#18132B] dark:bg-[#141022] dark:text-white">ITM3</option>
                       </select>
                       <span>
                         {(st.timeframe || '5m').toUpperCase()} · {formatApplyShort(st.apply_on)} · {qty}q ·{' '}
-                        {meta.isRenko ? (
-                          <span className="font-semibold text-emerald-600 dark:text-emerald-300 whitespace-nowrap">{meta.renkoShortLabel}</span>
-                        ) : meta.isPlaybook5m ? (
+                        {meta.isPlaybook5m ? (
                           <span className="whitespace-nowrap">
                             {(st.target_pts ?? 0) > 0 ? `+${st.target_pts}` : getPlaybookRLabel(st.slug)}/
                             {(st.sl_pts ?? 0) > 0 ? `-${st.sl_pts}` : 'Swing'} ·{' '}
-                            <span className="font-semibold text-emerald-600 dark:text-emerald-300">{getPlaybookTrailBadge(st.slug)}</span>
+                            <span className="font-semibold text-violet-600 dark:text-violet-300">{getPlaybookTrailBadge(st.slug)}</span>
                           </span>
-                        ) : st.slug === 'orb_30m' && (st.sl_pts ?? 0) <= 0 ? (
+                        ) : st.slug === 'orb_30m' ? (
                           <span className="whitespace-nowrap">
-                            +{st.target_pts ?? 30}/B/O Low · <span className="font-semibold text-emerald-600 dark:text-emerald-300">Trail +24</span>
+                            +{st.target_pts ?? 30}/{(st.sl_pts ?? 0) > 0 ? `-${st.sl_pts}` : 'B/O Low'} ·{' '}
+                            <span className="font-semibold text-violet-600 dark:text-violet-300">
+                              Trail +{Math.max(14, Number((((st.target_pts ?? 30) || 30) * (26 / 30)).toFixed(1)))}
+                            </span>
                           </span>
                         ) : (
                           <span className="whitespace-nowrap">
@@ -717,25 +787,38 @@ export const StrategiesPage: React.FC<StrategiesPageProps> = ({
                   </div>
 
                   {/* Row 3: Hero NET P&L */}
-                  <div className="mt-2.5 flex items-baseline gap-1.5 tabular-nums">
-                    <span
-                      className={`font-mono text-2xl leading-tight font-bold tracking-tight ${
-                        net > 0
-                          ? 'text-emerald-600 dark:text-emerald-300'
-                          : net < 0
-                          ? 'text-rose-600 dark:text-rose-400'
-                          : 'text-slate-900 dark:text-white'
-                      }`}
-                    >
-                      {formatSignedINR(net)}
-                    </span>
-                    <span className="font-mono text-[10px] font-semibold uppercase tracking-wider text-slate-500">
-                      NET
-                    </span>
+                  <div className="mt-2.5 tabular-nums">
+                    <div className="flex items-baseline gap-1.5">
+                      <span
+                        className={`font-mono text-2xl leading-tight font-bold tracking-tight ${
+                          net > 0
+                            ? 'text-emerald-600 dark:text-emerald-300'
+                            : net < 0
+                            ? 'text-rose-600 dark:text-rose-400'
+                            : 'text-slate-900 dark:text-white'
+                        }`}
+                      >
+                        {formatSignedINR(net)}
+                      </span>
+                      <span className="font-mono text-[10px] font-semibold uppercase tracking-wider text-slate-500">
+                        NET{st.mode === 'LIVE_PAPER' && (st.paper_trades_count ?? 0) > 0 ? ' (paper)' : ''}
+                      </span>
+                    </div>
+                    {(st.mode === 'LIVE_PAPER' || ((st.live_trades_count ?? 0) > 0 && (st.paper_trades_count ?? 0) > 0)) && (
+                      <div className="mt-0.5 font-mono text-[10px] text-slate-500 dark:text-slate-400">
+                        <span className="text-emerald-600 dark:text-emerald-300">
+                          LIVE {formatSignedINR(st.live_net_pnl ?? 0)}
+                        </span>
+                        <span className="mx-1 text-slate-400 dark:text-slate-600">·</span>
+                        <span className="text-violet-600 dark:text-violet-300">
+                          PAPER {formatSignedINR(st.paper_net_pnl ?? 0)}
+                        </span>
+                      </div>
+                    )}
                   </div>
 
                   {/* Row 4: Booked vs Open Split */}
-                  <div className="mt-2.5 grid grid-cols-2 gap-2 border-t border-blue-500/12 dark:border-slate-400/12 pt-2 font-mono tabular-nums">
+                  <div className="mt-2.5 grid grid-cols-2 gap-2 border-t border-violet-500/12 dark:border-violet-300/12 pt-2 font-mono tabular-nums">
                     <div>
                       <div className="text-[10px] uppercase tracking-wider text-slate-500">BOOKED</div>
                       <div
@@ -771,13 +854,13 @@ export const StrategiesPage: React.FC<StrategiesPageProps> = ({
                   </div>
 
                   {/* Row 5: Peak / Low + Win-Loss Ratio Bar */}
-                  <div className="mt-2.5 space-y-1 border-t border-blue-500/12 dark:border-slate-400/12 pt-2 font-mono text-[10px] tabular-nums">
+                  <div className="mt-2.5 space-y-1 border-t border-violet-500/12 dark:border-violet-300/12 pt-2 font-mono text-[10px] tabular-nums">
                     <div className="flex items-center justify-between gap-1">
                       <span className="font-medium text-emerald-600 dark:text-emerald-300">▲ peak {formatSignedINR(peak)}</span>
                       <span className="font-medium text-rose-600 dark:text-rose-400">▼ low {formatSignedINR(low)}</span>
                     </div>
 
-                    <div className="flex h-1 w-full overflow-hidden rounded-full bg-slate-200 dark:bg-slate-700/50">
+                    <div className="flex h-1 w-full overflow-hidden rounded-full bg-violet-100 dark:bg-violet-950/60">
                       {totalWL > 0 && (
                         <>
                           <div className="h-full bg-emerald-500 dark:bg-emerald-400" style={{ width: `${winBarPct}%` }} />
@@ -795,7 +878,7 @@ export const StrategiesPage: React.FC<StrategiesPageProps> = ({
                   </div>
 
                   {/* Row 6: Today / Per Trade / Max DD */}
-                  <div className="mt-2.5 grid grid-cols-3 gap-1.5 border-t border-blue-500/12 dark:border-slate-400/12 pt-2 font-mono tabular-nums">
+                  <div className="mt-2.5 grid grid-cols-3 gap-1.5 border-t border-violet-500/12 dark:border-violet-300/12 pt-2 font-mono tabular-nums">
                     <div>
                       <div className="text-[9px] uppercase tracking-wider text-slate-500">TODAY</div>
                       <div
@@ -839,7 +922,7 @@ export const StrategiesPage: React.FC<StrategiesPageProps> = ({
                 </div>
 
                 {/* Row 7: Quiet Footer + Compact Single-Line Actions */}
-                <div className="mt-2.5 flex items-center justify-between gap-1 border-t border-blue-500/12 dark:border-slate-400/12 pt-2">
+                <div className="mt-2.5 flex items-center justify-between gap-1 border-t border-violet-500/12 dark:border-violet-300/12 pt-2">
                   <div className="flex items-center gap-1 shrink-0">
                     {!isPaused ? (
                       <button
@@ -847,13 +930,13 @@ export const StrategiesPage: React.FC<StrategiesPageProps> = ({
                         onClick={() => handleModeChange(st, 'PAUSED')}
                         title="Pause strategy"
                         aria-label={`Pause ${st.name}`}
-                        className="inline-flex h-7 items-center gap-1 rounded-md border border-slate-300 bg-white/85 px-1.5 text-[11px] font-medium text-slate-700 shadow-xs hover:border-emerald-500/45 hover:text-slate-900 dark:border-slate-400/15 dark:bg-slate-900/50 dark:text-slate-200 dark:shadow-none dark:hover:border-slate-300/35 dark:hover:text-white whitespace-nowrap"
+                        className="inline-flex h-7 items-center gap-1 rounded-md border border-violet-300/70 bg-white/85 px-1.5 text-[11px] font-medium text-slate-700 shadow-xs hover:border-violet-500/45 hover:text-slate-900 dark:border-violet-300/15 dark:bg-[#141022]/75 dark:text-slate-200 dark:shadow-none dark:hover:border-violet-400/35 dark:hover:text-white whitespace-nowrap"
                       >
-                        <Pause className="h-3 w-3 text-emerald-600 dark:text-emerald-300" />
+                        <Pause className="h-3 w-3 text-violet-600 dark:text-violet-300" />
                         <span>Pause</span>
                       </button>
                     ) : (
-                      <span className="inline-flex h-7 items-center rounded-md border border-slate-300/80 bg-slate-100/90 px-2 font-mono text-[10px] text-slate-500 dark:border-slate-400/12 dark:bg-slate-900/40 dark:text-slate-400 whitespace-nowrap">
+                      <span className="inline-flex h-7 items-center rounded-md border border-violet-200/80 bg-violet-50/90 px-2 font-mono text-[10px] text-slate-500 dark:border-violet-300/12 dark:bg-[#100D1B]/60 dark:text-slate-400 whitespace-nowrap">
                         Paused
                       </span>
                     )}
@@ -864,7 +947,7 @@ export const StrategiesPage: React.FC<StrategiesPageProps> = ({
                       disabled={!marketOpen}
                       title={!marketOpen ? marketStatus || 'Market is closed' : 'Check signal now'}
                       aria-label={`Check signal for ${st.name}`}
-                      className="inline-flex h-7 w-6.5 items-center justify-center rounded-md border border-slate-300 bg-white/85 text-slate-600 shadow-xs hover:border-emerald-500/45 hover:text-slate-900 dark:border-slate-400/15 dark:bg-slate-900/50 dark:text-slate-300 dark:shadow-none dark:hover:border-slate-300/35 dark:hover:text-white disabled:cursor-not-allowed disabled:opacity-40"
+                      className="inline-flex h-7 w-6.5 items-center justify-center rounded-md border border-violet-300/70 bg-white/85 text-slate-600 shadow-xs hover:border-violet-500/45 hover:text-slate-900 dark:border-violet-300/15 dark:bg-[#141022]/75 dark:text-slate-300 dark:shadow-none dark:hover:border-violet-400/35 dark:hover:text-white disabled:cursor-not-allowed disabled:opacity-40"
                     >
                       <RefreshCw className="h-3 w-3" />
                     </button>
@@ -876,7 +959,7 @@ export const StrategiesPage: React.FC<StrategiesPageProps> = ({
                       onClick={() => onOpenBacktest(st.slug)}
                       title="Backtest"
                       aria-label={`Backtest ${st.name}`}
-                      className="inline-flex h-7 items-center gap-1 rounded-md border border-slate-300 bg-white/85 px-1.5 text-[11px] font-medium text-slate-700 shadow-xs hover:border-emerald-500/45 hover:text-slate-900 dark:border-slate-400/15 dark:bg-slate-900/50 dark:text-slate-200 dark:shadow-none dark:hover:border-slate-300/35 dark:hover:text-white whitespace-nowrap"
+                      className="inline-flex h-7 items-center gap-1 rounded-md border border-violet-300/70 bg-white/85 px-1.5 text-[11px] font-medium text-slate-700 shadow-xs hover:border-violet-500/45 hover:text-slate-900 dark:border-violet-300/15 dark:bg-[#141022]/75 dark:text-slate-200 dark:shadow-none dark:hover:border-violet-400/35 dark:hover:text-white whitespace-nowrap"
                     >
                       <History className="h-3 w-3 text-slate-500 dark:text-slate-400" />
                       <span>Test</span>
@@ -887,9 +970,9 @@ export const StrategiesPage: React.FC<StrategiesPageProps> = ({
                       onClick={() => onOpenReport(st.slug)}
                       title="Performance Report"
                       aria-label={`Report for ${st.name}`}
-                      className="inline-flex h-7 items-center gap-1 rounded-md border border-emerald-500/35 bg-emerald-500/12 px-1.5 text-[11px] font-semibold text-emerald-700 hover:bg-emerald-500/20 dark:border-emerald-400/30 dark:bg-emerald-400/12 dark:text-emerald-200 whitespace-nowrap"
+                      className="inline-flex h-7 items-center gap-1 rounded-md border border-violet-500/35 bg-violet-500/12 px-1.5 text-[11px] font-semibold text-violet-700 hover:bg-violet-500/20 dark:border-violet-400/30 dark:bg-violet-400/14 dark:text-violet-200 whitespace-nowrap"
                     >
-                      <BarChart3 className="h-3 w-3 text-emerald-600 dark:text-emerald-300" />
+                      <BarChart3 className="h-3 w-3 text-violet-600 dark:text-violet-300" />
                       <span>Report</span>
                     </button>
 
@@ -898,7 +981,7 @@ export const StrategiesPage: React.FC<StrategiesPageProps> = ({
                       onClick={() => setEditing({ ...st })}
                       title="Strategy Settings"
                       aria-label={`Settings for ${st.name}`}
-                      className="inline-flex h-7 w-6.5 items-center justify-center rounded-md border border-slate-300 bg-white/85 text-slate-600 shadow-xs hover:border-emerald-500/45 hover:text-slate-900 dark:border-slate-400/15 dark:bg-slate-900/50 dark:text-slate-300 dark:shadow-none dark:hover:border-emerald-400/40 dark:hover:text-white"
+                      className="inline-flex h-7 w-6.5 items-center justify-center rounded-md border border-violet-300/70 bg-white/85 text-slate-600 shadow-xs hover:border-violet-500/45 hover:text-slate-900 dark:border-violet-300/15 dark:bg-[#141022]/75 dark:text-slate-300 dark:shadow-none dark:hover:border-violet-400/40 dark:hover:text-white"
                     >
                       <SlidersHorizontal className="h-3 w-3" />
                     </button>
@@ -908,7 +991,7 @@ export const StrategiesPage: React.FC<StrategiesPageProps> = ({
                       onClick={() => setDeletingTarget(st)}
                       title="Delete Strategy"
                       aria-label={`Delete ${st.name}`}
-                      className="inline-flex h-7 w-6.5 items-center justify-center rounded-md border border-slate-300 bg-white/85 text-slate-500 shadow-xs hover:border-rose-500/45 hover:bg-rose-50 hover:text-rose-600 dark:border-slate-400/15 dark:bg-slate-900/50 dark:text-slate-400 dark:shadow-none dark:hover:border-rose-400/45 dark:hover:bg-rose-500/10 dark:hover:text-rose-300"
+                      className="inline-flex h-7 w-6.5 items-center justify-center rounded-md border border-violet-300/70 bg-white/85 text-slate-500 shadow-xs hover:border-rose-500/45 hover:bg-rose-50 hover:text-rose-600 dark:border-violet-300/15 dark:bg-[#141022]/75 dark:text-slate-400 dark:shadow-none dark:hover:border-rose-400/45 dark:hover:bg-rose-500/10 dark:hover:text-rose-300"
                     >
                       <Trash2 className="h-3 w-3" />
                     </button>
@@ -922,9 +1005,9 @@ export const StrategiesPage: React.FC<StrategiesPageProps> = ({
           <button
             type="button"
             onClick={() => setImportOpen(true)}
-            className="glass-panel-subtle flex min-h-[268px] flex-col items-center justify-center rounded-xl border border-dashed border-blue-500/25 dark:border-slate-400/25 p-5 text-center transition-colors hover:border-emerald-500/55 hover:bg-emerald-500/5 dark:hover:border-emerald-400/50"
+            className="glass-panel-subtle flex min-h-[268px] flex-col items-center justify-center rounded-xl border border-dashed border-violet-500/30 dark:border-violet-300/25 p-5 text-center transition-colors hover:border-violet-500/60 hover:bg-violet-500/5 dark:hover:border-violet-400/50"
           >
-            <Upload className="h-6 w-6 text-emerald-600 dark:text-emerald-300" />
+            <Upload className="h-6 w-6 text-violet-600 dark:text-violet-300" />
             <div className="mt-3 text-xs font-semibold text-slate-900 dark:text-white">Add Python Strategy</div>
             <div className="mt-1 font-mono text-[11px] text-slate-500 dark:text-slate-400">Upload .py script</div>
           </button>
@@ -933,9 +1016,9 @@ export const StrategiesPage: React.FC<StrategiesPageProps> = ({
 
       {/* Edit Strategy Modal */}
       {editing && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/45 dark:bg-[#020612]/80 backdrop-blur-sm p-4">
-          <div className="glass-panel max-h-[92vh] w-full max-w-2xl overflow-y-auto rounded-xl p-6 text-slate-900 dark:text-[#EBF2FF]">
-            <div className="flex items-center justify-between border-b border-blue-500/15 dark:border-slate-400/15 pb-4">
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/45 dark:bg-[#05040A]/80 backdrop-blur-sm p-4">
+          <div className="glass-panel max-h-[92vh] w-full max-w-2xl overflow-y-auto rounded-xl p-6 text-slate-900 dark:text-white">
+            <div className="flex items-center justify-between border-b border-violet-500/18 dark:border-violet-300/15 pb-4">
               <div>
                 <h3 className="text-lg font-semibold text-slate-900 dark:text-white">{editing.name}</h3>
                 <p className="mt-0.5 text-xs text-slate-500 dark:text-slate-400">
@@ -954,6 +1037,25 @@ export const StrategiesPage: React.FC<StrategiesPageProps> = ({
 
             <form onSubmit={handleSaveEdit} className="mt-5 space-y-5">
               <div className="grid grid-cols-2 gap-3 sm:grid-cols-4">
+                <div className="sm:col-span-4">
+                  <label htmlFor="edit-mode" className="mb-1 block text-xs text-slate-500 dark:text-slate-400">Execution Mode</label>
+                  <select
+                    id="edit-mode"
+                    value={editing.mode}
+                    onChange={(e) =>
+                      setEditing({
+                        ...editing,
+                        mode: e.target.value as 'LIVE' | 'PAPER' | 'LIVE_PAPER' | 'PAUSED',
+                      })
+                    }
+                    className="glass-input w-full rounded-lg px-2.5 py-2 font-mono text-xs text-slate-900 dark:text-white"
+                  >
+                    <option value="PAPER" className="bg-white text-[#18132B] dark:bg-[#141022] dark:text-white">PAPER — Simulated Paper Book Only</option>
+                    <option value="LIVE_PAPER" className="bg-white text-[#18132B] dark:bg-[#141022] dark:text-white">LIVE + PAPER — Real Broker + Mirrored Paper Book</option>
+                    <option value="LIVE" className="bg-white text-[#18132B] dark:bg-[#141022] dark:text-white">LIVE — Real Broker Orders Only</option>
+                    <option value="PAUSED" className="bg-white text-[#18132B] dark:bg-[#141022] dark:text-white">PAUSED — Stopped</option>
+                  </select>
+                </div>
                 <div>
                   <label htmlFor="edit-index" className="mb-1 block text-xs text-slate-500 dark:text-slate-400">Market</label>
                   <select
@@ -962,8 +1064,8 @@ export const StrategiesPage: React.FC<StrategiesPageProps> = ({
                     onChange={(e) => setEditing({ ...editing, index_symbol: e.target.value as 'NIFTY' | 'SENSEX' })}
                     className="glass-input w-full rounded-lg px-2.5 py-2 text-xs text-slate-900 dark:text-white"
                   >
-                    <option value="NIFTY" className="bg-white text-slate-900 dark:bg-[#070E20] dark:text-white">NIFTY</option>
-                    <option value="SENSEX" className="bg-white text-slate-900 dark:bg-[#070E20] dark:text-white">SENSEX</option>
+                    <option value="NIFTY" className="bg-white text-[#18132B] dark:bg-[#141022] dark:text-white">NIFTY</option>
+                    <option value="SENSEX" className="bg-white text-[#18132B] dark:bg-[#141022] dark:text-white">SENSEX</option>
                   </select>
                 </div>
                 <div>
@@ -974,9 +1076,9 @@ export const StrategiesPage: React.FC<StrategiesPageProps> = ({
                     onChange={(e) => setEditing({ ...editing, apply_on: e.target.value as 'BOTH' | 'CE' | 'PE' })}
                     className="glass-input w-full rounded-lg px-2.5 py-2 text-xs text-slate-900 dark:text-white"
                   >
-                    <option value="BOTH" className="bg-white text-slate-900 dark:bg-[#070E20] dark:text-white">Call &amp; Put</option>
-                    <option value="CE" className="bg-white text-slate-900 dark:bg-[#070E20] dark:text-white">Call Only (CE)</option>
-                    <option value="PE" className="bg-white text-slate-900 dark:bg-[#070E20] dark:text-white">Put Only (PE)</option>
+                    <option value="BOTH" className="bg-white text-[#18132B] dark:bg-[#141022] dark:text-white">Call &amp; Put</option>
+                    <option value="CE" className="bg-white text-[#18132B] dark:bg-[#141022] dark:text-white">Call Only (CE)</option>
+                    <option value="PE" className="bg-white text-[#18132B] dark:bg-[#141022] dark:text-white">Put Only (PE)</option>
                   </select>
                 </div>
                 <div>
@@ -987,10 +1089,10 @@ export const StrategiesPage: React.FC<StrategiesPageProps> = ({
                     onChange={(e) => setEditing({ ...editing, timeframe: e.target.value })}
                     className="glass-input w-full rounded-lg px-2.5 py-2 font-mono text-xs text-slate-900 dark:text-white"
                   >
-                    <option value="3m" className="bg-white text-slate-900 dark:bg-[#070E20] dark:text-white">3 min</option>
-                    <option value="5m" className="bg-white text-slate-900 dark:bg-[#070E20] dark:text-white">5 min</option>
-                    <option value="15m" className="bg-white text-slate-900 dark:bg-[#070E20] dark:text-white">15 min</option>
-                    <option value="1h" className="bg-white text-slate-900 dark:bg-[#070E20] dark:text-white">1 hour</option>
+                    <option value="3m" className="bg-white text-[#18132B] dark:bg-[#141022] dark:text-white">3 min</option>
+                    <option value="5m" className="bg-white text-[#18132B] dark:bg-[#141022] dark:text-white">5 min</option>
+                    <option value="15m" className="bg-white text-[#18132B] dark:bg-[#141022] dark:text-white">15 min</option>
+                    <option value="1h" className="bg-white text-[#18132B] dark:bg-[#141022] dark:text-white">1 hour</option>
                   </select>
                 </div>
                 <div>
@@ -1007,7 +1109,7 @@ export const StrategiesPage: React.FC<StrategiesPageProps> = ({
                 </div>
                 <div>
                   <label htmlFor="edit-target-pts" className="mb-1 block text-xs text-slate-500 dark:text-slate-400">
-                    {`Profit Target (Pts${editing.slug.includes('renko') ? ', 0 = Red Close' : isPlaybook5mSlug(editing.slug) ? `, 0 = ${getPlaybookRLabel(editing.slug)}` : ''})`}
+                    {`Profit Target (Pts${isPlaybook5mSlug(editing.slug) ? `, 0 = ${getPlaybookRLabel(editing.slug)}` : ''})`}
                   </label>
                   <input
                     id="edit-target-pts"
@@ -1025,7 +1127,7 @@ export const StrategiesPage: React.FC<StrategiesPageProps> = ({
                 </div>
                 <div>
                   <label htmlFor="edit-sl-pts" className="mb-1 block text-xs text-slate-500 dark:text-slate-400">
-                    {`Stop Loss (Pts${editing.slug.includes('renko') ? ', 0 = Red Close' : editing.slug === 'orb_30m' ? ', 0 = Breakout Low' : isPlaybook5mSlug(editing.slug) ? ', 0 = Swing Low' : ''})`}
+                    {`Stop Loss (Pts${editing.slug === 'orb_30m' ? ', 0 = Breakout Low' : isPlaybook5mSlug(editing.slug) ? ', 0 = Swing Low' : ''})`}
                   </label>
                   <input
                     id="edit-sl-pts"
@@ -1101,12 +1203,12 @@ export const StrategiesPage: React.FC<StrategiesPageProps> = ({
                         strike_mode: withItmDepth(editing.strike_mode, editing.slug, Number(e.target.value) as ItmDepth),
                       })
                     }
-                    className="glass-input w-full rounded-lg px-2.5 py-2 font-mono text-xs text-sky-600 dark:text-sky-300"
+                    className="glass-input w-full rounded-lg px-2.5 py-2 font-mono text-xs text-violet-600 dark:text-violet-300"
                   >
-                    <option value={0} className="bg-white text-slate-900 dark:bg-[#070E20] dark:text-white">ATM (Spot Strike)</option>
-                    <option value={1} className="bg-white text-slate-900 dark:bg-[#070E20] dark:text-white">ITM1 (1st ITM)</option>
-                    <option value={2} className="bg-white text-slate-900 dark:bg-[#070E20] dark:text-white">ITM2 (2nd ITM)</option>
-                    <option value={3} className="bg-white text-slate-900 dark:bg-[#070E20] dark:text-white">ITM3 (3rd ITM)</option>
+                    <option value={0} className="bg-white text-[#18132B] dark:bg-[#141022] dark:text-white">ATM (Spot Strike)</option>
+                    <option value={1} className="bg-white text-[#18132B] dark:bg-[#141022] dark:text-white">ITM1 (1st ITM)</option>
+                    <option value={2} className="bg-white text-[#18132B] dark:bg-[#141022] dark:text-white">ITM2 (2nd ITM)</option>
+                    <option value={3} className="bg-white text-[#18132B] dark:bg-[#141022] dark:text-white">ITM3 (3rd ITM)</option>
                   </select>
                 </div>
                 <div>
@@ -1121,7 +1223,7 @@ export const StrategiesPage: React.FC<StrategiesPageProps> = ({
                     className="glass-input w-full rounded-lg px-2.5 py-2 font-mono text-xs text-emerald-600 dark:text-emerald-300"
                   />
                 </div>
-                <div className="sm:col-span-4 rounded-lg border border-blue-500/15 bg-slate-100/85 dark:border-slate-400/12 dark:bg-[#050C1B]/65 px-3 py-2 text-[11px] text-slate-600 dark:text-slate-400">
+                <div className="sm:col-span-4 rounded-lg border border-violet-500/18 bg-violet-50/75 dark:border-violet-300/12 dark:bg-[#100D1B]/72 px-3 py-2 text-[11px] text-slate-600 dark:text-slate-400">
                   Daily Rule: Max 2 trades/day. Stops after the 1st Target hit; allows a 2nd trade on a valid setup only if the 1st hits Stop-Loss, then stops for the day.
                 </div>
               </div>
@@ -1137,7 +1239,7 @@ export const StrategiesPage: React.FC<StrategiesPageProps> = ({
                 />
               </div>
 
-              <div className="flex items-center justify-between gap-3 border-t border-blue-500/15 dark:border-slate-400/15 pt-4">
+              <div className="flex items-center justify-between gap-3 border-t border-violet-500/18 dark:border-violet-300/15 pt-4">
                 <button
                   type="button"
                   onClick={() => {
@@ -1154,7 +1256,7 @@ export const StrategiesPage: React.FC<StrategiesPageProps> = ({
                   <button
                     type="button"
                     onClick={() => setEditing(null)}
-                    className="rounded-lg border border-slate-300 bg-white/85 px-4 py-2 text-xs font-medium text-slate-700 shadow-xs hover:border-emerald-500/45 hover:text-slate-900 dark:border-slate-400/20 dark:bg-slate-900/50 dark:text-slate-300 dark:shadow-none dark:hover:text-white"
+                    className="rounded-lg border border-violet-300/70 bg-white/85 px-4 py-2 text-xs font-medium text-slate-700 shadow-xs hover:border-violet-500/45 hover:text-slate-900 dark:border-violet-300/20 dark:bg-[#141022]/75 dark:text-slate-300 dark:shadow-none dark:hover:text-white"
                   >
                     Cancel
                   </button>
@@ -1173,9 +1275,9 @@ export const StrategiesPage: React.FC<StrategiesPageProps> = ({
 
       {/* Add Python Strategy Modal */}
       {importOpen && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/45 dark:bg-[#020612]/80 backdrop-blur-sm p-4">
-          <div className="glass-panel max-h-[92vh] w-full max-w-xl overflow-y-auto rounded-xl p-6 text-slate-900 dark:text-[#EBF2FF]">
-            <div className="flex items-center justify-between border-b border-blue-500/15 dark:border-slate-400/15 pb-4">
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/45 dark:bg-[#05040A]/80 backdrop-blur-sm p-4">
+          <div className="glass-panel max-h-[92vh] w-full max-w-xl overflow-y-auto rounded-xl p-6 text-slate-900 dark:text-white">
+            <div className="flex items-center justify-between border-b border-violet-500/18 dark:border-violet-300/15 pb-4">
               <div>
                 <h3 className="text-lg font-semibold text-slate-900 dark:text-white">Add Python Strategy</h3>
                 <p className="mt-0.5 text-xs text-slate-500 dark:text-slate-400">
@@ -1198,7 +1300,7 @@ export const StrategiesPage: React.FC<StrategiesPageProps> = ({
                   type="file"
                   accept=".py"
                   onChange={handleFileUpload}
-                  className="block w-full text-xs text-slate-500 dark:text-slate-400 file:mr-3 file:rounded-md file:border-0 file:bg-emerald-500/15 file:px-3 file:py-1.5 file:text-xs file:font-medium file:text-emerald-700 dark:file:bg-emerald-400/15 dark:file:text-emerald-200"
+                  className="block w-full text-xs text-slate-500 dark:text-slate-400 file:mr-3 file:rounded-md file:border-0 file:bg-violet-500/15 file:px-3 file:py-1.5 file:text-xs file:font-medium file:text-violet-700 dark:file:bg-violet-400/15 dark:file:text-violet-200"
                 />
               </div>
 
@@ -1231,8 +1333,8 @@ export const StrategiesPage: React.FC<StrategiesPageProps> = ({
                     onChange={(e) => setImpIndex(e.target.value as 'NIFTY' | 'SENSEX')}
                     className="glass-input w-full rounded-lg px-3 py-2 text-xs text-slate-900 dark:text-white"
                   >
-                    <option value="NIFTY" className="bg-white text-slate-900 dark:bg-[#070E20] dark:text-white">NIFTY</option>
-                    <option value="SENSEX" className="bg-white text-slate-900 dark:bg-[#070E20] dark:text-white">SENSEX</option>
+                    <option value="NIFTY" className="bg-white text-[#18132B] dark:bg-[#141022] dark:text-white">NIFTY</option>
+                    <option value="SENSEX" className="bg-white text-[#18132B] dark:bg-[#141022] dark:text-white">SENSEX</option>
                   </select>
                 </div>
                 <div>
@@ -1241,12 +1343,12 @@ export const StrategiesPage: React.FC<StrategiesPageProps> = ({
                     id="imp-strike-depth"
                     value={impStrikeDepth}
                     onChange={(e) => setImpStrikeDepth(Number(e.target.value) as ItmDepth)}
-                    className="glass-input w-full rounded-lg px-3 py-2 font-mono text-xs text-sky-600 dark:text-sky-300"
+                    className="glass-input w-full rounded-lg px-3 py-2 font-mono text-xs text-violet-600 dark:text-violet-300"
                   >
-                    <option value={0} className="bg-white text-slate-900 dark:bg-[#070E20] dark:text-white">ATM</option>
-                    <option value={1} className="bg-white text-slate-900 dark:bg-[#070E20] dark:text-white">ITM1</option>
-                    <option value={2} className="bg-white text-slate-900 dark:bg-[#070E20] dark:text-white">ITM2</option>
-                    <option value={3} className="bg-white text-slate-900 dark:bg-[#070E20] dark:text-white">ITM3</option>
+                    <option value={0} className="bg-white text-[#18132B] dark:bg-[#141022] dark:text-white">ATM</option>
+                    <option value={1} className="bg-white text-[#18132B] dark:bg-[#141022] dark:text-white">ITM1</option>
+                    <option value={2} className="bg-white text-[#18132B] dark:bg-[#141022] dark:text-white">ITM2</option>
+                    <option value={3} className="bg-white text-[#18132B] dark:bg-[#141022] dark:text-white">ITM3</option>
                   </select>
                 </div>
               </div>
@@ -1259,10 +1361,10 @@ export const StrategiesPage: React.FC<StrategiesPageProps> = ({
                     onChange={(e) => setImpTimeframe(e.target.value as '3m' | '5m' | '15m' | '1h')}
                     className="glass-input w-full rounded-lg px-2.5 py-1.5 text-xs text-slate-900 dark:text-white"
                   >
-                    <option value="3m" className="bg-white text-slate-900 dark:bg-[#070E20] dark:text-white">3 min</option>
-                    <option value="5m" className="bg-white text-slate-900 dark:bg-[#070E20] dark:text-white">5 min</option>
-                    <option value="15m" className="bg-white text-slate-900 dark:bg-[#070E20] dark:text-white">15 min</option>
-                    <option value="1h" className="bg-white text-slate-900 dark:bg-[#070E20] dark:text-white">1 hour</option>
+                    <option value="3m" className="bg-white text-[#18132B] dark:bg-[#141022] dark:text-white">3 min</option>
+                    <option value="5m" className="bg-white text-[#18132B] dark:bg-[#141022] dark:text-white">5 min</option>
+                    <option value="15m" className="bg-white text-[#18132B] dark:bg-[#141022] dark:text-white">15 min</option>
+                    <option value="1h" className="bg-white text-[#18132B] dark:bg-[#141022] dark:text-white">1 hour</option>
                   </select>
                 </div>
                 <div>
@@ -1272,9 +1374,9 @@ export const StrategiesPage: React.FC<StrategiesPageProps> = ({
                     onChange={(e) => setImpApplyOn(e.target.value as 'BOTH' | 'CE' | 'PE')}
                     className="glass-input w-full rounded-lg px-2.5 py-1.5 text-xs text-slate-900 dark:text-white"
                   >
-                    <option value="BOTH" className="bg-white text-slate-900 dark:bg-[#070E20] dark:text-white">Call &amp; Put</option>
-                    <option value="CE" className="bg-white text-slate-900 dark:bg-[#070E20] dark:text-white">Call Only</option>
-                    <option value="PE" className="bg-white text-slate-900 dark:bg-[#070E20] dark:text-white">Put Only</option>
+                    <option value="BOTH" className="bg-white text-[#18132B] dark:bg-[#141022] dark:text-white">Call &amp; Put</option>
+                    <option value="CE" className="bg-white text-[#18132B] dark:bg-[#141022] dark:text-white">Call Only</option>
+                    <option value="PE" className="bg-white text-[#18132B] dark:bg-[#141022] dark:text-white">Put Only</option>
                   </select>
                 </div>
                 <div>
@@ -1357,7 +1459,7 @@ export const StrategiesPage: React.FC<StrategiesPageProps> = ({
                     className="glass-input w-full rounded-lg px-2.5 py-1.5 font-mono text-xs text-emerald-600 dark:text-emerald-300"
                   />
                 </div>
-                <div className="col-span-2 sm:col-span-4 rounded-lg border border-blue-500/15 bg-slate-100/85 dark:border-slate-400/12 dark:bg-[#050C1B]/65 px-3 py-2 text-[11px] text-slate-600 dark:text-slate-400">
+                <div className="col-span-2 sm:col-span-4 rounded-lg border border-violet-500/18 bg-violet-50/75 dark:border-violet-300/12 dark:bg-[#100D1B]/72 px-3 py-2 text-[11px] text-slate-600 dark:text-slate-400">
                   Daily Rule: Automatically applies max 2 trades/day (stops on 1st Target; takes 2nd on valid setup only after 1st SL, then stops).
                 </div>
               </div>
@@ -1372,11 +1474,11 @@ export const StrategiesPage: React.FC<StrategiesPageProps> = ({
                 />
               </div>
 
-              <div className="flex justify-end gap-3 border-t border-blue-500/15 dark:border-slate-400/15 pt-4">
+              <div className="flex justify-end gap-3 border-t border-violet-500/18 dark:border-violet-300/15 pt-4">
                 <button
                   type="button"
                   onClick={() => setImportOpen(false)}
-                  className="rounded-lg border border-slate-300 bg-white/85 px-4 py-2 text-xs font-medium text-slate-700 shadow-xs hover:border-emerald-500/45 hover:text-slate-900 dark:border-slate-400/20 dark:bg-slate-900/50 dark:text-slate-300 dark:shadow-none dark:hover:text-white"
+                  className="rounded-lg border border-violet-300/70 bg-white/85 px-4 py-2 text-xs font-medium text-slate-700 shadow-xs hover:border-violet-500/45 hover:text-slate-900 dark:border-violet-300/20 dark:bg-[#141022]/75 dark:text-slate-300 dark:shadow-none dark:hover:text-white"
                 >
                   Cancel
                 </button>
@@ -1398,9 +1500,9 @@ export const StrategiesPage: React.FC<StrategiesPageProps> = ({
           role="dialog"
           aria-modal="true"
           aria-labelledby="delete-strategy-title"
-          className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/45 dark:bg-[#020612]/80 backdrop-blur-sm p-4"
+          className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/45 dark:bg-[#05040A]/80 backdrop-blur-sm p-4"
         >
-          <div className="glass-panel w-full max-w-md rounded-xl p-6 text-slate-900 dark:text-[#EBF2FF]">
+          <div className="glass-panel w-full max-w-md rounded-xl p-6 text-slate-900 dark:text-white">
             <div className="flex items-start justify-between gap-3">
               <div className="flex items-center gap-3">
                 <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-lg border border-rose-500/35 bg-rose-50 text-rose-600 dark:border-rose-400/30 dark:bg-rose-500/15 dark:text-rose-300">
@@ -1429,12 +1531,12 @@ export const StrategiesPage: React.FC<StrategiesPageProps> = ({
               This removes <span className="font-semibold text-slate-900 dark:text-white">{deletingTarget.name}</span> from your Strategies desk and stops it from running. Closed trade history and P&amp;L logs remain preserved.
             </p>
 
-            <div className="mt-5 flex justify-end gap-2.5 border-t border-blue-500/15 dark:border-slate-400/15 pt-4">
+            <div className="mt-5 flex justify-end gap-2.5 border-t border-violet-500/18 dark:border-violet-300/15 pt-4">
               <button
                 type="button"
                 disabled={deletingBusy}
                 onClick={() => setDeletingTarget(null)}
-                className="rounded-lg border border-slate-300 bg-white/85 px-4 py-2 text-xs font-medium text-slate-700 shadow-xs hover:border-emerald-500/45 hover:text-slate-900 dark:border-slate-400/20 dark:bg-slate-900/50 dark:text-slate-300 dark:shadow-none dark:hover:text-white disabled:opacity-50"
+                className="rounded-lg border border-violet-300/70 bg-white/85 px-4 py-2 text-xs font-medium text-slate-700 shadow-xs hover:border-violet-500/45 hover:text-slate-900 dark:border-violet-300/20 dark:bg-[#141022]/75 dark:text-slate-300 dark:shadow-none dark:hover:text-white disabled:opacity-50"
               >
                 Cancel
               </button>

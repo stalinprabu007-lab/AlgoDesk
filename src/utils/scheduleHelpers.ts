@@ -67,7 +67,12 @@ export function formatScheduleScope(
   if (schedule.deploy_mode === 'LOGIN_ONLY') {
     parts.push('Login Only');
   } else {
-    const modeLabel = schedule.deploy_mode === 'LIVE' ? 'Deploy LIVE' : 'Deploy PAPER';
+    const modeLabel =
+      schedule.deploy_mode === 'LIVE_PAPER'
+        ? 'Deploy LIVE + PAPER'
+        : schedule.deploy_mode === 'LIVE'
+        ? 'Deploy LIVE'
+        : 'Deploy PAPER';
     parts.push(modeLabel);
 
     if (schedule.strategy_slugs.length === 0) {

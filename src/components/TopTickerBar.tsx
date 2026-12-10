@@ -91,9 +91,9 @@ export const TopTickerBar: React.FC<TopTickerBarProps> = ({
           onClick={onRefresh}
           aria-label="Refresh live quotes"
           title="Refresh live market quotes"
-          className="flex h-8 w-8 items-center justify-center rounded-lg border border-blue-500/20 dark:border-slate-400/20 bg-white/85 dark:bg-[#0A162D]/80 text-slate-600 dark:text-slate-200 shadow-xs dark:shadow-none transition-colors hover:border-emerald-500/50 dark:hover:border-emerald-400/40 hover:text-slate-900 dark:hover:text-white"
+          className="flex h-8 w-8 items-center justify-center rounded-lg border border-violet-500/20 dark:border-violet-300/20 bg-white/85 dark:bg-[#141022]/85 text-slate-600 dark:text-slate-200 shadow-xs dark:shadow-none transition-colors hover:border-violet-500/50 dark:hover:border-violet-400/40 hover:text-slate-900 dark:hover:text-white"
         >
-          <RefreshCw className={`h-3.5 w-3.5 ${refreshing ? 'animate-spin text-emerald-600 dark:text-emerald-300' : ''}`} />
+          <RefreshCw className={`h-3.5 w-3.5 ${refreshing ? 'animate-spin text-violet-600 dark:text-violet-300' : ''}`} />
         </button>
 
         <button

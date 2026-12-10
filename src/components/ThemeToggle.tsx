@@ -14,17 +14,17 @@ export const ThemeToggle: React.FC<ThemeToggleProps> = ({ compact = false }) => 
     <div
       role="group"
       aria-label="Theme mode"
-      className="inline-flex items-center rounded-lg border border-blue-500/20 dark:border-blue-400/20 bg-white/85 dark:bg-[#071226]/85 p-0.5 shadow-xs dark:shadow-none backdrop-blur-md shrink-0"
+      className="inline-flex items-center rounded-lg border border-violet-500/20 dark:border-violet-400/20 bg-white/85 dark:bg-[#141022]/85 p-0.5 shadow-xs dark:shadow-none backdrop-blur-md shrink-0"
     >
       <button
         type="button"
         onClick={() => setTheme('dark')}
         aria-pressed={isDark}
         aria-label="Dark mode"
-        title="Glossy Vibrant Dark Mode"
+        title="SmartAlgo Obsidian Dark Mode"
         className={`inline-flex items-center gap-1 rounded-md px-2 py-1 text-[11px] font-medium transition-all whitespace-nowrap shrink-0 ${
           isDark
-            ? 'bg-gradient-to-b from-blue-500 via-indigo-600 to-violet-600 text-white shadow-[inset_0_1px_0_rgba(255,255,255,0.45),0_4px_12px_-3px_rgba(79,70,229,0.65)]'
+            ? 'bg-gradient-to-r from-violet-600 via-purple-600 to-fuchsia-600 text-white shadow-[inset_0_1px_0_rgba(255,255,255,0.45),0_4px_12px_-3px_rgba(168,85,247,0.65)]'
             : 'text-slate-600 hover:text-slate-900'
         }`}
       >
@@ -36,10 +36,10 @@ export const ThemeToggle: React.FC<ThemeToggleProps> = ({ compact = false }) => 
         onClick={() => setTheme('light')}
         aria-pressed={!isDark}
         aria-label="White mode"
-        title="Glossy Vibrant White Mode"
+        title="SmartAlgo Pearl White Mode"
         className={`inline-flex items-center gap-1 rounded-md px-2 py-1 text-[11px] font-medium transition-all whitespace-nowrap shrink-0 ${
           !isDark
-            ? 'bg-gradient-to-b from-amber-400 via-orange-500 to-rose-500 text-white shadow-[inset_0_1px_0_rgba(255,255,255,0.55),0_4px_12px_-3px_rgba(245,158,11,0.55)]'
+            ? 'bg-gradient-to-r from-amber-500 via-orange-500 to-rose-500 text-white shadow-[inset_0_1px_0_rgba(255,255,255,0.55),0_4px_12px_-3px_rgba(245,158,11,0.55)]'
             : 'text-slate-300 hover:text-white'
         }`}
       >

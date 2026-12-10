@@ -2,8 +2,10 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
   buildEquityDiagramGeometry,
+  buildOrb30mComparisonPdfDoc,
   buildStrategyDetailsSummary,
   formatPdfINR,
+  ORB30M_COMPARISON_DATA,
   sanitizePdfText,
 } from './pdfReport';
 
@@ -21,7 +23,7 @@ test('sanitizePdfText replaces Rupee, arrows, dots, and comparison symbols with 
   );
 });
 
-test('buildStrategyDetailsSummary produces complete ASCII strategy details for Playbook 5M, ORB_30M, and Renko', () => {
+test('buildStrategyDetailsSummary produces complete ASCII strategy details for Playbook 5M, ORB_30M, and Breakout Bot', () => {
   const pb = buildStrategyDetailsSummary({
     slug: 'ema9_ema20_vwap_rsi_5m',
     name: 'EMA 9/20 + VWAP + RSI (5M)',
@@ -56,22 +58,23 @@ test('buildStrategyDetailsSummary produces complete ASCII strategy details for P
     timeframe: '5m',
     lots: 2,
     target_pts: 30,
-    sl_pts: 0,
+    sl_pts: 20,
     strike_mode: 'ITM1_915',
   });
-  assert.match(orb30.rows[2].value, /Target \+30 pts \| SL Breakout Candle Low \| Trail @\+24->Peak-12/);
+  assert.match(orb30.rows[2].value, /Target \+30 pts \| SL -20 pts \| Trail @\+26->Peak-12/);
 
-  const renko = buildStrategyDetailsSummary({
-    slug: 'renko_atr_5m',
-    name: 'Renko_ATR_5M',
+  const breakout = buildStrategyDetailsSummary({
+    slug: 'nifty_breakout_bot',
+    name: 'NIFTY Breakout Bot',
     index_symbol: 'NIFTY',
     timeframe: '5m',
     lots: 2,
-    target_pts: 0,
-    sl_pts: 0,
+    target_pts: 20,
+    sl_pts: 10,
+    strike_mode: 'ITM1_930',
   });
-  assert.match(renko.rows[2].value, /ATR\(14\) \| 3G -> 4th Green Entry \| Exit on 1st Red block close/);
-  assert.match(renko.descriptionText, /continuous green blocks/);
+  assert.match(breakout.rows[0].value, /NIFTY \| 5M \| Both CE & PE \| ITM1 \(09:30 IST\) \| 2 lot\(s\) \(130 qty\)/);
+  assert.match(breakout.rows[2].value, /Target \+20 pts \| SL -10 pts/);
 
   const optPdh = buildStrategyDetailsSummary({
     slug: 'option_pdh_pdl_pullback',
@@ -114,3 +117,16 @@ test('buildEquityDiagramGeometry scales equity line and drawdown bars within plo
   assert.ok(geom.drawdownBars[0].h > 0);
   assert.ok(geom.zeroY >= 10 && geom.zeroY <= 60);
 });
+
+test('buildOrb30mComparisonPdfDoc creates a valid PDF with 3M and 1M SL comparison tables', () => {
+  assert.equal(ORB30M_COMPARISON_DATA['3M'].length, 8);
+  assert.equal(ORB30M_COMPARISON_DATA['1M'].length, 8);
+  const winner3m = ORB30M_COMPARISON_DATA['3M'].find((r) => r.winner);
+  assert.ok(winner3m && winner3m.netPnl === 41080);
+
+  const doc = buildOrb30mComparisonPdfDoc();
+  assert.equal(doc.getNumberOfPages(), 1);
+  const buf = doc.output('arraybuffer');
+  assert.ok(buf.byteLength > 10000);
+});
+

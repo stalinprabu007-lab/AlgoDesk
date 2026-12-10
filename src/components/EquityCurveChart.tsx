@@ -25,10 +25,10 @@ export const EquityCurveChart: React.FC<EquityCurveChartProps> = ({
   const gradId = useId();
   const { theme } = useTheme();
   const isDark = theme === 'dark';
-  const strokeAccent = accentColor || (isDark ? '#34D399' : '#059669');
-  const gridStroke = isDark ? 'rgba(134, 173, 230, 0.14)' : 'rgba(59, 130, 246, 0.16)';
-  const ddRuleStroke = isDark ? 'rgba(134, 173, 230, 0.22)' : 'rgba(59, 130, 246, 0.25)';
-  const labelFill = isDark ? '#8FA7C9' : '#475569';
+  const strokeAccent = accentColor || (isDark ? '#A855F7' : '#7C3AED');
+  const gridStroke = isDark ? 'rgba(196, 181, 253, 0.14)' : 'rgba(124, 58, 237, 0.14)';
+  const ddRuleStroke = isDark ? 'rgba(196, 181, 253, 0.22)' : 'rgba(124, 58, 237, 0.25)';
+  const labelFill = isDark ? '#A7A3B8' : '#475569';
 
   if (points.length === 0) {
     return (
@@ -85,7 +85,7 @@ export const EquityCurveChart: React.FC<EquityCurveChartProps> = ({
               textAnchor="end"
               fill={labelFill}
               fontSize="10"
-              fontFamily="Roboto Mono, monospace"
+              fontFamily="JetBrains Mono, monospace"
             >
               {formatCompactINR(val)}
             </text>
@@ -105,7 +105,7 @@ export const EquityCurveChart: React.FC<EquityCurveChartProps> = ({
             textAnchor="end"
             fill={labelFill}
             fontSize="9.5"
-            fontFamily="Roboto Mono, monospace"
+            fontFamily="JetBrains Mono, monospace"
           >
             DD
           </text>

@@ -147,14 +147,14 @@ export const OrderTicketModal: React.FC<OrderTicketModalProps> = ({
   };
 
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/45 dark:bg-[#020612]/80 backdrop-blur-sm p-4">
+    <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/45 dark:bg-[#05040A]/80 backdrop-blur-sm p-4">
       <div
         role="dialog"
         aria-modal="true"
         aria-labelledby="order-ticket-title"
-        className="glass-panel w-full max-w-xl rounded-xl text-slate-900 dark:text-[#EDF4FF]"
+        className="glass-panel w-full max-w-xl rounded-xl text-[#18132B] dark:text-white"
       >
-        <div className="flex items-center justify-between border-b border-blue-500/15 dark:border-slate-400/15 px-5 py-4">
+        <div className="flex items-center justify-between border-b border-violet-500/15 dark:border-violet-300/15 px-5 py-4">
           <div>
             <h2 id="order-ticket-title" className="text-base font-semibold text-slate-900 dark:text-white">
               Order Execution Ticket
@@ -193,13 +193,13 @@ export const OrderTicketModal: React.FC<OrderTicketModalProps> = ({
               <label className="mb-1.5 block text-[11px] font-medium uppercase tracking-wider text-slate-500 dark:text-slate-400">
                 Execution Mode
               </label>
-              <div className="grid grid-cols-2 gap-1 rounded-lg border border-blue-500/15 bg-slate-100/85 dark:border-slate-400/15 dark:bg-[#050C1B]/75 p-1">
+              <div className="grid grid-cols-2 gap-1 rounded-lg border border-violet-500/15 bg-slate-100/85 dark:border-violet-300/15 dark:bg-[#100D1B]/75 p-1">
                 <button
                   type="button"
                   onClick={() => setMode('PAPER')}
                   className={`rounded-md py-1.5 text-xs font-semibold transition-colors ${
                     mode === 'PAPER'
-                      ? 'vibrant-sky-btn'
+                      ? 'vibrant-violet-btn'
                       : 'text-slate-600 hover:text-slate-900 dark:text-slate-400 dark:hover:text-white'
                   }`}
                 >
@@ -230,13 +230,13 @@ export const OrderTicketModal: React.FC<OrderTicketModalProps> = ({
                   onChange={(e) => setBrokerCode(e.target.value as 'zerodha' | 'dhan' | 'angelone')}
                   className="glass-input w-full rounded-lg px-3 py-2 text-xs font-medium text-slate-900 dark:text-white"
                 >
-                  <option value="angelone" className="bg-white text-slate-900 dark:bg-[#070E20] dark:text-white">
+                  <option value="angelone" className="bg-white text-slate-900 dark:bg-[#141022] dark:text-white">
                     Angel One SmartAPI {connectedBrokers.some((b) => b.broker_code === 'angelone') ? '(Connected)' : '(Disconnected)'}
                   </option>
-                  <option value="zerodha" className="bg-white text-slate-900 dark:bg-[#070E20] dark:text-white">
+                  <option value="zerodha" className="bg-white text-slate-900 dark:bg-[#141022] dark:text-white">
                     Zerodha Kite {connectedBrokers.some((b) => b.broker_code === 'zerodha') ? '(Connected)' : '(Disconnected)'}
                   </option>
-                  <option value="dhan" className="bg-white text-slate-900 dark:bg-[#070E20] dark:text-white">
+                  <option value="dhan" className="bg-white text-slate-900 dark:bg-[#141022] dark:text-white">
                     Dhan HQ v2 {connectedBrokers.some((b) => b.broker_code === 'dhan') ? '(Connected)' : '(Disconnected)'}
                   </option>
                 </select>
@@ -265,8 +265,8 @@ export const OrderTicketModal: React.FC<OrderTicketModalProps> = ({
                 onChange={(e) => setIndexSymbol(e.target.value as 'NIFTY' | 'SENSEX')}
                 className="glass-input w-full rounded-lg px-3 py-2 text-xs font-medium text-slate-900 dark:text-white"
               >
-                <option value="NIFTY" className="bg-white text-slate-900 dark:bg-[#070E20] dark:text-white">NIFTY (Lot 65)</option>
-                <option value="SENSEX" className="bg-white text-slate-900 dark:bg-[#070E20] dark:text-white">SENSEX (Lot 20)</option>
+                <option value="NIFTY" className="bg-white text-slate-900 dark:bg-[#141022] dark:text-white">NIFTY (Lot 65)</option>
+                <option value="SENSEX" className="bg-white text-slate-900 dark:bg-[#141022] dark:text-white">SENSEX (Lot 20)</option>
               </select>
             </div>
 
@@ -288,7 +288,7 @@ export const OrderTicketModal: React.FC<OrderTicketModalProps> = ({
                   if (r.is_itm1_ce) tags.push('ITM1 CE');
                   if (r.is_itm1_pe) tags.push('ITM1 PE');
                   return (
-                    <option key={r.strike} value={r.strike} className="bg-white text-slate-900 dark:bg-[#070E20] dark:text-white">
+                    <option key={r.strike} value={r.strike} className="bg-white text-slate-900 dark:bg-[#141022] dark:text-white">
                       {r.strike} {tags.length ? `(${tags.join(' · ')})` : ''}
                     </option>
                   );
@@ -300,7 +300,7 @@ export const OrderTicketModal: React.FC<OrderTicketModalProps> = ({
               <label className="mb-1.5 block text-[11px] font-medium uppercase tracking-wider text-slate-500 dark:text-slate-400">
                 Option Type
               </label>
-              <div className="grid grid-cols-2 gap-1 rounded-lg border border-blue-500/15 bg-slate-100/85 dark:border-slate-400/15 dark:bg-[#050C1B]/75 p-1">
+              <div className="grid grid-cols-2 gap-1 rounded-lg border border-violet-500/15 bg-slate-100/85 dark:border-violet-300/15 dark:bg-[#100D1B]/75 p-1">
                 <button
                   type="button"
                   onClick={() => setOptionType('CE')}
@@ -329,7 +329,7 @@ export const OrderTicketModal: React.FC<OrderTicketModalProps> = ({
 
           {/* Live Option Quote & Greeks Strip */}
           {activeOption && (
-            <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-blue-500/15 bg-slate-100/85 dark:border-slate-400/12 dark:bg-[#050C1B]/70 px-3.5 py-2.5 font-mono text-xs tabular-nums">
+            <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-violet-500/15 bg-slate-100/85 dark:border-violet-300/15 dark:bg-[#100D1B]/75 px-3.5 py-2.5 font-mono text-xs tabular-nums">
               <div>
                 <span className="text-slate-500 dark:text-slate-400">Live LTP </span>
                 <span className="font-semibold text-emerald-600 dark:text-emerald-300">₹{activeOption.price.toFixed(2)}</span>
@@ -367,9 +367,9 @@ export const OrderTicketModal: React.FC<OrderTicketModalProps> = ({
                 onChange={(e) => setOrderType(e.target.value as 'MARKET' | 'LIMIT' | 'SL-M')}
                 className="glass-input w-full rounded-lg px-3 py-2 text-xs font-medium text-slate-900 dark:text-white"
               >
-                <option value="MARKET" className="bg-white text-slate-900 dark:bg-[#070E20] dark:text-white">MARKET</option>
-                <option value="LIMIT" className="bg-white text-slate-900 dark:bg-[#070E20] dark:text-white">LIMIT</option>
-                <option value="SL-M" className="bg-white text-slate-900 dark:bg-[#070E20] dark:text-white">SL-M</option>
+                <option value="MARKET" className="bg-white text-slate-900 dark:bg-[#141022] dark:text-white">MARKET</option>
+                <option value="LIMIT" className="bg-white text-slate-900 dark:bg-[#141022] dark:text-white">LIMIT</option>
+                <option value="SL-M" className="bg-white text-slate-900 dark:bg-[#141022] dark:text-white">SL-M</option>
               </select>
             </div>
 
@@ -395,7 +395,7 @@ export const OrderTicketModal: React.FC<OrderTicketModalProps> = ({
               <span className="text-[11px] font-medium uppercase tracking-wider text-slate-500 dark:text-slate-400">
                 Bracket &amp; Price Settings
               </span>
-              <div className="flex items-center rounded border border-blue-500/15 bg-slate-100/85 dark:border-slate-400/15 dark:bg-[#050C1B]/75 p-0.5 font-mono text-[10px]">
+              <div className="flex items-center rounded border border-violet-500/15 bg-slate-100/85 dark:border-violet-300/15 dark:bg-[#100D1B]/75 p-0.5 font-mono text-[10px]">
                 <button
                   type="button"
                   onClick={() => {
@@ -546,11 +546,11 @@ export const OrderTicketModal: React.FC<OrderTicketModalProps> = ({
             </div>
           )}
 
-          <div className="flex items-center justify-end gap-3 border-t border-blue-500/15 dark:border-slate-400/15 pt-4">
+          <div className="flex items-center justify-end gap-3 border-t border-violet-500/15 dark:border-violet-300/15 pt-4">
             <button
               type="button"
               onClick={onClose}
-              className="rounded-lg border border-slate-300 bg-white/85 px-4 py-2 text-xs font-medium text-slate-700 shadow-xs hover:border-emerald-500/45 hover:text-slate-900 dark:border-slate-400/20 dark:bg-slate-900/50 dark:text-slate-300 dark:shadow-none dark:hover:text-white"
+              className="rounded-lg border border-slate-300 bg-white/85 px-4 py-2 text-xs font-medium text-slate-700 shadow-xs hover:border-violet-500/45 hover:text-slate-900 dark:border-violet-300/20 dark:bg-[#141022]/75 dark:text-slate-300 dark:shadow-none dark:hover:text-white"
             >
               Cancel
             </button>
