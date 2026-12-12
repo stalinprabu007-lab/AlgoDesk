@@ -552,7 +552,7 @@ def evaluate_signal(option_candles, indicators, params):
             finally:
                 conn.close()
 
-    def test_legacy_renko_strategies_removed_while_preserving_positions_history(self):
+    def test_legacy_renko_and_deleted_strategies_purge_records_and_reports(self):
         orig_db = db.DB_PATH
         with tempfile.TemporaryDirectory() as tmp:
             db.DB_PATH = os.path.join(tmp, "legacy_cleanup.db")
@@ -580,13 +580,20 @@ def evaluate_signal(option_candles, indicators, params):
                         "INSERT INTO strategies (user_id, slug, name, index_symbol, filename, description, mode, lots, timeframe, created_at, updated_at) VALUES (?, ?, ?, 'NIFTY', ?, 'legacy', 'PAPER', 2, '5m', ?, ?)",
                         (uid, legacy_slug, legacy_slug, f"{legacy_slug}.py", ts_now, ts_now),
                     )
-                # Preserve past trade history for removed Renko strategies
+                # Seed legacy Renko trade, active ORB trade, and a deleted custom strategy trade
                 conn.execute(
                     """
                     INSERT INTO positions
                     (user_id, strategy_slug, broker_code, mode, contract_symbol, index_symbol, strike, option_type, qty, entry_price, target_price, sl_price, ltp, entry_time, exit_price, exit_time, exit_reason, realized_pnl, status, session_date, created_at)
-                    VALUES (?, 'renko_3_10_block_size', 'paper', 'PAPER', 'NIFTY 25950 PE', 'NIFTY', 25950, 'PE', 130, 182.31, 0.0, 0.0, 204.33, '10:06', 204.33, '10:35', 'TARGET', 2863.0, 'CLOSED', '2026-12-08', ?)
+                    VALUES
+                    (?, 'renko_3_10_block_size', 'paper', 'PAPER', 'NIFTY 25950 PE', 'NIFTY', 25950, 'PE', 130, 182.31, 0.0, 0.0, 204.33, '10:06', 204.33, '10:35', 'TARGET', 2863.0, 'CLOSED', '2026-12-08', ?),
+                    (?, 'orb_30m', 'paper', 'PAPER', 'NIFTY 25900 CE', 'NIFTY', 25900, 'CE', 130, 180.0, 210.0, 160.0, 210.0, '09:50', 210.0, '10:30', 'TARGET', 3840.0, 'CLOSED', '2026-12-08', ?),
+                    (?, 'removed_custom_bot', 'paper', 'PAPER', 'NIFTY 25800 CE', 'NIFTY', 25800, 'CE', 65, 150.0, 170.0, 140.0, 170.0, '10:00', 170.0, '10:15', 'TARGET', 1200.0, 'CLOSED', '2026-12-08', ?)
                     """,
+                    (uid, ts_now, uid, ts_now, uid, ts_now),
+                )
+                conn.execute(
+                    "INSERT INTO deleted_strategies (user_id, slug, deleted_at) VALUES (?, 'removed_custom_bot', ?)",
                     (uid, ts_now),
                 )
                 conn.execute(
@@ -625,10 +632,8 @@ def evaluate_signal(option_candles, indicators, params):
                 sched = conn.execute("SELECT strategy_slugs_json FROM schedules WHERE user_id = ?", (uid,)).fetchone()
                 self.assertEqual(json.loads(sched["strategy_slugs_json"]), ["orb_30m"])
 
-                hist = conn.execute("SELECT strategy_slug, realized_pnl FROM positions WHERE user_id = ?", (uid,)).fetchall()
-                self.assertEqual(len(hist), 1)
-                self.assertEqual(hist[0]["strategy_slug"], "renko_3_10_block_size")
-                self.assertEqual(hist[0]["realized_pnl"], 2863.0)
+                hist = [r["strategy_slug"] for r in conn.execute("SELECT strategy_slug FROM positions WHERE user_id = ?", (uid,)).fetchall()]
+                self.assertEqual(hist, ["orb_30m"])
             finally:
                 conn.close()
                 db.DB_PATH = orig_db
@@ -3786,15 +3791,18 @@ def evaluate_signal(option_candles, indicators, params):
                     st_pnl, pnl = get_json("/api/analytics/pnl")
                     self.assertEqual(st_pnl, 200)
                     self.assertEqual(pnl["session_date"], today_str)
-                    # P&L tab receives all 4 past & current positions, including archived Renko historical rows
-                    self.assertEqual(len(pnl["all_positions"]), 4)
-                    self.assertTrue(any(p["strategy_slug"] == "renko_3_10_block_size" for p in pnl["all_positions"]))
+                    # P&L tab keeps all past & current active-strategy positions, but NEVER shows removed Renko/archived reports or records
+                    self.assertEqual(len(pnl["all_positions"]), 3)
+                    self.assertFalse(any(p["strategy_slug"] == "renko_3_10_block_size" for p in pnl["all_positions"]))
                     self.assertTrue(any(p["session_date"] == "2026-12-08" for p in pnl["all_positions"]))
                     self.assertTrue(any(p["session_date"] == today_str for p in pnl["all_positions"]))
-                    arch_rep = next((r for r in pnl["strategy_reports"] if r["slug"] == "renko_3_10_block_size"), None)
-                    self.assertIsNotNone(arch_rep)
-                    self.assertEqual(arch_rep["mode"], "ARCHIVED")
-                    self.assertEqual(len(arch_rep["trades"]), 1)
+                    self.assertIsNone(next((r for r in pnl["strategy_reports"] if r["slug"] == "renko_3_10_block_size"), None))
+                    self.assertFalse(any(r.get("mode") == "ARCHIVED" for r in pnl["strategy_reports"]))
+
+                    with self.assertRaises(urllib.error.HTTPError) as rep_ctx:
+                        get_json("/api/strategies/renko_3_10_block_size/report")
+                    self.assertEqual(rep_ctx.exception.code, 404)
+                    rep_ctx.exception.close()
                 finally:
                     srv.shutdown()
                     srv.server_close()

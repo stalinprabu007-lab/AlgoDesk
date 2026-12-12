@@ -1939,6 +1939,7 @@ class RequestHandler(BaseHTTPRequestHandler):
                     user_fresh["auto_engine_enabled"] = bool(user_fresh.get("auto_engine_enabled", 0))
                     positions = [dict(r) for r in conn.execute("SELECT * FROM positions WHERE user_id = ? ORDER BY id DESC", (user_id,)).fetchall()]
                     strategies = [dict(r) for r in conn.execute("SELECT * FROM strategies WHERE user_id = ? ORDER BY id ASC", (user_id,)).fetchall()]
+                    active_slugs_dash = {s["slug"] for s in strategies} | {"manual"}
                     logs = [dict(r) for r in conn.execute("SELECT * FROM logs WHERE user_id = ? ORDER BY id DESC LIMIT 30", (user_id,)).fetchall()]
                     primary_broker = conn.execute(
                         "SELECT broker_code, display_name, status, client_id, feed_latency_ms, margin_available, margin_used FROM broker_connections WHERE user_id = ? ORDER BY status = 'CONNECTED' DESC, is_primary DESC LIMIT 1",
@@ -1946,7 +1947,12 @@ class RequestHandler(BaseHTTPRequestHandler):
                     ).fetchone()
 
                     today = db.now_ist().strftime("%Y-%m-%d")
-                    valid_positions = [p for p in positions if str(p.get("exit_reason") or "").upper() != "WEEKEND_VOID"]
+                    valid_positions = [
+                        p
+                        for p in positions
+                        if str(p.get("exit_reason") or "").upper() != "WEEKEND_VOID"
+                        and str(p.get("strategy_slug") or "manual") in active_slugs_dash
+                    ]
                     live_pnl = 0.0
                     live_realized = 0.0
                     paper_pnl = 0.0
@@ -2147,13 +2153,15 @@ class RequestHandler(BaseHTTPRequestHandler):
                 try:
                     _mark_to_market_paper_positions(conn, user_id)
                     conn.commit()
+                    strategies = [dict(r) for r in conn.execute("SELECT * FROM strategies WHERE user_id = ? ORDER BY id ASC", (user_id,)).fetchall()]
+                    strat_names = {s["slug"]: s for s in strategies}
+                    allowed_slugs = set(strat_names.keys()) | {"manual"}
                     all_raw_positions = [
                         dict(r)
                         for r in conn.execute("SELECT * FROM positions WHERE user_id = ? ORDER BY id ASC", (user_id,)).fetchall()
                         if str(r["exit_reason"] or "").upper() != "WEEKEND_VOID"
+                        and str(r["strategy_slug"] or "manual") in allowed_slugs
                     ]
-                    strategies = [dict(r) for r in conn.execute("SELECT * FROM strategies WHERE user_id = ? ORDER BY id ASC", (user_id,)).fetchall()]
-                    strat_names = {s["slug"]: s for s in strategies}
 
                     today = db.now_ist().strftime("%Y-%m-%d")
                     week_start = (db.now_ist() - market_data.timedelta(days=db.now_ist().weekday())).strftime("%Y-%m-%d")
@@ -2198,35 +2206,18 @@ class RequestHandler(BaseHTTPRequestHandler):
                     chg_stamp = 0.0
                     chg_gst = 0.0
 
-                    archived_meta_map = {
-                        "manual": {"name": "Manual Orders", "timeframe": "5m", "lots": 1},
-                        "renko_3_blocks_15m": {"name": "Renko 3 Blocks 15M (Archived)", "timeframe": "15m", "lots": 2},
-                        "renko_2_blocks_15m": {"name": "Renko 2 Blocks 15M (Archived)", "timeframe": "15m", "lots": 2},
-                        "renko_3_10_block_size": {"name": "Renko_3_10-Block Size (Archived)", "timeframe": "5m", "lots": 2},
-                        "renko_2_10_block_size": {"name": "Renko_2_10-Block Size (Archived)", "timeframe": "5m", "lots": 2},
-                        "renko_atr_5m": {"name": "Renko_ATR_5M (Archived)", "timeframe": "5m", "lots": 2},
-                        "sensex_renko_5_10_block_size": {"name": "SENSEX_Renko_5_10-Block Size (Archived)", "timeframe": "5m", "lots": 2},
-                        "pdc_renko_atr_5m": {"name": "PDC_Renko_ATR_5M (Archived)", "timeframe": "5m", "lots": 2},
-                        "sensex_pdc_renko_atr_5m": {"name": "SENSEX_PDC_Renko_ATR_5M (Archived)", "timeframe": "5m", "lots": 2},
-                    }
-                    archived_strats: dict[str, dict] = {}
-                    for p in positions:
-                        pslug = str(p.get("strategy_slug") or "manual")
-                        if pslug not in strat_names and pslug not in archived_strats:
-                            preset = archived_meta_map.get(pslug)
-                            nice_name = preset["name"] if preset else (
-                                f"{pslug.replace('_', ' ').title()} (Archived)" if pslug != "manual" else "Manual Orders"
-                            )
-                            archived_strats[pslug] = {
-                                "slug": pslug,
-                                "name": nice_name,
-                                "index_symbol": p.get("index_symbol") or ("SENSEX" if "sensex" in pslug else "NIFTY"),
-                                "timeframe": preset["timeframe"] if preset else ("15m" if "15m" in pslug else "5m"),
-                                "mode": "PAPER" if pslug == "manual" else "ARCHIVED",
-                                "apply_on": "BOTH",
-                                "lots": preset["lots"] if preset else 1,
-                            }
-                            strat_names[pslug] = archived_strats[pslug]
+                    manual_strat_meta: dict | None = None
+                    if any(str(p.get("strategy_slug") or "") == "manual" for p in positions):
+                        manual_strat_meta = {
+                            "slug": "manual",
+                            "name": "Manual Orders",
+                            "index_symbol": "NIFTY",
+                            "timeframe": "5m",
+                            "mode": "PAPER",
+                            "apply_on": "BOTH",
+                            "lots": 1,
+                        }
+                        strat_names["manual"] = manual_strat_meta
 
                     for p in positions:
                         p_side = _pos_side(p)
@@ -2271,8 +2262,8 @@ class RequestHandler(BaseHTTPRequestHandler):
                     strat_breakdown.sort(key=lambda x: x["pnl"], reverse=True)
 
                     strategy_reports = [_compute_strategy_report(s, positions, today) for s in strategies]
-                    for arch_slug in sorted(archived_strats.keys()):
-                        strategy_reports.append(_compute_strategy_report(archived_strats[arch_slug], positions, today))
+                    if manual_strat_meta is not None:
+                        strategy_reports.append(_compute_strategy_report(manual_strat_meta, positions, today))
 
                     all_positions = list(reversed(positions))
 
@@ -2318,25 +2309,14 @@ class RequestHandler(BaseHTTPRequestHandler):
                     _mark_to_market_paper_positions(conn, user_id)
                     conn.commit()
                     strat = conn.execute("SELECT * FROM strategies WHERE user_id = ? AND slug = ?", (user_id, slug)).fetchone()
-                    positions = [dict(r) for r in conn.execute("SELECT * FROM positions WHERE user_id = ? AND strategy_slug = ? ORDER BY id ASC", (user_id, slug)).fetchall()]
-                    if not strat and slug != "manual" and not positions:
+                    if not strat and slug != "manual":
                         self._send_json(404, {"error": "Strategy not found"})
                         return
+                    positions = [dict(r) for r in conn.execute("SELECT * FROM positions WHERE user_id = ? AND strategy_slug = ? ORDER BY id ASC", (user_id, slug)).fetchall()]
                     if strat:
                         strat_dict = dict(strat)
-                    elif slug == "manual":
-                        strat_dict = {"slug": "manual", "name": "Manual Orders", "index_symbol": "NIFTY", "timeframe": "5m", "mode": "PAPER", "apply_on": "BOTH", "lots": 2}
                     else:
-                        first_pos = positions[0]
-                        strat_dict = {
-                            "slug": slug,
-                            "name": f"{slug.replace('_', ' ').title()} (Archived)",
-                            "index_symbol": first_pos.get("index_symbol") or ("SENSEX" if "sensex" in slug else "NIFTY"),
-                            "timeframe": "15m" if "15m" in slug else "5m",
-                            "mode": "ARCHIVED",
-                            "apply_on": "BOTH",
-                            "lots": 1,
-                        }
+                        strat_dict = {"slug": "manual", "name": "Manual Orders", "index_symbol": "NIFTY", "timeframe": "5m", "mode": "PAPER", "apply_on": "BOTH", "lots": 2}
                     today = db.now_ist().strftime("%Y-%m-%d")
                     self._send_json(200, {"report": _compute_strategy_report(strat_dict, positions, today)})
                 finally:
@@ -3234,11 +3214,13 @@ class RequestHandler(BaseHTTPRequestHandler):
                     if open_cnt_row and int(open_cnt_row["cnt"]) > 0:
                         raise ValueError(f"Close open positions for {st['name']} before deleting.")
                     conn.execute("DELETE FROM strategies WHERE user_id = ? AND slug = ?", (user_id, slug))
+                    conn.execute("DELETE FROM positions WHERE user_id = ? AND strategy_slug = ?", (user_id, slug))
+                    conn.execute("DELETE FROM orders WHERE user_id = ? AND strategy_slug = ?", (user_id, slug))
+                    conn.execute("DELETE FROM logs WHERE user_id = ? AND source = ?", (user_id, slug))
                     conn.execute(
                         "INSERT OR IGNORE INTO deleted_strategies (user_id, slug, deleted_at) VALUES (?, ?, ?)",
                         (user_id, slug, db.now_ist_iso()),
                     )
-                    db.add_log(conn, user_id, "INFO", slug, f"Deleted strategy {st['name']} ({slug})")
                     conn.commit()
                     self._send_json(200, {"ok": True, "slug": slug, "name": st["name"]})
                 finally:

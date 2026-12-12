@@ -879,6 +879,39 @@ def _migrate_strategies_schema_and_defaults(conn: sqlite3.Connection) -> None:
 
     placeholders = ",".join("?" for _ in LEGACY_DEFAULT_SLUGS)
     conn.execute(f"DELETE FROM strategies WHERE slug IN ({placeholders})", LEGACY_DEFAULT_SLUGS)
+    conn.execute(f"DELETE FROM positions WHERE strategy_slug IN ({placeholders})", LEGACY_DEFAULT_SLUGS)
+    conn.execute(f"DELETE FROM orders WHERE strategy_slug IN ({placeholders})", LEGACY_DEFAULT_SLUGS)
+    conn.execute(f"DELETE FROM logs WHERE source IN ({placeholders})", LEGACY_DEFAULT_SLUGS)
+    conn.execute(
+        """
+        DELETE FROM positions
+        WHERE strategy_slug != 'manual'
+          AND EXISTS (
+            SELECT 1 FROM deleted_strategies ds
+            WHERE ds.user_id = positions.user_id AND ds.slug = positions.strategy_slug
+          )
+        """
+    )
+    conn.execute(
+        """
+        DELETE FROM orders
+        WHERE strategy_slug != 'manual'
+          AND EXISTS (
+            SELECT 1 FROM deleted_strategies ds
+            WHERE ds.user_id = orders.user_id AND ds.slug = orders.strategy_slug
+          )
+        """
+    )
+    conn.execute(
+        """
+        DELETE FROM logs
+        WHERE source != 'manual'
+          AND EXISTS (
+            SELECT 1 FROM deleted_strategies ds
+            WHERE ds.user_id = logs.user_id AND ds.slug = logs.source
+          )
+        """
+    )
     conn.execute("UPDATE strategies SET max_trades_per_day = 2 WHERE max_trades_per_day > 2 OR max_trades_per_day < 1")
 
     def _norm_hhmm(raw: object) -> str:

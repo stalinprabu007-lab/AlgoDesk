@@ -1,11 +1,31 @@
 import React, { useEffect, useState } from 'react';
-import { Download, FileText, Play, BarChart3, ArrowUpRight, History } from 'lucide-react';
+import {
+  Download,
+  FileText,
+  Play,
+  BarChart3,
+  ArrowUpRight,
+  History,
+  CalendarDays,
+  ChevronLeft,
+  ChevronRight,
+  X,
+} from 'lucide-react';
 import { apiRequest } from '../api/client';
 import { PnlAnalyticsResponse, StrategyPerformanceReport } from '../types/trading';
-import { formatINR, formatSignedINR } from '../utils/formatting';
+import { formatCompactINR, formatINR, formatSignedINR } from '../utils/formatting';
 import { buildStrategyDetailsSummary, exportStrategyReportPdf } from '../utils/pdfReport';
 import { filterPnlPositions, PnlPositionScope } from '../utils/positionFilter';
+import {
+  buildCalendarStrategyOptions,
+  buildPnlCalendarMonth,
+  formatMonthLabel,
+  listAvailablePnlMonths,
+  paginateItems,
+  shiftMonthKey,
+} from '../utils/pnlCalendar';
 import { EquityCurveChart } from '../components/EquityCurveChart';
+import { PaginationControls } from '../components/PaginationControls';
 import { useTheme } from '../utils/ThemeContext';
 
 interface PnlPageProps {
@@ -23,6 +43,13 @@ export const PnlPage: React.FC<PnlPageProps> = ({ initialStrategySlug, onOpenBac
   const [posScope, setPosScope] = useState<PnlPositionScope>('ALL');
   const [posStrategyFilter, setPosStrategyFilter] = useState<string>('ALL');
   const [modeFilter, setModeFilter] = useState<'ALL' | 'LIVE' | 'PAPER'>('ALL');
+  const [calendarMonth, setCalendarMonth] = useState<string>('');
+  const [calendarViewMode, setCalendarViewMode] = useState<'PNL' | 'WL' | 'LIST'>('PNL');
+  const [selectedDateFilter, setSelectedDateFilter] = useState<string>('');
+  const [posPage, setPosPage] = useState<number>(1);
+  const [posPageSize, setPosPageSize] = useState<number>(10);
+  const [repPage, setRepPage] = useState<number>(1);
+  const [repPageSize, setRepPageSize] = useState<number>(10);
 
   useEffect(() => {
     setLoading(true);
@@ -33,9 +60,11 @@ export const PnlPage: React.FC<PnlPageProps> = ({ initialStrategySlug, onOpenBac
         const reports = res.strategy_reports || [];
         if (initialStrategySlug && reports.some((r) => r.slug === initialStrategySlug)) {
           setSelectedSlug(initialStrategySlug);
-        } else if (!selectedSlug && reports.length > 0) {
-          setSelectedSlug(reports[0].slug);
+        } else if (!selectedSlug || !reports.some((r) => r.slug === selectedSlug)) {
+          setSelectedSlug(reports[0]?.slug || '');
         }
+        const availMonths = listAvailablePnlMonths(res.all_positions || [], res.session_date);
+        setCalendarMonth((prev) => (prev && /^\d{4}-\d{2}$/.test(prev) ? prev : availMonths[0]));
       })
       .finally(() => setLoading(false));
   }, [modeFilter]);
@@ -45,6 +74,14 @@ export const PnlPage: React.FC<PnlPageProps> = ({ initialStrategySlug, onOpenBac
       setSelectedSlug(initialStrategySlug);
     }
   }, [initialStrategySlug]);
+
+  useEffect(() => {
+    setPosPage(1);
+  }, [posScope, posStrategyFilter, modeFilter, selectedDateFilter, posPageSize]);
+
+  useEffect(() => {
+    setRepPage(1);
+  }, [selectedSlug, modeFilter, repPageSize]);
 
   const reports = data?.strategy_reports || [];
   const selectedReport = reports.find((r) => r.slug === selectedSlug) || reports[0] || fallbackReport;
@@ -104,18 +141,54 @@ export const PnlPage: React.FC<PnlPageProps> = ({ initialStrategySlug, onOpenBac
     PAST: filterPnlPositions(allPositions, 'PAST', data?.session_date).length,
     TODAY: filterPnlPositions(allPositions, 'TODAY', data?.session_date).length,
   };
-  const scopedPositions = filterPnlPositions(allPositions, posScope, data?.session_date).filter((p) =>
+  const strategyFilteredPositions = allPositions.filter((p) =>
     posStrategyFilter === 'ALL' ? true : p.strategy_slug === posStrategyFilter
   );
-  const positionStrategies = Array.from(
-    new Map(
-      allPositions.map((p) => [
-        p.strategy_slug,
-        { slug: p.strategy_slug, name: p.strategy_name || p.strategy_slug },
-      ])
-    ).values()
+  const scopedPositions = filterPnlPositions(strategyFilteredPositions, posScope, data?.session_date).filter((p) =>
+    selectedDateFilter ? p.session_date === selectedDateFilter : true
   );
-  const activeSlugSet = new Set(reports.filter((r) => r.mode !== 'ARCHIVED').map((r) => r.slug));
+  const paginatedPositions = paginateItems(scopedPositions, posPage, posPageSize);
+
+  const availableMonths = listAvailablePnlMonths(strategyFilteredPositions, data?.session_date);
+  const activeMonthKey =
+    calendarMonth && /^\d{4}-\d{2}$/.test(calendarMonth) ? calendarMonth : availableMonths[0];
+  const monthOptions = Array.from(new Set([activeMonthKey, ...availableMonths])).sort((a, b) =>
+    b.localeCompare(a)
+  );
+  const calendarData = buildPnlCalendarMonth(activeMonthKey, strategyFilteredPositions);
+
+  const calendarStrategyOptions = buildCalendarStrategyOptions(reports, allPositions);
+  const activeCalendarStrategy =
+    posStrategyFilter === 'ALL'
+      ? null
+      : calendarStrategyOptions.find((opt) => opt.slug === posStrategyFilter) || null;
+
+  const handleStrategyFilterChange = (nextSlug: string) => {
+    setPosStrategyFilter(nextSlug);
+    if (nextSlug !== 'ALL' && reports.some((r) => r.slug === nextSlug)) {
+      setSelectedSlug(nextSlug);
+    }
+    if (selectedDateFilter) {
+      const hasMatchOnDate = allPositions.some(
+        (p) =>
+          p.session_date === selectedDateFilter &&
+          (nextSlug === 'ALL' || p.strategy_slug === nextSlug)
+      );
+      if (!hasMatchOnDate) {
+        setSelectedDateFilter('');
+      }
+    }
+  };
+
+  const selectedDayTrades = selectedDateFilter
+    ? strategyFilteredPositions.filter((p) => p.session_date === selectedDateFilter)
+    : [];
+  const selectedDayNetPnl = Math.round(
+    selectedDayTrades.reduce((acc, p) => acc + Number(p.pnl || 0), 0) * 100
+  ) / 100;
+  const selectedDayWins = selectedDayTrades.filter((p) => p.status !== 'OPEN' && p.pnl > 0).length;
+  const selectedDayLosses = selectedDayTrades.filter((p) => p.status !== 'OPEN' && p.pnl < 0).length;
+  const activeCalendarDays = calendarData.days.filter((d) => d.trades > 0);
 
   return (
     <div className="space-y-6">
@@ -238,7 +311,422 @@ export const PnlPage: React.FC<PnlPageProps> = ({ initialStrategySlug, onOpenBac
         </div>
       </div>
 
-      {/* Past & Current Positions Ledger (full history including archived strategies) */}
+      {/* Monthly P&L Calendar View */}
+      <div className="glass-panel rounded-xl p-5" data-testid="pnl-calendar-view">
+        <div className="mb-4 flex flex-wrap items-center justify-between gap-3 border-b border-violet-500/18 pb-3 dark:border-violet-300/15">
+          <div className="flex items-center gap-2">
+            <CalendarDays className="h-4 w-4 text-violet-600 dark:text-violet-300" />
+            <div>
+              <h2 className="text-sm font-semibold text-slate-900 dark:text-white">
+                P&amp;L Calendar View · {calendarData.label}
+                {activeCalendarStrategy ? ` · ${activeCalendarStrategy.name}` : ''}
+              </h2>
+              <p className="text-[11px] text-slate-500 dark:text-slate-400">
+                Select any strategy and switch views to inspect daily P&amp;L, win/loss stats, and session trades.
+              </p>
+            </div>
+          </div>
+
+          <div className="flex flex-wrap items-center gap-2.5">
+            <select
+              aria-label="Select strategy for P&L calendar"
+              value={posStrategyFilter}
+              onChange={(e) => handleStrategyFilterChange(e.target.value)}
+              className="glass-input rounded-md px-2.5 py-1.5 text-xs font-medium text-slate-900 dark:text-white"
+            >
+              <option value="ALL" className="bg-white text-[#18132B] dark:bg-[#141022] dark:text-white">
+                All Strategies ({calendarStrategyOptions.length})
+              </option>
+              {calendarStrategyOptions.map((opt) => (
+                <option key={opt.slug} value={opt.slug} className="bg-white text-[#18132B] dark:bg-[#141022] dark:text-white">
+                  {opt.name}
+                  {opt.indexSymbol ? ` · ${opt.indexSymbol}` : ''} ({opt.tradeCount}T)
+                </option>
+              ))}
+            </select>
+
+            <div
+              role="group"
+              aria-label="Calendar cell view option"
+              className="flex items-center gap-0.5 rounded-lg border border-violet-500/18 bg-violet-50/75 p-0.5 font-mono dark:border-violet-300/15 dark:bg-[#100D1B]/75"
+            >
+              {([
+                { id: 'PNL', label: 'Net P&L' },
+                { id: 'WL', label: 'Win / Loss' },
+                { id: 'LIST', label: 'Daily List' },
+              ] as const).map((viewOpt) => (
+                <button
+                  key={viewOpt.id}
+                  type="button"
+                  aria-pressed={calendarViewMode === viewOpt.id}
+                  onClick={() => setCalendarViewMode(viewOpt.id)}
+                  className={`rounded-md px-2.5 py-1 text-[11px] font-semibold transition-colors whitespace-nowrap shrink-0 ${
+                    calendarViewMode === viewOpt.id
+                      ? 'mint-gloss-btn'
+                      : 'text-slate-600 hover:text-slate-900 dark:text-slate-400 dark:hover:text-slate-200'
+                  }`}
+                >
+                  {viewOpt.label}
+                </button>
+              ))}
+            </div>
+
+            <div className="flex flex-wrap items-center gap-2.5 rounded-lg border border-violet-500/18 bg-violet-50/75 px-3 py-1.5 font-mono text-[11px] tabular-nums dark:border-violet-300/12 dark:bg-[#100D1B]/72">
+              <div>
+                <span className="text-slate-500 dark:text-slate-400">Month Net: </span>
+                <span
+                  className={`font-bold ${
+                    calendarData.monthPnl > 0
+                      ? 'text-emerald-600 dark:text-emerald-300'
+                      : calendarData.monthPnl < 0
+                      ? 'text-rose-600 dark:text-rose-400'
+                      : 'text-slate-900 dark:text-white'
+                  }`}
+                >
+                  {formatSignedINR(calendarData.monthPnl)}
+                </span>
+              </div>
+              <span className="text-slate-400 dark:text-slate-600">·</span>
+              <div>
+                <span className="font-semibold text-emerald-600 dark:text-emerald-300">{calendarData.greenDays}G</span>
+                <span className="mx-1 text-slate-400">/</span>
+                <span className="font-semibold text-rose-600 dark:text-rose-400">{calendarData.redDays}R</span>
+                <span className="ml-1 text-slate-500 dark:text-slate-400">({calendarData.totalTrades} trades)</span>
+              </div>
+            </div>
+
+            <div className="flex items-center gap-1">
+              <button
+                type="button"
+                aria-label="Previous month"
+                onClick={() => setCalendarMonth(shiftMonthKey(activeMonthKey, -1))}
+                className="rounded-md border border-violet-300/70 bg-white/85 p-1.5 text-slate-700 hover:border-violet-500/50 hover:text-violet-700 dark:border-violet-300/20 dark:bg-[#141022]/75 dark:text-slate-200 dark:hover:border-violet-400/45 dark:hover:text-violet-200"
+              >
+                <ChevronLeft className="h-3.5 w-3.5" />
+              </button>
+
+              <select
+                aria-label="Select calendar month"
+                value={activeMonthKey}
+                onChange={(e) => setCalendarMonth(e.target.value)}
+                className="glass-input rounded-md px-2.5 py-1.5 font-mono text-xs font-medium text-slate-900 dark:text-white"
+              >
+                {monthOptions.map((mk) => (
+                  <option key={mk} value={mk} className="bg-white text-[#18132B] dark:bg-[#141022] dark:text-white">
+                    {formatMonthLabel(mk)}
+                  </option>
+                ))}
+              </select>
+
+              <button
+                type="button"
+                aria-label="Next month"
+                onClick={() => setCalendarMonth(shiftMonthKey(activeMonthKey, 1))}
+                className="rounded-md border border-violet-300/70 bg-white/85 p-1.5 text-slate-700 hover:border-violet-500/50 hover:text-violet-700 dark:border-violet-300/20 dark:bg-[#141022]/75 dark:text-slate-200 dark:hover:border-violet-400/45 dark:hover:text-violet-200"
+              >
+                <ChevronRight className="h-3.5 w-3.5" />
+              </button>
+            </div>
+          </div>
+        </div>
+
+        {calendarViewMode === 'LIST' ? (
+          activeCalendarDays.length === 0 ? (
+            <div className="rounded-lg border border-violet-500/15 bg-violet-50/50 py-8 text-center text-xs text-slate-500 dark:border-violet-300/10 dark:bg-[#100D1B]/50 dark:text-slate-400">
+              No trading sessions recorded for {activeCalendarStrategy ? activeCalendarStrategy.name : 'any strategy'} in {calendarData.label}.
+            </div>
+          ) : (
+            <div className="overflow-x-auto">
+              <table className="w-full text-left text-xs font-mono tabular-nums">
+                <thead>
+                  <tr className="border-b border-violet-500/18 text-[11px] uppercase tracking-wider text-slate-500 dark:border-violet-300/15 dark:text-slate-400">
+                    <th className="py-2 pr-3 font-medium">Session Date</th>
+                    <th className="py-2 pr-3 text-right font-medium">Trades</th>
+                    <th className="py-2 pr-3 text-right font-medium">Wins / Losses</th>
+                    <th className="py-2 pr-3 text-right font-medium">Win Rate</th>
+                    <th className="py-2 text-right font-medium">Net P&amp;L</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-violet-500/10 dark:divide-violet-300/10">
+                  {activeCalendarDays.map((d) => {
+                    const closedCount = d.wins + d.losses;
+                    const wr = closedCount > 0 ? Math.round((d.wins / closedCount) * 100) : 0;
+                    const isSelected = selectedDateFilter === d.date;
+                    return (
+                      <tr
+                        key={d.date}
+                        onClick={() => setSelectedDateFilter((prev) => (prev === d.date ? '' : d.date))}
+                        className={`cursor-pointer transition-colors ${
+                          isSelected
+                            ? 'bg-violet-500/12 dark:bg-violet-500/15'
+                            : 'hover:bg-violet-500/5 dark:hover:bg-violet-400/[0.06]'
+                        }`}
+                      >
+                        <td className="py-2.5 pr-3 font-semibold text-slate-900 dark:text-white">
+                          {d.date}
+                          {d.date === data?.session_date && (
+                            <span className="ml-2 rounded bg-violet-500/15 px-1.5 py-0.5 text-[9px] font-bold uppercase text-violet-700 dark:bg-violet-400/20 dark:text-violet-200">
+                              Today
+                            </span>
+                          )}
+                        </td>
+                        <td className="py-2.5 pr-3 text-right text-slate-700 dark:text-slate-300">
+                          {d.trades}
+                          {d.openCount > 0 ? ` (${d.openCount} open)` : ''}
+                        </td>
+                        <td className="py-2.5 pr-3 text-right">
+                          <span className="text-emerald-600 dark:text-emerald-300">{d.wins}W</span>
+                          <span className="mx-1 text-slate-400">/</span>
+                          <span className="text-rose-600 dark:text-rose-400">{d.losses}L</span>
+                        </td>
+                        <td className="py-2.5 pr-3 text-right text-slate-700 dark:text-slate-300">
+                          {closedCount > 0 ? `${wr}%` : '—'}
+                        </td>
+                        <td
+                          className={`py-2.5 text-right font-semibold ${
+                            d.pnl > 0
+                              ? 'text-emerald-600 dark:text-emerald-300'
+                              : d.pnl < 0
+                              ? 'text-rose-600 dark:text-rose-400'
+                              : 'text-slate-700 dark:text-slate-300'
+                          }`}
+                        >
+                          {formatSignedINR(d.pnl)}
+                        </td>
+                      </tr>
+                    );
+                  })}
+                </tbody>
+              </table>
+            </div>
+          )
+        ) : (
+          <div className="grid grid-cols-7 gap-1.5 font-mono text-[11px]">
+            {['MON', 'TUE', 'WED', 'THU', 'FRI', 'SAT', 'SUN'].map((dow) => (
+              <div
+                key={dow}
+                className="py-1 text-center text-[10px] font-semibold tracking-wider text-slate-500 dark:text-slate-400"
+              >
+                {dow}
+              </div>
+            ))}
+
+            {Array.from({ length: calendarData.leadingEmpty }).map((_, idx) => (
+              <div
+                key={`lead-${idx}`}
+                className="min-h-[72px] rounded-lg border border-transparent bg-slate-100/40 dark:bg-[#100D1B]/30"
+              />
+            ))}
+
+            {calendarData.days.map((d) => {
+              const hasTrades = d.trades > 0;
+              const isSelected = selectedDateFilter === d.date;
+              const isToday = d.date === data?.session_date;
+              const closedCount = d.wins + d.losses;
+              const winRatePct = closedCount > 0 ? Math.round((d.wins / closedCount) * 100) : 0;
+              const toneClass = !hasTrades
+                ? 'border-violet-500/10 bg-white/45 text-slate-400 dark:border-violet-300/8 dark:bg-[#100D1B]/55 dark:text-slate-500'
+                : d.pnl > 0
+                ? 'border-emerald-500/35 bg-emerald-500/12 text-emerald-800 hover:border-emerald-500/60 dark:border-emerald-400/30 dark:bg-emerald-400/12 dark:text-emerald-200'
+                : d.pnl < 0
+                ? 'border-rose-500/35 bg-rose-500/12 text-rose-800 hover:border-rose-500/60 dark:border-rose-400/30 dark:bg-rose-400/12 dark:text-rose-200'
+                : 'border-violet-500/25 bg-violet-500/10 text-slate-800 dark:border-violet-300/20 dark:bg-violet-500/10 dark:text-slate-200';
+
+              return (
+                <button
+                  key={d.date}
+                  type="button"
+                  disabled={!hasTrades}
+                  onClick={() => setSelectedDateFilter((prev) => (prev === d.date ? '' : d.date))}
+                  className={`flex min-h-[72px] flex-col justify-between rounded-lg border p-2 text-left transition-all tabular-nums ${toneClass} ${
+                    hasTrades ? 'cursor-pointer' : 'cursor-default'
+                  } ${isSelected ? 'ring-2 ring-violet-500 dark:ring-violet-400' : ''}`}
+                >
+                  <div className="flex items-center justify-between gap-1">
+                    <span
+                      className={`text-[11px] font-semibold ${
+                        isToday
+                          ? 'text-violet-700 dark:text-violet-300'
+                          : hasTrades
+                          ? 'text-slate-800 dark:text-slate-100'
+                          : 'text-slate-400 dark:text-slate-500'
+                      }`}
+                    >
+                      {d.day}
+                    </span>
+                    {isToday && (
+                      <span className="rounded bg-violet-500/15 px-1 py-0.5 text-[8px] font-bold uppercase text-violet-700 dark:bg-violet-400/20 dark:text-violet-200">
+                        Today
+                      </span>
+                    )}
+                  </div>
+
+                  {hasTrades ? (
+                    calendarViewMode === 'WL' ? (
+                      <div className="mt-1">
+                        <div className="truncate text-[11px] font-bold text-slate-900 dark:text-white">
+                          {closedCount > 0 ? `${winRatePct}% WR` : `${d.openCount} OPEN`}
+                        </div>
+                        <div className="mt-0.5 flex items-center justify-between gap-1 text-[9px]">
+                          <span>
+                            <span className="font-semibold text-emerald-700 dark:text-emerald-300">{d.wins}W</span>
+                            {' / '}
+                            <span className="font-semibold text-rose-700 dark:text-rose-300">{d.losses}L</span>
+                          </span>
+                          <span className="truncate opacity-80">{formatCompactINR(d.pnl)}</span>
+                        </div>
+                      </div>
+                    ) : (
+                      <div className="mt-1">
+                        <div
+                          className={`truncate text-[11px] font-bold ${
+                            d.pnl > 0
+                              ? 'text-emerald-700 dark:text-emerald-300'
+                              : d.pnl < 0
+                              ? 'text-rose-700 dark:text-rose-300'
+                              : 'text-slate-700 dark:text-slate-300'
+                          }`}
+                        >
+                          {formatCompactINR(d.pnl)}
+                        </div>
+                        <div className="mt-0.5 text-[9px] text-slate-600 dark:text-slate-400">
+                          {d.trades}T · {d.wins}W
+                        </div>
+                      </div>
+                    )
+                  ) : (
+                    <div className="text-[10px] opacity-50">—</div>
+                  )}
+                </button>
+              );
+            })}
+
+            {Array.from({ length: calendarData.trailingEmpty }).map((_, idx) => (
+              <div
+                key={`trail-${idx}`}
+                className="min-h-[72px] rounded-lg border border-transparent bg-slate-100/40 dark:bg-[#100D1B]/30"
+              />
+            ))}
+          </div>
+        )}
+
+        {selectedDateFilter && (
+          <div
+            data-testid="pnl-calendar-day-detail"
+            className="mt-4 rounded-lg border border-violet-500/20 bg-violet-50/75 p-4 dark:border-violet-300/15 dark:bg-[#100D1B]/72"
+          >
+            <div className="mb-3 flex flex-wrap items-center justify-between gap-2 border-b border-violet-500/15 pb-2.5 dark:border-violet-300/12">
+              <div className="flex flex-wrap items-center gap-2 font-mono text-xs">
+                <span className="font-semibold text-slate-900 dark:text-white">
+                  {selectedDateFilter}
+                </span>
+                <span className="text-slate-400">·</span>
+                <span className="text-violet-700 dark:text-violet-300">
+                  {activeCalendarStrategy ? activeCalendarStrategy.name : 'All Strategies'}
+                </span>
+                <span className="text-slate-400">·</span>
+                <span
+                  className={`font-bold ${
+                    selectedDayNetPnl > 0
+                      ? 'text-emerald-600 dark:text-emerald-300'
+                      : selectedDayNetPnl < 0
+                      ? 'text-rose-600 dark:text-rose-400'
+                      : 'text-slate-700 dark:text-slate-300'
+                  }`}
+                >
+                  {formatSignedINR(selectedDayNetPnl)}
+                </span>
+                <span className="text-slate-500 dark:text-slate-400">
+                  ({selectedDayTrades.length} trades · {selectedDayWins}W/{selectedDayLosses}L)
+                </span>
+              </div>
+
+              <button
+                type="button"
+                onClick={() => setSelectedDateFilter('')}
+                className="inline-flex items-center gap-1 rounded-md border border-violet-300/70 bg-white/85 px-2.5 py-1 font-mono text-[11px] font-medium text-slate-700 hover:border-violet-500/50 hover:text-violet-700 dark:border-violet-300/20 dark:bg-[#141022]/75 dark:text-slate-200"
+              >
+                <span>Clear Day</span>
+                <X className="h-3 w-3" />
+              </button>
+            </div>
+
+            {selectedDayTrades.length === 0 ? (
+              <div className="py-3 text-center text-xs text-slate-500 dark:text-slate-400">
+                No trades recorded on {selectedDateFilter} for this strategy.
+              </div>
+            ) : (
+              <div className="overflow-x-auto">
+                <table className="w-full text-left text-xs font-mono tabular-nums">
+                  <thead>
+                    <tr className="border-b border-violet-500/15 text-[10px] uppercase tracking-wider text-slate-500 dark:border-violet-300/12 dark:text-slate-400">
+                      <th className="py-1.5 pr-3 font-medium">Route</th>
+                      <th className="py-1.5 pr-3 font-medium">Strategy</th>
+                      <th className="py-1.5 pr-3 font-medium">Contract</th>
+                      <th className="py-1.5 pr-3 font-medium">Entry</th>
+                      <th className="py-1.5 pr-3 font-medium">Exit / LTP</th>
+                      <th className="py-1.5 pr-3 text-right font-medium">Qty</th>
+                      <th className="py-1.5 pr-3 font-medium">State</th>
+                      <th className="py-1.5 text-right font-medium">Net P&amp;L</th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-violet-500/10 dark:divide-violet-300/10">
+                    {selectedDayTrades.map((pos) => (
+                      <tr
+                        key={pos.id}
+                        onClick={() => {
+                          if (reports.some((r) => r.slug === pos.strategy_slug)) {
+                            setSelectedSlug(pos.strategy_slug);
+                          }
+                        }}
+                        className="cursor-pointer transition-colors hover:bg-violet-500/5 dark:hover:bg-violet-400/[0.06]"
+                      >
+                        <td className="py-2 pr-3 whitespace-nowrap">
+                          <span
+                            className={
+                              pos.mode === 'LIVE'
+                                ? 'font-semibold text-emerald-600 dark:text-emerald-300'
+                                : 'text-violet-600 dark:text-violet-300'
+                            }
+                          >
+                            {pos.mode}
+                          </span>
+                        </td>
+                        <td className="py-2 pr-3 font-sans font-medium text-slate-800 dark:text-slate-200 whitespace-nowrap">
+                          {pos.strategy_name || pos.strategy_slug}
+                        </td>
+                        <td className="py-2 pr-3 font-semibold text-emerald-600 dark:text-emerald-300 whitespace-nowrap">
+                          {pos.contract_symbol}
+                        </td>
+                        <td className="py-2 pr-3 text-violet-600 dark:text-violet-300 whitespace-nowrap">
+                          {pos.entry_price.toFixed(2)} <span className="text-slate-500">{pos.entry_time}</span>
+                        </td>
+                        <td className="py-2 pr-3 text-slate-800 dark:text-slate-200 whitespace-nowrap">
+                          {(pos.status === 'OPEN' ? pos.ltp : pos.exit_price).toFixed(2)}{' '}
+                          <span className="text-slate-500">{pos.status === 'OPEN' ? 'LTP' : pos.exit_time}</span>
+                        </td>
+                        <td className="py-2 pr-3 text-right text-slate-800 dark:text-slate-200">{pos.qty}</td>
+                        <td className="py-2 pr-3 text-slate-700 dark:text-slate-300 whitespace-nowrap">
+                          {pos.status === 'OPEN' ? 'OPEN' : pos.exit_reason || 'CLOSED'}
+                        </td>
+                        <td
+                          className={`py-2 text-right font-semibold whitespace-nowrap ${
+                            pos.pnl >= 0 ? 'text-emerald-600 dark:text-emerald-300' : 'text-rose-600 dark:text-rose-400'
+                          }`}
+                        >
+                          {formatSignedINR(pos.pnl)}
+                        </td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            )}
+          </div>
+        )}
+      </div>
+
+      {/* Past & Current Positions Ledger */}
       <div className="glass-panel rounded-xl p-5" data-testid="pnl-positions-ledger">
         <div className="mb-4 flex flex-wrap items-center justify-between gap-3 border-b border-violet-500/18 pb-3 dark:border-violet-300/15">
           <div className="flex items-center gap-2">
@@ -246,12 +734,23 @@ export const PnlPage: React.FC<PnlPageProps> = ({ initialStrategySlug, onOpenBac
             <div>
               <h2 className="text-sm font-semibold text-slate-900 dark:text-white">Past &amp; Current Positions</h2>
               <p className="text-[11px] text-slate-500 dark:text-slate-400">
-                Complete position history across past sessions, today, and archived strategies.
+                Complete position history across past sessions and today.
               </p>
             </div>
           </div>
 
           <div className="flex flex-wrap items-center gap-2">
+            {selectedDateFilter && (
+              <button
+                type="button"
+                onClick={() => setSelectedDateFilter('')}
+                className="inline-flex items-center gap-1 rounded-md border border-violet-500/40 bg-violet-500/12 px-2.5 py-1 font-mono text-[11px] font-semibold text-violet-700 hover:bg-violet-500/20 dark:border-violet-400/35 dark:bg-violet-400/15 dark:text-violet-200"
+              >
+                <span>Date: {selectedDateFilter}</span>
+                <X className="h-3 w-3" />
+              </button>
+            )}
+
             <div className="flex items-center gap-0.5 rounded-lg border border-violet-500/18 bg-violet-50/75 p-0.5 font-mono dark:border-violet-300/15 dark:bg-[#100D1B]/75">
               {([
                 { id: 'ALL', label: `All (${scopeCounts.ALL})` },
@@ -276,50 +775,50 @@ export const PnlPage: React.FC<PnlPageProps> = ({ initialStrategySlug, onOpenBac
             <select
               aria-label="Filter positions by strategy"
               value={posStrategyFilter}
-              onChange={(e) => setPosStrategyFilter(e.target.value)}
+              onChange={(e) => handleStrategyFilterChange(e.target.value)}
               className="glass-input rounded-lg px-2.5 py-1.5 text-xs font-medium text-slate-900 dark:text-white"
             >
               <option value="ALL" className="bg-white text-[#18132B] dark:bg-[#141022] dark:text-white">
-                All Strategies ({positionStrategies.length})
+                All Strategies ({calendarStrategyOptions.length})
               </option>
-              {positionStrategies.map((ps) => (
+              {calendarStrategyOptions.map((ps) => (
                 <option key={ps.slug} value={ps.slug} className="bg-white text-[#18132B] dark:bg-[#141022] dark:text-white">
                   {ps.name}
+                  {ps.indexSymbol ? ` · ${ps.indexSymbol}` : ''}
                 </option>
               ))}
             </select>
 
             <span className="font-mono text-[11px] text-slate-500 dark:text-slate-400 tabular-nums">
-              {scopedPositions.length} shown
+              {scopedPositions.length} total
             </span>
           </div>
         </div>
 
         {scopedPositions.length === 0 ? (
           <div className="py-8 text-center text-xs text-slate-500 dark:text-slate-400">
-            No positions match this session filter yet.
+            No positions match this filter yet.
           </div>
         ) : (
-          <div className="overflow-x-auto">
-            <table className="w-full text-left text-xs font-mono tabular-nums">
-              <thead>
-                <tr className="border-b border-violet-500/18 text-[11px] uppercase tracking-wider text-slate-500 dark:border-violet-300/15 dark:text-slate-400">
-                  <th className="py-2 pr-3 font-medium">Date</th>
-                  <th className="py-2 pr-3 font-medium">Route</th>
-                  <th className="py-2 pr-3 font-medium">Strategy</th>
-                  <th className="py-2 pr-3 font-medium">Contract</th>
-                  <th className="py-2 pr-3 font-medium">Entry</th>
-                  <th className="py-2 pr-3 font-medium">Exit / LTP</th>
-                  <th className="py-2 pr-3 text-right font-medium">Qty</th>
-                  <th className="py-2 pr-3 font-medium">State</th>
-                  <th className="py-2 pr-3 text-right font-medium">Charges</th>
-                  <th className="py-2 text-right font-medium">Net P&amp;L</th>
-                </tr>
-              </thead>
-              <tbody className="divide-y divide-violet-500/10 dark:divide-violet-300/10">
-                {scopedPositions.map((pos) => {
-                  const isArchived = !activeSlugSet.has(pos.strategy_slug);
-                  return (
+          <>
+            <div className="overflow-x-auto">
+              <table className="w-full text-left text-xs font-mono tabular-nums">
+                <thead>
+                  <tr className="border-b border-violet-500/18 text-[11px] uppercase tracking-wider text-slate-500 dark:border-violet-300/15 dark:text-slate-400">
+                    <th className="py-2 pr-3 font-medium">Date</th>
+                    <th className="py-2 pr-3 font-medium">Route</th>
+                    <th className="py-2 pr-3 font-medium">Strategy</th>
+                    <th className="py-2 pr-3 font-medium">Contract</th>
+                    <th className="py-2 pr-3 font-medium">Entry</th>
+                    <th className="py-2 pr-3 font-medium">Exit / LTP</th>
+                    <th className="py-2 pr-3 text-right font-medium">Qty</th>
+                    <th className="py-2 pr-3 font-medium">State</th>
+                    <th className="py-2 pr-3 text-right font-medium">Charges</th>
+                    <th className="py-2 text-right font-medium">Net P&amp;L</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-violet-500/10 dark:divide-violet-300/10">
+                  {paginatedPositions.items.map((pos) => (
                     <tr
                       key={pos.id}
                       onClick={() => setSelectedSlug(pos.strategy_slug)}
@@ -340,11 +839,6 @@ export const PnlPage: React.FC<PnlPageProps> = ({ initialStrategySlug, onOpenBac
                       </td>
                       <td className="py-2.5 pr-3 font-sans text-slate-800 dark:text-slate-200 whitespace-nowrap">
                         <span className="font-medium">{pos.strategy_name || pos.strategy_slug}</span>
-                        {isArchived && (
-                          <span className="ml-1.5 font-mono text-[10px] font-semibold uppercase text-amber-600 dark:text-amber-300">
-                            ARCHIVED
-                          </span>
-                        )}
                       </td>
                       <td className="py-2.5 pr-3 font-semibold text-emerald-600 dark:text-emerald-300 whitespace-nowrap">
                         <span className="inline-flex items-center gap-1.5">
@@ -376,11 +870,22 @@ export const PnlPage: React.FC<PnlPageProps> = ({ initialStrategySlug, onOpenBac
                         {formatSignedINR(pos.pnl)}
                       </td>
                     </tr>
-                  );
-                })}
-              </tbody>
-            </table>
-          </div>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+            <PaginationControls
+              page={paginatedPositions.page}
+              totalPages={paginatedPositions.totalPages}
+              pageSize={paginatedPositions.pageSize}
+              totalItems={paginatedPositions.totalItems}
+              startDisplay={paginatedPositions.startDisplay}
+              endDisplay={paginatedPositions.endDisplay}
+              onPageChange={setPosPage}
+              onPageSizeChange={setPosPageSize}
+              itemLabel="trades"
+            />
+          </>
         )}
       </div>
 
@@ -449,8 +954,6 @@ export const PnlPage: React.FC<PnlPageProps> = ({ initialStrategySlug, onOpenBac
                               ? 'font-semibold text-emerald-600 dark:text-emerald-300'
                               : rep.mode === 'PAPER'
                               ? 'text-violet-600 dark:text-violet-300'
-                              : rep.mode === 'ARCHIVED'
-                              ? 'text-amber-600 dark:text-amber-300'
                               : 'text-slate-500'
                           }
                         >
@@ -831,74 +1334,93 @@ export const PnlPage: React.FC<PnlPageProps> = ({ initialStrategySlug, onOpenBac
           )}
 
           {/* Strategy Trade Ledger */}
-          <div>
-            <div className="mb-2 flex items-center justify-between">
-              <div className="text-xs font-semibold text-slate-900 dark:text-white">
-                Executed Trades · {selectedReport.name}
+          {(() => {
+            const paginatedRepTrades = paginateItems(selectedReport.trades, repPage, repPageSize);
+            return (
+              <div>
+                <div className="mb-2 flex items-center justify-between">
+                  <div className="text-xs font-semibold text-slate-900 dark:text-white">
+                    Executed Trades · {selectedReport.name}
+                  </div>
+                  <span className="font-mono text-[11px] text-slate-500 dark:text-slate-400 tabular-nums">
+                    {selectedReport.trades.length} records
+                  </span>
+                </div>
+                {selectedReport.trades.length === 0 ? (
+                  <div className="rounded-lg border border-violet-500/18 bg-violet-50/75 py-6 text-center text-xs text-slate-500 dark:border-violet-300/12 dark:bg-[#100D1B]/60 dark:text-slate-400">
+                    No executed trades logged for {selectedReport.name} yet. Run a scan or backtest to inspect trade attribution.
+                  </div>
+                ) : (
+                  <>
+                    <div className="overflow-x-auto">
+                      <table className="w-full text-left text-xs font-mono tabular-nums">
+                        <thead>
+                          <tr className="border-b border-violet-500/18 text-[11px] uppercase tracking-wider text-slate-500 dark:border-violet-300/15 dark:text-slate-400">
+                            <th className="py-2 pr-3 font-medium">Date</th>
+                            <th className="py-2 pr-3 font-medium">Mode</th>
+                            <th className="py-2 pr-3 font-medium">Contract</th>
+                            <th className="py-2 pr-3 font-medium">Entry</th>
+                            <th className="py-2 pr-3 font-medium">Exit / LTP</th>
+                            <th className="py-2 pr-3 text-right font-medium">Qty</th>
+                            <th className="py-2 pr-3 font-medium">Status / Reason</th>
+                            <th className="py-2 pr-3 text-right font-medium">Charges</th>
+                            <th className="py-2 text-right font-medium">Net P&amp;L</th>
+                          </tr>
+                        </thead>
+                        <tbody className="divide-y divide-violet-500/10 dark:divide-violet-300/10">
+                          {paginatedRepTrades.items.map((t) => (
+                            <tr key={t.id} className="hover:bg-violet-500/5 dark:hover:bg-violet-400/[0.06]">
+                              <td className="py-2 pr-3 text-slate-500 dark:text-slate-400">{t.session_date}</td>
+                              <td className="py-2 pr-3 text-slate-700 dark:text-slate-300">{t.mode}</td>
+                              <td className="py-2 pr-3 font-semibold text-emerald-600 dark:text-emerald-300">
+                                <span className="inline-flex items-center gap-1.5">
+                                  {t.side === 'SELL' && (
+                                    <span className="rounded border border-amber-500/35 bg-amber-500/12 px-1 py-0.5 text-[9px] font-bold text-amber-700 dark:border-amber-400/35 dark:bg-amber-400/12 dark:text-amber-300">
+                                      SELL
+                                    </span>
+                                  )}
+                                  <span>{t.contract_symbol}</span>
+                                </span>
+                              </td>
+                              <td className="py-2 pr-3 text-violet-600 dark:text-violet-300">
+                                {t.entry_price.toFixed(2)} <span className="text-slate-500">{t.entry_time}</span>
+                              </td>
+                              <td className="py-2 pr-3 text-slate-800 dark:text-slate-200">
+                                {(t.status === 'OPEN' ? t.ltp : t.exit_price).toFixed(2)}{' '}
+                                <span className="text-slate-500">{t.status === 'OPEN' ? 'LTP' : t.exit_time}</span>
+                              </td>
+                              <td className="py-2 pr-3 text-right text-slate-800 dark:text-slate-200">{t.qty}</td>
+                              <td className="py-2 pr-3 text-slate-700 dark:text-slate-300">{t.status === 'OPEN' ? 'OPEN' : t.exit_reason}</td>
+                              <td className="py-2 pr-3 text-right text-slate-500 dark:text-slate-400">{formatINR(t.charges, true)}</td>
+                              <td
+                                className={`py-2 text-right font-semibold ${
+                                  t.pnl >= 0 ? 'text-emerald-600 dark:text-emerald-300' : 'text-rose-600 dark:text-rose-400'
+                                }`}
+                              >
+                                {formatSignedINR(t.pnl)}
+                              </td>
+                            </tr>
+                          ))}
+                        </tbody>
+                      </table>
+                    </div>
+                    <PaginationControls
+                      page={paginatedRepTrades.page}
+                      totalPages={paginatedRepTrades.totalPages}
+                      pageSize={paginatedRepTrades.pageSize}
+                      totalItems={paginatedRepTrades.totalItems}
+                      startDisplay={paginatedRepTrades.startDisplay}
+                      endDisplay={paginatedRepTrades.endDisplay}
+                      pageSizeOptions={[10, 20, 50]}
+                      onPageChange={setRepPage}
+                      onPageSizeChange={setRepPageSize}
+                      itemLabel="records"
+                    />
+                  </>
+                )}
               </div>
-              <span className="font-mono text-[11px] text-slate-500 dark:text-slate-400 tabular-nums">
-                {selectedReport.trades.length} records
-              </span>
-            </div>
-            {selectedReport.trades.length === 0 ? (
-              <div className="rounded-lg border border-violet-500/18 bg-violet-50/75 py-6 text-center text-xs text-slate-500 dark:border-violet-300/12 dark:bg-[#100D1B]/60 dark:text-slate-400">
-                No executed trades logged for {selectedReport.name} yet. Run a scan or backtest to inspect trade attribution.
-              </div>
-            ) : (
-              <div className="overflow-x-auto">
-                <table className="w-full text-left text-xs font-mono tabular-nums">
-                  <thead>
-                    <tr className="border-b border-violet-500/18 text-[11px] uppercase tracking-wider text-slate-500 dark:border-violet-300/15 dark:text-slate-400">
-                      <th className="py-2 pr-3 font-medium">Date</th>
-                      <th className="py-2 pr-3 font-medium">Mode</th>
-                      <th className="py-2 pr-3 font-medium">Contract</th>
-                      <th className="py-2 pr-3 font-medium">Entry</th>
-                      <th className="py-2 pr-3 font-medium">Exit / LTP</th>
-                      <th className="py-2 pr-3 text-right font-medium">Qty</th>
-                      <th className="py-2 pr-3 font-medium">Status / Reason</th>
-                      <th className="py-2 pr-3 text-right font-medium">Charges</th>
-                      <th className="py-2 text-right font-medium">Net P&amp;L</th>
-                    </tr>
-                  </thead>
-                  <tbody className="divide-y divide-violet-500/10 dark:divide-violet-300/10">
-                    {selectedReport.trades.map((t) => (
-                      <tr key={t.id} className="hover:bg-violet-500/5 dark:hover:bg-violet-400/[0.06]">
-                        <td className="py-2 pr-3 text-slate-500 dark:text-slate-400">{t.session_date}</td>
-                        <td className="py-2 pr-3 text-slate-700 dark:text-slate-300">{t.mode}</td>
-                        <td className="py-2 pr-3 font-semibold text-emerald-600 dark:text-emerald-300">
-                          <span className="inline-flex items-center gap-1.5">
-                            {t.side === 'SELL' && (
-                              <span className="rounded border border-amber-500/35 bg-amber-500/12 px-1 py-0.5 text-[9px] font-bold text-amber-700 dark:border-amber-400/35 dark:bg-amber-400/12 dark:text-amber-300">
-                                SELL
-                              </span>
-                            )}
-                            <span>{t.contract_symbol}</span>
-                          </span>
-                        </td>
-                        <td className="py-2 pr-3 text-violet-600 dark:text-violet-300">
-                          {t.entry_price.toFixed(2)} <span className="text-slate-500">{t.entry_time}</span>
-                        </td>
-                        <td className="py-2 pr-3 text-slate-800 dark:text-slate-200">
-                          {(t.status === 'OPEN' ? t.ltp : t.exit_price).toFixed(2)}{' '}
-                          <span className="text-slate-500">{t.status === 'OPEN' ? 'LTP' : t.exit_time}</span>
-                        </td>
-                        <td className="py-2 pr-3 text-right text-slate-800 dark:text-slate-200">{t.qty}</td>
-                        <td className="py-2 pr-3 text-slate-700 dark:text-slate-300">{t.status === 'OPEN' ? 'OPEN' : t.exit_reason}</td>
-                        <td className="py-2 pr-3 text-right text-slate-500 dark:text-slate-400">{formatINR(t.charges, true)}</td>
-                        <td
-                          className={`py-2 text-right font-semibold ${
-                            t.pnl >= 0 ? 'text-emerald-600 dark:text-emerald-300' : 'text-rose-600 dark:text-rose-400'
-                          }`}
-                        >
-                          {formatSignedINR(t.pnl)}
-                        </td>
-                      </tr>
-                    ))}
-                  </tbody>
-                </table>
-              </div>
-            )}
-          </div>
+            );
+          })()}
         </div>
       )}
 

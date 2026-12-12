@@ -19,8 +19,10 @@ import {
   ItmDepth,
   withItmDepth,
 } from '../utils/strategyMeta';
+import { paginateItems } from '../utils/pnlCalendar';
 import { EquityCurveChart } from '../components/EquityCurveChart';
 import { CandlestickChart } from '../components/CandlestickChart';
+import { PaginationControls } from '../components/PaginationControls';
 
 interface BacktestPageProps {
   strategies: StrategyRecord[];
@@ -43,6 +45,8 @@ export const BacktestPage: React.FC<BacktestPageProps> = ({ strategies, initialS
   const [error, setError] = useState('');
   const [showRules, setShowRules] = useState(false);
   const [showOrbComparison, setShowOrbComparison] = useState(false);
+  const [btPage, setBtPage] = useState(1);
+  const [btPageSize, setBtPageSize] = useState(10);
   const requestSeqRef = useRef(0);
 
   const activeStrategy = strategies.find((s) => s.slug === selectedSlug) || strategies[0];
@@ -113,6 +117,7 @@ export const BacktestPage: React.FC<BacktestPageProps> = ({ strategies, initialS
       });
       if (reqSeq === requestSeqRef.current) {
         setResult(res);
+        setBtPage(1);
       }
     } catch (err) {
       if (reqSeq === requestSeqRef.current) {
@@ -678,51 +683,73 @@ export const BacktestPage: React.FC<BacktestPageProps> = ({ strategies, initialS
           )}
 
           {/* Simulated Trades Table */}
-          {result && result.trades.length > 0 && (
-            <div className="glass-panel rounded-xl p-4">
-              <div className="mb-3 text-sm font-semibold text-slate-900 dark:text-white">Simulated Trades (Most Recent 50)</div>
-              <div className="overflow-x-auto">
-                <table className="w-full text-left text-xs font-mono tabular-nums">
-                  <thead>
-                    <tr className="border-b border-violet-500/15 dark:border-violet-300/15 text-[11px] uppercase tracking-wider text-slate-500 dark:text-slate-400">
-                      <th className="py-2 pr-3">Date</th>
-                      <th className="py-2 pr-3">Contract</th>
-                      <th className="py-2 pr-3">Entry</th>
-                      <th className="py-2 pr-3">Exit</th>
-                      <th className="py-2 pr-3">Reason</th>
-                      <th className="py-2 pr-3 text-right">Charges</th>
-                      <th className="py-2 text-right">Net P&amp;L</th>
-                    </tr>
-                  </thead>
-                  <tbody className="divide-y divide-violet-500/10 dark:divide-violet-300/10">
-                    {result.trades.slice(0, 20).map((t) => (
-                      <tr key={t.id} className="hover:bg-violet-500/5 dark:hover:bg-violet-400/5">
-                        <td className="py-2 pr-3 text-slate-500 dark:text-slate-400">{t.date}</td>
-                        <td className="py-2 pr-3 font-semibold text-emerald-600 dark:text-emerald-300">{t.contract}</td>
-                        <td className="py-2 pr-3 text-violet-600 dark:text-violet-300">
-                          {t.entry.toFixed(2)} <span className="text-slate-500">{t.entry_time}</span>
-                        </td>
-                        <td className="py-2 pr-3 text-slate-700 dark:text-slate-200">
-                          {t.exit.toFixed(2)} <span className="text-slate-500">{t.exit_time}</span>
-                        </td>
-                        <td className={`py-2 pr-3 ${t.reason === 'TRAIL_SL' || t.reason === 'TARGET' ? 'font-semibold text-emerald-600 dark:text-emerald-300' : 'text-slate-600 dark:text-slate-300'}`}>
-                          {t.reason}
-                        </td>
-                        <td className="py-2 pr-3 text-right text-slate-500 dark:text-slate-400">{formatINR(t.charges, true)}</td>
-                        <td
-                          className={`py-2 text-right font-semibold ${
-                            t.pnl >= 0 ? 'text-emerald-600 dark:text-emerald-300' : 'text-rose-600 dark:text-rose-400'
-                          }`}
-                        >
-                          {formatSignedINR(t.pnl)}
-                        </td>
+          {result && result.trades.length > 0 && (() => {
+            const pagedBt = paginateItems(result.trades, btPage, btPageSize);
+            return (
+              <div className="glass-panel rounded-xl p-4">
+                <div className="mb-3 flex items-center justify-between">
+                  <div className="text-sm font-semibold text-slate-900 dark:text-white">
+                    Simulated Trades ({result.trades.length})
+                  </div>
+                </div>
+                <div className="overflow-x-auto">
+                  <table className="w-full text-left text-xs font-mono tabular-nums">
+                    <thead>
+                      <tr className="border-b border-violet-500/15 dark:border-violet-300/15 text-[11px] uppercase tracking-wider text-slate-500 dark:text-slate-400">
+                        <th className="py-2 pr-3">Date</th>
+                        <th className="py-2 pr-3">Contract</th>
+                        <th className="py-2 pr-3">Entry</th>
+                        <th className="py-2 pr-3">Exit</th>
+                        <th className="py-2 pr-3">Reason</th>
+                        <th className="py-2 pr-3 text-right">Charges</th>
+                        <th className="py-2 text-right">Net P&amp;L</th>
                       </tr>
-                    ))}
-                  </tbody>
-                </table>
+                    </thead>
+                    <tbody className="divide-y divide-violet-500/10 dark:divide-violet-300/10">
+                      {pagedBt.items.map((t) => (
+                        <tr key={t.id} className="hover:bg-violet-500/5 dark:hover:bg-violet-400/5">
+                          <td className="py-2 pr-3 text-slate-500 dark:text-slate-400">{t.date}</td>
+                          <td className="py-2 pr-3 font-semibold text-emerald-600 dark:text-emerald-300">{t.contract}</td>
+                          <td className="py-2 pr-3 text-violet-600 dark:text-violet-300">
+                            {t.entry.toFixed(2)} <span className="text-slate-500">{t.entry_time}</span>
+                          </td>
+                          <td className="py-2 pr-3 text-slate-700 dark:text-slate-200">
+                            {t.exit.toFixed(2)} <span className="text-slate-500">{t.exit_time}</span>
+                          </td>
+                          <td className={`py-2 pr-3 ${t.reason === 'TRAIL_SL' || t.reason === 'TARGET' ? 'font-semibold text-emerald-600 dark:text-emerald-300' : 'text-slate-600 dark:text-slate-300'}`}>
+                            {t.reason}
+                          </td>
+                          <td className="py-2 pr-3 text-right text-slate-500 dark:text-slate-400">{formatINR(t.charges, true)}</td>
+                          <td
+                            className={`py-2 text-right font-semibold ${
+                              t.pnl >= 0 ? 'text-emerald-600 dark:text-emerald-300' : 'text-rose-600 dark:text-rose-400'
+                            }`}
+                          >
+                            {formatSignedINR(t.pnl)}
+                          </td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                </div>
+                <PaginationControls
+                  page={pagedBt.page}
+                  totalPages={pagedBt.totalPages}
+                  pageSize={pagedBt.pageSize}
+                  totalItems={pagedBt.totalItems}
+                  startDisplay={pagedBt.startDisplay}
+                  endDisplay={pagedBt.endDisplay}
+                  pageSizeOptions={[10, 20, 50]}
+                  onPageChange={setBtPage}
+                  onPageSizeChange={(nextSize) => {
+                    setBtPageSize(nextSize);
+                    setBtPage(1);
+                  }}
+                  itemLabel="simulated trades"
+                />
               </div>
-            </div>
-          )}
+            );
+          })()}
         </div>
       </div>
 
