@@ -196,6 +196,8 @@ export interface StrategyRecord {
   win_rate?: number;
   profit_factor?: number;
   trades_count?: number;
+  created_at?: string;
+  updated_at?: string;
 }
 
 export interface BrokerConnection {

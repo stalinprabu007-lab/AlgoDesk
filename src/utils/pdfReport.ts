@@ -120,8 +120,8 @@ export function buildStrategyDetailsSummary(input: StrategyDetailsInput): Strate
 
   const maxTrades = Math.min(2, Math.max(1, Number(input.max_trades_per_day ?? 2)));
   const maxLoss = Number(input.max_daily_loss ?? 2600);
-  const ntzStart = input.no_trade_start || '11:00';
-  const ntzEnd = input.no_trade_end || '13:00';
+  const ntzStart = input.no_trade_start ?? '11:00';
+  const ntzEnd = input.no_trade_end ?? '12:30';
   const exitTime = input.force_exit_time || '15:10';
   const scriptName = input.filename || `${input.slug}.py`;
 
@@ -148,7 +148,7 @@ export function buildStrategyDetailsSummary(input: StrategyDetailsInput): Strate
       {
         label: 'Risk & Session',
         value: sanitizePdfText(
-          `Max ${maxTrades}/day | Daily Cap ${formatPdfINR(maxLoss)} | NTZ ${ntzStart}-${ntzEnd} | Force Exit ${exitTime} IST`
+          `Max ${maxTrades}/day | Daily Cap ${formatPdfINR(maxLoss)} | NTZ ${ntzStart && ntzEnd ? `${ntzStart}-${ntzEnd}` : 'Off'} | Force Exit ${exitTime} IST`
         ),
       },
     ],

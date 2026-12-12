@@ -40,6 +40,23 @@ const formatApplyShort = (applyOn?: string) => {
   return 'CE+PE';
 };
 
+const normalizeTimeInput = (raw: string | undefined, fallback = ''): string => {
+  if (raw === undefined || raw === null) return fallback;
+  const txt = raw.trim().toLowerCase();
+  if (!txt) return '';
+  const isPm = txt.includes('pm');
+  const isAm = txt.includes('am');
+  const cleaned = txt.replace(/ist|am|pm/g, '').trim().replace(/[.-]/g, ':');
+  const parts = cleaned.split(':').filter((p) => p.trim() !== '');
+  if (parts.length === 0 || !/^\d+$/.test(parts[0])) return raw.trim();
+  let hh = Number(parts[0]);
+  const mm = parts.length >= 2 && /^\d+$/.test(parts[1].slice(0, 2)) ? Number(parts[1].slice(0, 2)) : 0;
+  if (isPm && hh < 12) hh += 12;
+  if (isAm && hh === 12) hh = 0;
+  if (hh < 0 || hh > 23 || mm < 0 || mm > 59) return raw.trim();
+  return `${String(hh).padStart(2, '0')}:${String(mm).padStart(2, '0')}`;
+};
+
 export const StrategiesPage: React.FC<StrategiesPageProps> = ({
   marketOpen = true,
   marketStatus = '',
@@ -77,7 +94,7 @@ export const StrategiesPage: React.FC<StrategiesPageProps> = ({
   const [impExitTime, setImpExitTime] = useState('15:10');
   const [impMaxTrades, setImpMaxTrades] = useState(2);
   const [impNtzStart, setImpNtzStart] = useState('11:00');
-  const [impNtzEnd, setImpNtzEnd] = useState('13:00');
+  const [impNtzEnd, setImpNtzEnd] = useState('12:30');
   const [impMaxLoss, setImpMaxLoss] = useState(2600);
   const [impCode, setImpCode] = useState(
     `def evaluate_signal(option_candles, indicators, params):\n    if len(option_candles) < 3:\n        return None\n    if option_candles[-1]["close"] > option_candles[-2]["high"]:\n        return {"side": "BUY", "reason": "Option 2-bar breakout"}\n    return None\n`
@@ -281,10 +298,10 @@ export const StrategiesPage: React.FC<StrategiesPageProps> = ({
           apply_on: editing.apply_on || 'BOTH',
           strike_mode: editing.strike_mode || withItmDepth(undefined, editing.slug, 1),
           timeframe: editing.timeframe || '5m',
-          force_exit_time: editing.force_exit_time || '15:10',
+          force_exit_time: normalizeTimeInput(editing.force_exit_time, '15:10') || '15:10',
           max_trades_per_day: editing.max_trades_per_day || 2,
-          no_trade_start: editing.no_trade_start || '11:00',
-          no_trade_end: editing.no_trade_end || '13:00',
+          no_trade_start: normalizeTimeInput(editing.no_trade_start, ''),
+          no_trade_end: normalizeTimeInput(editing.no_trade_end, ''),
           max_daily_loss: editing.max_daily_loss ?? 2600,
           index_symbol: editing.index_symbol,
           code_text: editing.code_text,
@@ -338,10 +355,10 @@ export const StrategiesPage: React.FC<StrategiesPageProps> = ({
           lots: impLots,
           target_pts: impTargetPts,
           sl_pts: impSlPts,
-          force_exit_time: impExitTime,
+          force_exit_time: normalizeTimeInput(impExitTime, '15:10') || '15:10',
           max_trades_per_day: impMaxTrades,
-          no_trade_start: impNtzStart,
-          no_trade_end: impNtzEnd,
+          no_trade_start: normalizeTimeInput(impNtzStart, ''),
+          no_trade_end: normalizeTimeInput(impNtzEnd, ''),
           max_daily_loss: impMaxLoss,
           code_text: impCode,
         }),
@@ -1175,7 +1192,7 @@ export const StrategiesPage: React.FC<StrategiesPageProps> = ({
                   <input
                     id="edit-ntz-start"
                     type="text"
-                    value={editing.no_trade_start || '11:00'}
+                    value={editing.no_trade_start ?? ''}
                     onChange={(e) => setEditing({ ...editing, no_trade_start: e.target.value })}
                     placeholder="11:00"
                     className="glass-input w-full rounded-lg px-2.5 py-2 font-mono text-xs text-slate-900 dark:text-white"
@@ -1186,9 +1203,9 @@ export const StrategiesPage: React.FC<StrategiesPageProps> = ({
                   <input
                     id="edit-ntz-end"
                     type="text"
-                    value={editing.no_trade_end || '13:00'}
+                    value={editing.no_trade_end ?? ''}
                     onChange={(e) => setEditing({ ...editing, no_trade_end: e.target.value })}
-                    placeholder="13:00"
+                    placeholder="12:30"
                     className="glass-input w-full rounded-lg px-2.5 py-2 font-mono text-xs text-slate-900 dark:text-white"
                   />
                 </div>

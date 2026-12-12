@@ -70,7 +70,7 @@ export const BacktestPage: React.FC<BacktestPageProps> = ({ strategies, initialS
       setItmDepth(getItmDepth(activeStrategy.strike_mode));
       setTimeframe(activeStrategy.timeframe || '5m');
     }
-  }, [selectedSlug]);
+  }, [selectedSlug, activeStrategy?.updated_at]);
 
   const executeBacktest = async (
     overrideTarget?: number,
@@ -104,8 +104,8 @@ export const BacktestPage: React.FC<BacktestPageProps> = ({ strategies, initialS
           slippage_pts: slipPts,
           brokerage_per_order: brokerage,
           max_trades_per_day: Math.min(2, activeStrategy?.max_trades_per_day ?? 2),
-          no_trade_start: activeStrategy?.no_trade_start || '11:00',
-          no_trade_end: activeStrategy?.no_trade_end || '13:00',
+          no_trade_start: activeStrategy?.no_trade_start ?? '11:00',
+          no_trade_end: activeStrategy?.no_trade_end ?? '12:30',
           force_exit_time: activeStrategy?.force_exit_time || '15:10',
           max_daily_loss: activeStrategy?.max_daily_loss ?? 2600,
           apply_on: activeStrategy?.apply_on || 'BOTH',
@@ -440,7 +440,10 @@ export const BacktestPage: React.FC<BacktestPageProps> = ({ strategies, initialS
                     <div>
                       Window:{' '}
                       <span className="text-slate-800 dark:text-slate-200">
-                        NTZ {activeStrategy.no_trade_start || '11:00'}–{activeStrategy.no_trade_end || '13:00'} · Exit {activeStrategy.force_exit_time || '15:10'}
+                        {activeStrategy.no_trade_start && activeStrategy.no_trade_end
+                          ? `NTZ ${activeStrategy.no_trade_start}–${activeStrategy.no_trade_end}`
+                          : 'NTZ Off'}{' '}
+                        · Exit {activeStrategy.force_exit_time || '15:10'}
                       </span>
                     </div>
                   </div>

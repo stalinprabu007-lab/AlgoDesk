@@ -40,7 +40,7 @@ Open `http://<YOUR_VM_EXTERNAL_IP>` from any phone or laptop. (For HTTPS without
 ### 4. Updating Your Live SSH Server Later
 Upload your new downloaded `.zip` via SSH-in-browser **UPLOAD FILE** (or `git pull` if using GitHub), then run:
 ```bash
-rm -rf ~/algodesk && mkdir -p ~/algodesk && unzip -oq ~/gammadesk.zip -d ~/algodesk
+cd ~ && rm -rf ~/algodesk && mkdir -p ~/algodesk && unzip -oq "$(ls -t ~/*.zip | head -n 1)" -d ~/algodesk
 cd ~/algodesk && sudo bash deploy/gcp-free-tier-setup.sh
 ```
 Your SQLite trading database in `/var/lib/algodesk/gammadesk.db` is preserved automatically during updates.

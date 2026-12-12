@@ -1400,8 +1400,41 @@ def compute_renko_bricks(
     return bricks
 
 
-def is_in_no_trade_zone(hhmm: str, ntz_start: str = "11:00", ntz_end: str = "13:00") -> bool:
-    return bool(hhmm and ntz_start <= hhmm < ntz_end)
+def normalize_hhmm(raw: object, fallback: str = "") -> str:
+    """
+    Normalizes flexible time strings ('11.00', '12.30', '1:30pm', '09:45 IST') into 24-hour 'HH:MM'.
+    Returns fallback (or '' when fallback=='') for blank/invalid inputs.
+    """
+    if raw is None:
+        return fallback
+    txt = str(raw).strip().lower()
+    if not txt:
+        return "" if fallback == "" else fallback
+    is_pm = "pm" in txt
+    is_am = "am" in txt
+    cleaned = txt.replace("ist", "").replace("am", "").replace("pm", "").strip()
+    cleaned = cleaned.replace(".", ":").replace("-", ":")
+    parts = [p.strip() for p in cleaned.split(":") if p.strip() != ""]
+    if not parts or not parts[0].isdigit():
+        return fallback
+    hh = int(parts[0])
+    mm = int(parts[1][:2]) if len(parts) >= 2 and parts[1][:2].isdigit() else 0
+    if is_pm and hh < 12:
+        hh += 12
+    elif is_am and hh == 12:
+        hh = 0
+    if not (0 <= hh <= 23 and 0 <= mm <= 59):
+        return fallback
+    return f"{hh:02d}:{mm:02d}"
+
+
+def is_in_no_trade_zone(hhmm: str, ntz_start: str = "11:00", ntz_end: str = "12:30") -> bool:
+    t_norm = normalize_hhmm(hhmm, "")
+    s_norm = normalize_hhmm(ntz_start, "")
+    e_norm = normalize_hhmm(ntz_end, "")
+    if not t_norm or not s_norm or not e_norm or s_norm >= e_norm:
+        return False
+    return s_norm <= t_norm < e_norm
 
 
 def get_live_option_chain(index_symbol: str = "NIFTY", strikes_around: int = 5) -> dict:
@@ -2832,7 +2865,7 @@ def scan_live_option_signals(
     index_symbol: str,
     apply_on: str = "BOTH",
     ntz_start: str = "11:00",
-    ntz_end: str = "13:00",
+    ntz_end: str = "12:30",
     force_execute: bool = False,
     code_text: str | None = None,
     params: dict | None = None,
@@ -3574,7 +3607,7 @@ def run_backtest(
     brokerage_per_order: float = 20.0,
     max_trades_per_day: int = 2,
     no_trade_start: str = "11:00",
-    no_trade_end: str = "13:00",
+    no_trade_end: str = "12:30",
     force_exit_time: str = "15:10",
     max_daily_loss: float = 2600.0,
     apply_on: str = "BOTH",

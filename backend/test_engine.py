@@ -105,10 +105,10 @@ class TestGammaDeskPythonEngine(unittest.TestCase):
         self.assertGreater(opt_bars[last_i]["close"], inds2["vwap"][last_i])
 
     def test_no_trade_zone_and_default_strategies_migration(self):
-        self.assertFalse(market_data.is_in_no_trade_zone("10:55", "11:00", "13:00"))
-        self.assertTrue(market_data.is_in_no_trade_zone("11:00", "11:00", "13:00"))
-        self.assertTrue(market_data.is_in_no_trade_zone("12:30", "11:00", "13:00"))
-        self.assertFalse(market_data.is_in_no_trade_zone("13:00", "11:00", "13:00"))
+        self.assertFalse(market_data.is_in_no_trade_zone("10:55", "11:00", "12:30"))
+        self.assertTrue(market_data.is_in_no_trade_zone("11:00", "11:00", "12:30"))
+        self.assertTrue(market_data.is_in_no_trade_zone("12:25", "11:00", "12:30"))
+        self.assertFalse(market_data.is_in_no_trade_zone("12:30", "11:00", "12:30"))
 
         with tempfile.TemporaryDirectory() as tmp:
             db.DB_PATH = os.path.join(tmp, "mig.db")
@@ -896,7 +896,7 @@ def evaluate_signal(option_candles, indicators, params):
             "force_exit_time": "15:10",
             "max_trades_per_day": 2,
             "no_trade_start": "11:00",
-            "no_trade_end": "13:00",
+            "no_trade_end": "12:30",
             "max_daily_loss": 2600.0,
         }
         positions = [
@@ -946,7 +946,7 @@ def evaluate_signal(option_candles, indicators, params):
         self.assertEqual(rep["force_exit_time"], "15:10")
         self.assertEqual(rep["max_trades_per_day"], 2)
         self.assertEqual(rep["no_trade_start"], "11:00")
-        self.assertEqual(rep["no_trade_end"], "13:00")
+        self.assertEqual(rep["no_trade_end"], "12:30")
         self.assertEqual(rep["max_daily_loss"], 2600.0)
         self.assertEqual(rep["closed_trades"], 2)
         self.assertEqual(rep["wins"], 1)
@@ -4197,6 +4197,114 @@ def evaluate_signal(option_candles, indicators, params):
                     self.assertEqual(modes, {"LIVE_PAPER"})
                 finally:
                     conn.close()
+            finally:
+                db.DB_PATH = orig_db
+
+    def test_ntz_normalization_migration_and_manual_patch_settings(self) -> None:
+        from http.server import ThreadingHTTPServer
+        import engine
+
+        self.assertEqual(market_data.normalize_hhmm("11.00"), "11:00")
+        self.assertEqual(market_data.normalize_hhmm("12.30"), "12:30")
+        self.assertEqual(market_data.normalize_hhmm("01.30pm"), "13:30")
+        self.assertEqual(market_data.normalize_hhmm("1:30 PM"), "13:30")
+        self.assertEqual(market_data.normalize_hhmm("09:45 IST"), "09:45")
+        self.assertEqual(market_data.normalize_hhmm("", ""), "")
+
+        self.assertTrue(market_data.is_in_no_trade_zone("11:15", "11.00", "12.30"))
+        self.assertFalse(market_data.is_in_no_trade_zone("12:35", "11.00", "12.30"))
+        self.assertFalse(market_data.is_in_no_trade_zone("11:15", "", ""))
+
+        orig_db = db.DB_PATH
+        with tempfile.TemporaryDirectory() as tmp:
+            db.DB_PATH = os.path.join(tmp, "ntz_mig.db")
+            try:
+                db.init_db()
+                created = db.create_user("ntz@gammadesk.in", "NTZ User", "Secret123!")
+                uid = created["user"]["id"]
+                token = created["token"]
+                conn = db.get_conn()
+                try:
+                    for slug in ("orb_breakout", "orm_breakout_15m", "nifty_breakout_bot", "orb_30m"):
+                        row = conn.execute(
+                            "SELECT no_trade_start, no_trade_end FROM strategies WHERE user_id = ? AND slug = ?",
+                            (uid, slug),
+                        ).fetchone()
+                        self.assertEqual((row["no_trade_start"], row["no_trade_end"]), ("11:00", "12:30"))
+
+                    # Simulate existing DB rows having old 11:00–13:00 and 11.30–01.30pm values
+                    conn.execute(
+                        "UPDATE strategies SET no_trade_start = '11:00', no_trade_end = '13:00' WHERE user_id = ? AND slug = 'orb_30m'",
+                        (uid,),
+                    )
+                    conn.execute(
+                        "UPDATE strategies SET no_trade_start = '11.30', no_trade_end = '01.30pm' WHERE user_id = ? AND slug = 'orb_breakout'",
+                        (uid,),
+                    )
+                    # Add a hyphenated custom strategy slug to verify PATCH handles hyphens too
+                    ts_now = db.now_ist_iso()
+                    conn.execute(
+                        """
+                        INSERT INTO strategies
+                        (user_id, slug, name, index_symbol, filename, description, mode, lots, timeframe, no_trade_start, no_trade_end, created_at, updated_at)
+                        VALUES (?, 'my-custom-ntz', 'My Custom NTZ', 'NIFTY', 'my-custom-ntz.py', 'Custom', 'PAPER', 1, '5m', '11:30', '13:30', ?, ?)
+                        """,
+                        (uid, ts_now, ts_now),
+                    )
+                    conn.commit()
+                    db.init_db()
+
+                    for slug in ("orb_30m", "orb_breakout", "my-custom-ntz"):
+                        migrated = conn.execute(
+                            "SELECT no_trade_start, no_trade_end FROM strategies WHERE user_id = ? AND slug = ?",
+                            (uid, slug),
+                        ).fetchone()
+                        self.assertEqual((migrated["no_trade_start"], migrated["no_trade_end"]), ("11:00", "12:30"))
+                finally:
+                    conn.close()
+
+                # Verify real HTTP PATCH saves dotted values, preserves cleared NTZ (""), and accepts hyphenated slugs
+                srv = ThreadingHTTPServer(("127.0.0.1", 0), engine.RequestHandler)
+                port = srv.server_address[1]
+                th = threading.Thread(target=srv.serve_forever, daemon=True)
+                th.start()
+                try:
+                    def patch_strat(slug: str, payload: dict) -> dict:
+                        req = urllib.request.Request(
+                            f"http://127.0.0.1:{port}/api/strategies/{slug}",
+                            data=json.dumps(payload).encode("utf-8"),
+                            headers={"Content-Type": "application/json", "Authorization": f"Bearer {token}"},
+                            method="PATCH",
+                        )
+                        with urllib.request.urlopen(req, timeout=5) as resp:
+                            return json.loads(resp.read().decode("utf-8"))
+
+                    res_dotted = patch_strat("orb_30m", {"no_trade_start": "11.00", "no_trade_end": "12.30", "max_daily_loss": 2000})
+                    self.assertEqual(res_dotted["strategy"]["no_trade_start"], "11:00")
+                    self.assertEqual(res_dotted["strategy"]["no_trade_end"], "12:30")
+
+                    res_cleared = patch_strat("my-custom-ntz", {"no_trade_start": "", "no_trade_end": ""})
+                    self.assertEqual(res_cleared["strategy"]["no_trade_start"], "")
+                    self.assertEqual(res_cleared["strategy"]["no_trade_end"], "")
+                finally:
+                    srv.shutdown()
+                    srv.server_close()
+
+                conn2 = db.get_conn()
+                try:
+                    r_orb = conn2.execute(
+                        "SELECT no_trade_start, no_trade_end, max_daily_loss FROM strategies WHERE user_id = ? AND slug = 'orb_30m'",
+                        (uid,),
+                    ).fetchone()
+                    self.assertEqual((r_orb["no_trade_start"], r_orb["no_trade_end"], r_orb["max_daily_loss"]), ("11:00", "12:30", 2000.0))
+
+                    r_cust = conn2.execute(
+                        "SELECT no_trade_start, no_trade_end FROM strategies WHERE user_id = ? AND slug = 'my-custom-ntz'",
+                        (uid,),
+                    ).fetchone()
+                    self.assertEqual((r_cust["no_trade_start"], r_cust["no_trade_end"]), ("", ""))
+                finally:
+                    conn2.close()
             finally:
                 db.DB_PATH = orig_db
 

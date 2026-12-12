@@ -50,7 +50,7 @@ DEFAULT_STRATEGIES = [
         "force_exit_time": "15:10",
         "max_trades_per_day": 2,
         "no_trade_start": "11:00",
-        "no_trade_end": "13:00",
+        "no_trade_end": "12:30",
         "max_daily_loss": 2600.0,
         "timeframe": "5m",
         "code_text": '''# orb_breakout.py — 5m ORB Breakout (09:15–09:20 Premium High) · ITM1 CE & PE · 2 Lots
@@ -92,7 +92,7 @@ def evaluate_signal(option_candles, indicators, params):
         "force_exit_time": "15:10",
         "max_trades_per_day": 2,
         "no_trade_start": "11:00",
-        "no_trade_end": "13:00",
+        "no_trade_end": "12:30",
         "max_daily_loss": 2600.0,
         "timeframe": "15m",
         "code_text": '''# orm_breakout_15m.py — 15m ORM Breakout (09:15–09:30 Premium High) · ITM1 CE & PE · 2 Lots
@@ -134,7 +134,7 @@ def evaluate_signal(option_candles, indicators, params):
         "force_exit_time": "15:10",
         "max_trades_per_day": 2,
         "no_trade_start": "11:00",
-        "no_trade_end": "13:00",
+        "no_trade_end": "12:30",
         "max_daily_loss": 2600.0,
         "timeframe": "5m",
         "code_text": '''# nifty_breakout_bot.py — 5m Nifty 9:30 Breakout (09:30–09:35 Premium High) · ITM1 CE & PE · 2 Lots
@@ -177,7 +177,7 @@ def evaluate_signal(option_candles, indicators, params):
         "force_exit_time": "15:10",
         "max_trades_per_day": 2,
         "no_trade_start": "11:00",
-        "no_trade_end": "13:00",
+        "no_trade_end": "12:30",
         "max_daily_loss": 2600.0,
         "timeframe": "5m",
         "code_text": '''# orb_30m.py — ORB_30M (1st 30m High 09:15–09:45 -> 5m Breakout Close -> Next Candle Entry + SL 20 + Trailing SL @+26) · 2 Lots
@@ -187,7 +187,7 @@ def evaluate_signal(option_candles, indicators, params):
     Reference: 1st 30-min candle high (09:15–09:45 IST) on option chart
     Trigger: Completed 5m candle (>= 09:45) breaks & closes strictly above 30m high -> enter next candle open
     Stop Loss: -20 pts (or Breakout 5m low if sl_pts=0) | Trailing SL: at +26 pts moves SL to max(Entry+2, Peak-12) | Target: +30 pts
-    Risk: 2 lots (130 units) · Max 2 trades/day (1st TGT stops) · 11:00–13:00 NTZ · ₹2,600 Max Daily Loss · 15:10 Exit
+    Risk: 2 lots (130 units) · Max 2 trades/day (1st TGT stops) · 11:00–12:30 NTZ · ₹2,600 Max Daily Loss · 15:10 Exit
     """
     orb_30m_high = indicators.get("orb_30m_high")
     if not orb_30m_high or len(option_candles) < 3:
@@ -714,7 +714,7 @@ def _init_db_once() -> None:
                     force_exit_time TEXT NOT NULL DEFAULT '15:10',
                     max_trades_per_day INTEGER NOT NULL DEFAULT 2,
                     no_trade_start TEXT NOT NULL DEFAULT '11:00',
-                    no_trade_end TEXT NOT NULL DEFAULT '13:00',
+                    no_trade_end TEXT NOT NULL DEFAULT '12:30',
                     max_daily_loss REAL NOT NULL DEFAULT 1300.0,
                     timeframe TEXT NOT NULL DEFAULT '5m',
                     code_text TEXT NOT NULL DEFAULT '',
@@ -862,7 +862,7 @@ def _migrate_strategies_schema_and_defaults(conn: sqlite3.Connection) -> None:
         ("force_exit_time", "TEXT NOT NULL DEFAULT '15:10'"),
         ("max_trades_per_day", "INTEGER NOT NULL DEFAULT 2"),
         ("no_trade_start", "TEXT NOT NULL DEFAULT '11:00'"),
-        ("no_trade_end", "TEXT NOT NULL DEFAULT '13:00'"),
+        ("no_trade_end", "TEXT NOT NULL DEFAULT '12:30'"),
         ("max_daily_loss", "REAL NOT NULL DEFAULT 1300.0"),
     ]
     for col_name, col_def in migrations:
@@ -880,6 +880,47 @@ def _migrate_strategies_schema_and_defaults(conn: sqlite3.Connection) -> None:
     placeholders = ",".join("?" for _ in LEGACY_DEFAULT_SLUGS)
     conn.execute(f"DELETE FROM strategies WHERE slug IN ({placeholders})", LEGACY_DEFAULT_SLUGS)
     conn.execute("UPDATE strategies SET max_trades_per_day = 2 WHERE max_trades_per_day > 2 OR max_trades_per_day < 1")
+
+    def _norm_hhmm(raw: object) -> str:
+        if raw is None:
+            return ""
+        txt = str(raw).strip().lower()
+        if not txt:
+            return ""
+        is_pm = "pm" in txt
+        is_am = "am" in txt
+        cleaned = txt.replace("ist", "").replace("am", "").replace("pm", "").strip().replace(".", ":").replace("-", ":")
+        parts = [p.strip() for p in cleaned.split(":") if p.strip() != ""]
+        if not parts or not parts[0].isdigit():
+            return str(raw).strip()
+        hh = int(parts[0])
+        mm = int(parts[1][:2]) if len(parts) >= 2 and parts[1][:2].isdigit() else 0
+        if is_pm and hh < 12:
+            hh += 12
+        elif is_am and hh == 12:
+            hh = 0
+        if not (0 <= hh <= 23 and 0 <= mm <= 59):
+            return str(raw).strip()
+        return f"{hh:02d}:{mm:02d}"
+
+    for st_row in conn.execute("SELECT id, no_trade_start, no_trade_end, force_exit_time FROM strategies").fetchall():
+        ns = _norm_hhmm(st_row["no_trade_start"])
+        ne = _norm_hhmm(st_row["no_trade_end"])
+        fe = _norm_hhmm(st_row["force_exit_time"])
+        if (ns, ne) in (
+            ("11:00", "13:00"),
+            ("11:30", "13:30"),
+            ("11:30", "01:30"),
+            ("11:00", "13:30"),
+            ("11:30", "13:00"),
+            ("11:00", "01:30"),
+        ):
+            ns, ne = "11:00", "12:30"
+        if ns != (st_row["no_trade_start"] or "") or ne != (st_row["no_trade_end"] or "") or fe != (st_row["force_exit_time"] or ""):
+            conn.execute(
+                "UPDATE strategies SET no_trade_start = ?, no_trade_end = ?, force_exit_time = ? WHERE id = ?",
+                (ns, ne, fe or "15:10", st_row["id"]),
+            )
 
     try:
         import json as _json
@@ -987,6 +1028,11 @@ def _migrate_strategies_schema_and_defaults(conn: sqlite3.Connection) -> None:
                 conn.execute(
                     "UPDATE strategies SET sl_pts = ?, description = ?, code_text = ?, updated_at = ? WHERE id = ?",
                     (st["sl_pts"], st["description"], st["code_text"], ts, existing["id"]),
+                )
+            elif st["slug"] == "orb_30m":
+                conn.execute(
+                    "UPDATE strategies SET code_text = ? WHERE id = ? AND code_text LIKE '%11:00–13:00 NTZ%'",
+                    (st["code_text"], existing["id"]),
                 )
             elif st["slug"] == "option_pdh_pdl_pullback" and "42 <= RSI(14) <= 78" in (existing["description"] or ""):
                 conn.execute(

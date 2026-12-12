@@ -1344,10 +1344,10 @@ def _compute_strategy_report(strat: dict, positions: list[dict], today_str: str)
         "lots": int(strat.get("lots") or 2),
         "target_pts": float(strat.get("target_pts") if strat.get("target_pts") is not None else 20.0),
         "sl_pts": float(strat.get("sl_pts") if strat.get("sl_pts") is not None else 10.0),
-        "force_exit_time": str(strat.get("force_exit_time") or "15:10"),
+        "force_exit_time": market_data.normalize_hhmm(strat.get("force_exit_time"), "15:10") or "15:10",
         "max_trades_per_day": int(strat.get("max_trades_per_day") or 2),
-        "no_trade_start": str(strat.get("no_trade_start") or "11:00"),
-        "no_trade_end": str(strat.get("no_trade_end") or "13:00"),
+        "no_trade_start": market_data.normalize_hhmm(strat.get("no_trade_start"), "") if strat.get("no_trade_start") is not None else "11:00",
+        "no_trade_end": market_data.normalize_hhmm(strat.get("no_trade_end"), "") if strat.get("no_trade_end") is not None else "12:30",
         "max_daily_loss": float(strat.get("max_daily_loss") if strat.get("max_daily_loss") is not None else 2600.0),
         "total_trades": len(s_pos),
         "open_trades": len(opened),
@@ -2854,10 +2854,10 @@ class RequestHandler(BaseHTTPRequestHandler):
                             market_data.format_strike_mode(
                                 *market_data.parse_strike_mode(str(body.get("strike_mode", "ITM1_915")), slug)
                             ),
-                            str(body.get("force_exit_time", "15:10")),
+                            market_data.normalize_hhmm(body.get("force_exit_time", "15:10"), "15:10") or "15:10",
                             min(2, max(1, int(body.get("max_trades_per_day", 2) or 2))),
-                            str(body.get("no_trade_start", "11:00")),
-                            str(body.get("no_trade_end", "13:00")),
+                            market_data.normalize_hhmm(body.get("no_trade_start", "11:00"), ""),
+                            market_data.normalize_hhmm(body.get("no_trade_end", "12:30"), ""),
                             float(body.get("max_daily_loss", 2600.0)),
                             timeframe,
                             code_text,
@@ -3026,9 +3026,9 @@ class RequestHandler(BaseHTTPRequestHandler):
                     slippage_pts=float(body.get("slippage_pts", 0.5)),
                     brokerage_per_order=float(body.get("brokerage_per_order", 20.0)),
                     max_trades_per_day=int(body.get("max_trades_per_day", st["max_trades_per_day"] if st else 2)),
-                    no_trade_start=str(body.get("no_trade_start", st["no_trade_start"] if st else "11:00")),
-                    no_trade_end=str(body.get("no_trade_end", st["no_trade_end"] if st else "13:00")),
-                    force_exit_time=str(body.get("force_exit_time", st["force_exit_time"] if st else "15:10")),
+                    no_trade_start=market_data.normalize_hhmm(body.get("no_trade_start", st["no_trade_start"] if (st and st["no_trade_start"] is not None) else "11:00"), ""),
+                    no_trade_end=market_data.normalize_hhmm(body.get("no_trade_end", st["no_trade_end"] if (st and st["no_trade_end"] is not None) else "12:30"), ""),
+                    force_exit_time=market_data.normalize_hhmm(body.get("force_exit_time", st["force_exit_time"] if st else "15:10"), "15:10") or "15:10",
                     max_daily_loss=float(body.get("max_daily_loss", st["max_daily_loss"] if st else 2600.0)),
                     apply_on=str(body.get("apply_on", st["apply_on"] if st else "BOTH")),
                     code_text=st["code_text"] if st else None,
@@ -3060,7 +3060,7 @@ class RequestHandler(BaseHTTPRequestHandler):
             user_id = user["id"]
             body = self._read_json()
 
-            m_st = re.match(r"^/api/strategies/([a-z0-9_]+)$", path)
+            m_st = re.match(r"^/api/strategies/([a-z0-9_-]+)$", path)
             if m_st:
                 slug = m_st.group(1)
                 conn = db.get_conn()
@@ -3094,10 +3094,12 @@ class RequestHandler(BaseHTTPRequestHandler):
                     else:
                         itm_d, sm_anchor = market_data.parse_strike_mode(raw_strike_mode, slug)
                         strike_mode = market_data.format_strike_mode(itm_d, sm_anchor)
-                    force_exit_time = str(body.get("force_exit_time", st["force_exit_time"] or "15:10"))
+                    force_exit_time = market_data.normalize_hhmm(body.get("force_exit_time", st["force_exit_time"] or "15:10"), "15:10") or "15:10"
                     max_trades_per_day = min(2, max(1, int(body.get("max_trades_per_day", st["max_trades_per_day"] or 2) or 2)))
-                    no_trade_start = str(body.get("no_trade_start", st["no_trade_start"] or "11:00"))
-                    no_trade_end = str(body.get("no_trade_end", st["no_trade_end"] or "13:00"))
+                    raw_ntz_s = body.get("no_trade_start", st["no_trade_start"] if st["no_trade_start"] is not None else "11:00")
+                    raw_ntz_e = body.get("no_trade_end", st["no_trade_end"] if st["no_trade_end"] is not None else "12:30")
+                    no_trade_start = market_data.normalize_hhmm(raw_ntz_s, "")
+                    no_trade_end = market_data.normalize_hhmm(raw_ntz_e, "")
                     max_daily_loss = float(body.get("max_daily_loss", st["max_daily_loss"] or 1300.0))
                     index_symbol = str(body.get("index_symbol", st["index_symbol"])).upper()
                     tf_raw = str(body.get("timeframe", st["timeframe"] or "5m")).lower()
@@ -3529,9 +3531,9 @@ def _run_auto_engine_cycle(conn, user_id: int, now_hm: str, today: str, market_o
     placed = 0
     for st in strategies:
         slug = st["slug"]
-        ntz_start = st["no_trade_start"] or "11:00"
-        ntz_end = st["no_trade_end"] or "13:00"
-        force_exit_time = st["force_exit_time"] or "15:10"
+        ntz_start = st["no_trade_start"] if st["no_trade_start"] is not None else "11:00"
+        ntz_end = st["no_trade_end"] if st["no_trade_end"] is not None else "12:30"
+        force_exit_time = market_data.normalize_hhmm(st["force_exit_time"], "15:10") or "15:10"
         if market_data.is_in_no_trade_zone(now_hm, ntz_start, ntz_end):
             continue
         if now_hm >= force_exit_time:
@@ -3855,9 +3857,9 @@ def _execute_strategy_scan(conn, user_id: int, slug: str, body: dict) -> tuple[i
     ).fetchall()
     max_trades = min(2, max(1, int(st["max_trades_per_day"] or 2)))
     max_loss = float(st["max_daily_loss"] or 1300.0)
-    ntz_start = st["no_trade_start"] or "11:00"
-    ntz_end = st["no_trade_end"] or "13:00"
-    force_exit_time = st["force_exit_time"] or "15:10"
+    ntz_start = st["no_trade_start"] if st["no_trade_start"] is not None else "11:00"
+    ntz_end = st["no_trade_end"] if st["no_trade_end"] is not None else "12:30"
+    force_exit_time = market_data.normalize_hhmm(st["force_exit_time"], "15:10") or "15:10"
     apply_on = st["apply_on"] or "BOTH"
 
     force_paper = bool(body.get("force_execute", False))
