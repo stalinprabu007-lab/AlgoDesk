@@ -822,6 +822,10 @@ def _init_db_once() -> None:
                     updated_at TEXT NOT NULL,
                     FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE
                 );
+                CREATE TABLE IF NOT EXISTS schema_migrations (
+                    name TEXT PRIMARY KEY,
+                    applied_at TEXT NOT NULL
+                );
                 """
             )
             _migrate_strategies_schema_and_defaults(conn)
@@ -973,6 +977,67 @@ def _migrate_strategies_schema_and_defaults(conn: sqlite3.Connection) -> None:
         pass
 
     ts = now_ist_iso()
+    conn.execute(
+        """
+        CREATE TABLE IF NOT EXISTS schema_migrations (
+            name TEXT PRIMARY KEY,
+            applied_at TEXT NOT NULL
+        )
+        """
+    )
+    mig_row = conn.execute(
+        "SELECT 1 FROM schema_migrations WHERE name = 'decrease_1pt_all_settings_v1'"
+    ).fetchone()
+    undo_row = conn.execute(
+        "SELECT 1 FROM schema_migrations WHERE name = 'undo_decrease_1pt_all_settings_v1'"
+    ).fetchone()
+    if mig_row and not undo_row:
+        default_by_slug = {st["slug"]: st for st in DEFAULT_STRATEGIES}
+        for row in conn.execute(
+            "SELECT id, slug, target_pts, sl_pts, target_pct, sl_pct, description, code_text FROM strategies"
+        ).fetchall():
+            old_t = float(row["target_pts"] or 0.0)
+            old_s = float(row["sl_pts"] or 0.0)
+            old_tp = float(row["target_pct"] or 0.0)
+            old_sp = float(row["sl_pct"] or 0.0)
+            new_t = round(old_t + 1.0, 2) if old_t > 0.0 else old_t
+            new_s = round(old_s + 1.0, 2) if old_s > 0.0 else old_s
+            new_tp = round(old_tp + 1.0, 2) if old_tp > 0.0 else old_tp
+            new_sp = round(old_sp + 1.0, 2) if old_sp > 0.0 else old_sp
+            new_desc = row["description"] or ""
+            new_code = row["code_text"] or ""
+            dflt = default_by_slug.get(row["slug"])
+            if dflt:
+                if "+19 TGT · -9 SL" in new_desc:
+                    new_desc = new_desc.replace("+19 TGT · -9 SL", "+20 TGT · -10 SL")
+                if "SL: -19 pts · Trailing SL @ +25 (Peak-12, min BE+2) · +29 pts Target" in new_desc:
+                    new_desc = new_desc.replace(
+                        "SL: -19 pts · Trailing SL @ +25 (Peak-12, min BE+2) · +29 pts Target",
+                        "SL: -20 pts · Trailing SL @ +26 (Peak-12, min BE+2) · +30 pts Target",
+                    )
+                if "Trail @+25 -> +29 TGT" in new_code or "SL 19 + Trailing SL @+25" in new_code or "+19 pts Target | -9 pts SL" in new_code:
+                    new_code = dflt["code_text"]
+            if (
+                new_t != old_t
+                or new_s != old_s
+                or new_tp != old_tp
+                or new_sp != old_sp
+                or new_desc != (row["description"] or "")
+                or new_code != (row["code_text"] or "")
+            ):
+                conn.execute(
+                    """
+                    UPDATE strategies
+                    SET target_pts = ?, sl_pts = ?, target_pct = ?, sl_pct = ?, description = ?, code_text = ?, updated_at = ?
+                    WHERE id = ?
+                    """,
+                    (new_t, new_s, new_tp, new_sp, new_desc, new_code, ts, row["id"]),
+                )
+        conn.execute(
+            "INSERT OR IGNORE INTO schema_migrations (name, applied_at) VALUES ('undo_decrease_1pt_all_settings_v1', ?)",
+            (ts,),
+        )
+
     user_ids = [r["id"] for r in conn.execute("SELECT id FROM users").fetchall()]
     for uid in user_ids:
         deleted_rows = conn.execute(

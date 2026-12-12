@@ -246,6 +246,21 @@ class TestGammaDeskPythonEngine(unittest.TestCase):
                 ).fetchone()
                 self.assertIsNotNone(prim)
                 self.assertEqual(prim["broker_code"], "angelone")
+
+                # Verify undo_decrease_1pt_all_settings_v1 restores rows affected by decrease_1pt_all_settings_v1 and never repeats
+                conn.execute("UPDATE strategies SET target_pts = 29.0, sl_pts = 19.0, target_pct = 29.0, sl_pct = 0.0 WHERE user_id = ? AND slug = 'orb_30m'", (created["user"]["id"],))
+                conn.execute("UPDATE strategies SET target_pts = 19.0, sl_pts = 9.0, target_pct = 19.0, sl_pct = 9.0 WHERE user_id = ? AND slug = 'orb_breakout'", (created["user"]["id"],))
+                conn.execute("INSERT OR IGNORE INTO schema_migrations (name, applied_at) VALUES ('decrease_1pt_all_settings_v1', ?)", (ts_now,))
+                conn.execute("DELETE FROM schema_migrations WHERE name = 'undo_decrease_1pt_all_settings_v1'")
+                conn.commit()
+                db.init_db()
+                db.init_db()
+                orb30 = conn.execute("SELECT target_pts, sl_pts FROM strategies WHERE user_id = ? AND slug = 'orb_30m'", (created["user"]["id"],)).fetchone()
+                orb5 = conn.execute("SELECT target_pts, sl_pts FROM strategies WHERE user_id = ? AND slug = 'orb_breakout'", (created["user"]["id"],)).fetchone()
+                pb = conn.execute("SELECT target_pts, sl_pts FROM strategies WHERE user_id = ? AND slug = 'option_pdh_pdl_pullback'", (created["user"]["id"],)).fetchone()
+                self.assertEqual((orb30["target_pts"], orb30["sl_pts"]), (30.0, 20.0))
+                self.assertEqual((orb5["target_pts"], orb5["sl_pts"]), (20.0, 10.0))
+                self.assertEqual((pb["target_pts"], pb["sl_pts"]), (0.0, 0.0))
             finally:
                 conn.close()
 
@@ -1779,7 +1794,7 @@ def evaluate_signal(option_candles, indicators, params):
                     engine._mark_to_market_paper_positions(conn, uid)
                 self.assertEqual(len(placed_orders), 2)
                 self.assertEqual(placed_orders[1]["side"], "SELL")
-                # Target hit at target_p=256.13 -> 256.13 - _live_aggressive_buffer(256.13)=3.84 -> 252.29 -> rounded to 0.05 tick = 252.30
+                # Target hit at target_p=256.13 -> 256.13 - _live_aggressive_buffer(256.13)=3.84 -> 252.29 -> 252.30
                 self.assertEqual(placed_orders[1]["price"], 252.30)
                 pos_closed = conn.execute("SELECT status FROM positions WHERE user_id = ? AND mode = 'LIVE'", (uid,)).fetchone()
                 self.assertEqual(pos_closed["status"], "CLOSED")

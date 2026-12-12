@@ -596,7 +596,7 @@ export const StrategiesPage: React.FC<StrategiesPageProps> = ({
           </label>
         </div>
 
-        <div className="flex items-center gap-3 font-mono text-slate-500 dark:text-slate-400">
+        <div className="flex items-center gap-2 font-mono text-slate-500 dark:text-slate-400">
           {hasRefineFilters && (
             <button
               type="button"
