@@ -128,6 +128,7 @@ class TestGammaDeskPythonEngine(unittest.TestCase):
                         "orm_breakout_15m",
                         "nifty_breakout_bot",
                         "orb_30m",
+                        "spot_orb_30m",
                         "ema9_ema20_vwap_rsi_5m",
                         "bb_squeeze_breakout_5m",
                         "option_orb_retest_5m",
@@ -188,6 +189,20 @@ class TestGammaDeskPythonEngine(unittest.TestCase):
                 self.assertEqual(by_slug["orb_30m"]["max_daily_loss"], 2600.0)
                 self.assertEqual(by_slug["orb_30m"]["max_trades_per_day"], 2)
                 self.assertEqual(by_slug["orb_30m"]["force_exit_time"], "15:10")
+
+                # Spot 30M ORB: Spot 1st 30m H/L -> Green > H buys ITM1 CE / Red < L buys ITM1 PE, +24/-10 option, Trail @+15, ₹2000 cap
+                self.assertEqual(by_slug["spot_orb_30m"]["name"], "Spot 30M ORB")
+                self.assertEqual(by_slug["spot_orb_30m"]["timeframe"], "5m")
+                self.assertEqual(by_slug["spot_orb_30m"]["apply_on"], "BOTH")
+                self.assertEqual(by_slug["spot_orb_30m"]["strike_mode"], "ITM1_915")
+                self.assertEqual(by_slug["spot_orb_30m"]["lots"], 2)
+                self.assertEqual(by_slug["spot_orb_30m"]["target_pts"], 24.0)
+                self.assertEqual(by_slug["spot_orb_30m"]["sl_pts"], 10.0)
+                self.assertEqual(by_slug["spot_orb_30m"]["max_daily_loss"], 2000.0)
+                self.assertEqual(by_slug["spot_orb_30m"]["max_trades_per_day"], 2)
+                self.assertEqual(by_slug["spot_orb_30m"]["no_trade_start"], "11:00")
+                self.assertEqual(by_slug["spot_orb_30m"]["no_trade_end"], "12:30")
+                self.assertEqual(by_slug["spot_orb_30m"]["force_exit_time"], "15:10")
 
                 # Verify all Renko + deprecated slugs are in LEGACY_DEFAULT_SLUGS
                 for removed_slug in (
@@ -4329,6 +4344,178 @@ def evaluate_signal(option_candles, indicators, params):
                 finally:
                     conn2.close()
             finally:
+                db.DB_PATH = orig_db
+
+    def test_spot_orb_30m_ce_pe_signals_trailing_and_backtest(self) -> None:
+        from datetime import datetime
+        from unittest import mock
+        import engine
+
+        # 1. Trailing SL check: holds SL below +15 pts gain; trails monotonically to max(entry+2, peak-10) at/above +15 pts
+        self.assertEqual(market_data.compute_trailing_sl("spot_orb_30m", 200.0, 190.0, 214.9, target_pts=24.0), 190.0)
+        self.assertEqual(market_data.compute_trailing_sl("spot_orb_30m", 200.0, 190.0, 215.0, target_pts=24.0), 205.0)
+        trailed = market_data.compute_trailing_sl("spot_orb_30m", 200.0, 205.0, 221.0, target_pts=24.0)
+        self.assertEqual(trailed, 211.0)
+        self.assertEqual(market_data.compute_trailing_sl("spot_orb_30m", 200.0, trailed, 216.0, target_pts=24.0), 211.0)
+
+        # 2. Spot signal evaluation checks (Green close > 30m Spot High -> CE; Red close < 30m Spot Low -> PE)
+        today_str = "2026-12-03"
+        def make_bar(hh: int, mm: int, o: float, h: float, l: float, c: float) -> dict:
+            hhmm = f"{hh:02d}:{mm:02d}"
+            return {
+                "ts": int(datetime(2026, 12, 3, hh, mm, tzinfo=market_data.IST).timestamp()),
+                "time": f"{today_str} {hhmm}",
+                "hhmm": hhmm,
+                "date": today_str,
+                "open": o,
+                "high": h,
+                "low": l,
+                "close": c,
+                "volume": 1000,
+            }
+
+        spot_bars_ce = [
+            make_bar(9, 15, 25000.0, 25040.0, 24980.0, 25020.0),
+            make_bar(9, 30, 25020.0, 25060.0, 24990.0, 25035.0),  # 30m Spot High=25060, Low=24980
+            make_bar(9, 45, 25075.0, 25080.0, 25061.0, 25065.0),  # Red candle > 25060 -> MUST NOT trigger CE
+            make_bar(9, 50, 25055.0, 25078.0, 25052.0, 25074.0),  # Green candle > 25060 -> MUST trigger CE
+            make_bar(9, 55, 25074.0, 25095.0, 25070.0, 25090.0),  # Continuation Green -> fresh trigger already fired
+            make_bar(10, 0, 25090.0, 25092.0, 25075.0, 25080.0),
+        ]
+        opt_bars_ce = [
+            make_bar(9, 15, 190.0, 196.0, 188.0, 194.0),
+            make_bar(9, 30, 194.0, 200.0, 192.0, 197.0),
+            make_bar(9, 45, 198.0, 202.0, 196.0, 199.0),
+            make_bar(9, 50, 199.0, 204.0, 198.0, 203.0),
+            # Entry bar 09:55 open=204.0 (+0.5 slip = 204.5, SL=194.5, TGT=228.5). Peaks 222.5 (+18) -> trails to 212.5
+            make_bar(9, 55, 204.0, 222.5, 202.0, 220.0),
+            # Next bar dips to 210 -> exits via TRAIL_SL at 212.5!
+            make_bar(10, 0, 219.0, 220.0, 210.0, 211.0),
+        ]
+
+        ind_ce = market_data.compute_option_indicators(opt_bars_ce, spot_candles=spot_bars_ce)
+        self.assertEqual(ind_ce["spot_orb_30m_high"], 25060.0)
+        self.assertEqual(ind_ce["spot_orb_30m_low"], 24980.0)
+        ind_ce["spot_candles"] = spot_bars_ce
+
+        # Before 09:45 -> None
+        self.assertIsNone(market_data.evaluate_option_strategy("spot_orb_30m", opt_bars_ce, 2, ind_ce, params={"option_type": "CE"}))
+        # After red close above high (idx 3 evaluates prev=09:45) -> None
+        self.assertIsNone(market_data.evaluate_option_strategy("spot_orb_30m", opt_bars_ce, 3, ind_ce, params={"option_type": "CE"}))
+        # After green close above high (idx 4 evaluates prev=09:50) -> BUY CE
+        sig_ce = market_data.evaluate_option_strategy("spot_orb_30m", opt_bars_ce, 4, ind_ce, params={"option_type": "CE", "target_pts": 24, "sl_pts": 10})
+        self.assertIsNotNone(sig_ce)
+        self.assertEqual(sig_ce["option_type"], "CE")
+        self.assertEqual(sig_ce["entry_at"], "open")
+
+        # 3. Red candle below Spot 30m Low triggers PE (and Green candle below Low does not)
+        spot_bars_pe = [
+            make_bar(9, 15, 25020.0, 25040.0, 24980.0, 25010.0),
+            make_bar(9, 30, 25010.0, 25060.0, 24990.0, 25005.0),  # 30m Spot High=25060, Low=24980
+            make_bar(9, 45, 24965.0, 24978.0, 24960.0, 24975.0),  # Green candle < 24980 -> MUST NOT trigger PE
+            make_bar(9, 50, 24978.0, 24982.0, 24955.0, 24960.0),  # Red candle < 24980 -> MUST trigger PE
+            make_bar(9, 55, 24960.0, 24965.0, 24940.0, 24945.0),
+        ]
+        opt_bars_pe = [
+            make_bar(9, 15, 180.0, 185.0, 175.0, 178.0),
+            make_bar(9, 30, 178.0, 182.0, 174.0, 179.0),
+            make_bar(9, 45, 179.0, 186.0, 178.0, 184.0),
+            make_bar(9, 50, 184.0, 195.0, 183.0, 194.0),
+            make_bar(9, 55, 195.0, 222.0, 194.0, 220.0),
+        ]
+        ind_pe = market_data.compute_option_indicators(opt_bars_pe, spot_candles=spot_bars_pe)
+        ind_pe["spot_candles"] = spot_bars_pe
+        self.assertIsNone(market_data.evaluate_option_strategy("spot_orb_30m", opt_bars_pe, 3, ind_pe, params={"option_type": "PE"}))
+        sig_pe = market_data.evaluate_option_strategy("spot_orb_30m", opt_bars_pe, 4, ind_pe, params={"option_type": "PE", "target_pts": 24, "sl_pts": 10})
+        self.assertIsNotNone(sig_pe)
+        self.assertEqual(sig_pe["option_type"], "PE")
+        self.assertEqual(sig_pe["entry_at"], "open")
+
+        # 4. Backtest end-to-end with +24 TGT, -10 SL & Trailing SL @+15 -> TRAIL_SL @ 212.5
+        vix_bars = [{"ts": 1, "time": today_str, "date": today_str, "open": 14.0, "high": 14.0, "low": 14.0, "close": 14.0, "volume": 0}]
+        with mock.patch.object(
+            market_data,
+            "fetch_yahoo_chart",
+            side_effect=lambda sym, interval="5m", range_str="60d", ttl_seconds=60: (
+                {"price": 14.0, "candles": vix_bars} if sym == "^INDIAVIX" else {"price": spot_bars_ce[-1]["close"], "candles": spot_bars_ce}
+            ),
+        ), mock.patch.object(
+            market_data,
+            "_spot_to_option_candles",
+            return_value=opt_bars_ce,
+        ):
+            bt = market_data.run_backtest(
+                strategy_slug="spot_orb_30m",
+                index_symbol="NIFTY",
+                period="1M",
+                target_pts=24.0,
+                sl_pts=10.0,
+                lots=2,
+                slippage_pts=0.5,
+                apply_on="CE",
+            )
+        self.assertEqual(len(bt["trades"]), 1)
+        tr = bt["trades"][0]
+        self.assertEqual(tr["reason"], "TRAIL_SL")
+        self.assertEqual(tr["exit"], 212.5)
+        self.assertEqual(bt["replay_indicators"]["spot_orb_30m_high"], 25060.0)
+        self.assertEqual(bt["replay_indicators"]["spot_orb_30m_low"], 24980.0)
+
+        # 5. Live daily loss limit (₹2000) & 2-trade cap enforcement
+        self.assertTrue(market_data.can_open_strategy_trade_today([], 2)[0])
+        self.assertTrue(market_data.can_open_strategy_trade_today([{"status": "CLOSED", "realized_pnl": -1300.0, "exit_reason": "SL"}], 2)[0])
+        self.assertFalse(market_data.can_open_strategy_trade_today([{"status": "CLOSED", "realized_pnl": 3120.0, "exit_reason": "TARGET"}], 2)[0])
+        self.assertFalse(
+            market_data.can_open_strategy_trade_today(
+                [
+                    {"status": "CLOSED", "realized_pnl": -1300.0, "exit_reason": "SL"},
+                    {"status": "CLOSED", "realized_pnl": 1000.0, "exit_reason": "TARGET"},
+                ],
+                2,
+            )[0]
+        )
+
+        orig_db = db.DB_PATH
+        with tempfile.TemporaryDirectory() as td:
+            db.DB_PATH = os.path.join(td, "spot_orb_30m_risk.db")
+            db.init_db()
+            created = db.create_user("spotorb@gammadesk.in", "Spot Orb User", "Secret123!")
+            uid = created["user"]["id"]
+            conn = db.get_conn()
+            try:
+                fixed_now = datetime(2026, 12, 3, 10, 5, tzinfo=market_data.IST)
+                with mock.patch.object(db, "now_ist", return_value=fixed_now), mock.patch.object(
+                    market_data, "is_indian_market_open", return_value=(True, "Open")
+                ):
+                    engine._place_order_core(
+                        conn,
+                        uid,
+                        {
+                            "mode": "PAPER",
+                            "broker_code": "paper",
+                            "strategy_slug": "spot_orb_30m",
+                            "index_symbol": "NIFTY",
+                            "strike": 25000,
+                            "option_type": "CE",
+                            "side": "BUY",
+                            "order_type": "LIMIT",
+                            "price": 200.0,
+                            "lots": 2,
+                            "target_pts": 24.0,
+                            "sl_pts": 10.0,
+                        },
+                    )
+                    conn.execute(
+                        "UPDATE positions SET status='CLOSED', realized_pnl=-2000.0, exit_reason='SL', exit_time='2026-12-03 10:02:00' WHERE user_id=? AND strategy_slug='spot_orb_30m'",
+                        (uid,),
+                    )
+                    conn.commit()
+                    status_code, scan_res = engine._execute_strategy_scan(conn, uid, "spot_orb_30m", {})
+                    self.assertEqual(status_code, 200)
+                    self.assertFalse(scan_res.get("triggered"))
+                    self.assertIn("2,000", str(scan_res.get("message", "")))
+            finally:
+                conn.close()
                 db.DB_PATH = orig_db
 
 

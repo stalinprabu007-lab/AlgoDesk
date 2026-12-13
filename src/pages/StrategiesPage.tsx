@@ -794,6 +794,13 @@ export const StrategiesPage: React.FC<StrategiesPageProps> = ({
                               Trail +{Math.max(14, Number((((st.target_pts ?? 30) || 30) * (26 / 30)).toFixed(1)))}
                             </span>
                           </span>
+                        ) : st.slug === 'spot_orb_30m' ? (
+                          <span className="whitespace-nowrap">
+                            +{st.target_pts ?? 24}/-{st.sl_pts ?? 10} ·{' '}
+                            <span className="font-semibold text-violet-600 dark:text-violet-300">
+                              Trail +{Math.max(8, Number((((st.target_pts ?? 24) || 24) * (15 / 24)).toFixed(1)))}
+                            </span>
+                          </span>
                         ) : (
                           <span className="whitespace-nowrap">
                             +{st.target_pts ?? 20}/-{st.sl_pts ?? 10}

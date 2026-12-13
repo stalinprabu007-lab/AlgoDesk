@@ -76,6 +76,8 @@ export interface OptionChartIndicators {
   orb_915_high?: number | null;
   orb_930_high?: number | null;
   orb_30m_high?: number | null;
+  spot_orb_30m_high?: number | null;
+  spot_orb_30m_low?: number | null;
   option_or_high?: number | null;
   option_or_low?: number | null;
   spot_pdh?: number | null;

@@ -20,8 +20,23 @@ test('getStrategyDisplayMeta identifies orb_30m trailing SL proportional to targ
     index_symbol: 'NIFTY',
   });
   assert.equal(meta.isOrb30m, true);
+  assert.equal(meta.isSpotOrb30m, false);
   assert.equal(meta.isRenko, false);
   assert.equal(meta.trailingSlLabel, 'Trail @+26->Peak-12 (min BE+2)');
+});
+
+test('getStrategyDisplayMeta identifies spot_orb_30m trailing SL proportional to 24pt target', () => {
+  const meta = getStrategyDisplayMeta({
+    slug: 'spot_orb_30m',
+    target_pts: 24,
+    sl_pts: 10,
+    index_symbol: 'NIFTY',
+    strike_mode: 'ITM1_915',
+  });
+  assert.equal(meta.isSpotOrb30m, true);
+  assert.equal(meta.isOrb30m, false);
+  assert.equal(meta.isRenko, false);
+  assert.equal(meta.trailingSlLabel, 'Trail @+15->Peak-10 (min BE+2)');
 });
 
 test('getStrategyDisplayMeta identifies all 6 Playbook 5M strategies including Option PDH+PDL+PULLBACK without misclassifying as Renko', () => {

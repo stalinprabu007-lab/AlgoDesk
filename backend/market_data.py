@@ -1276,6 +1276,8 @@ def compute_option_indicators(
         spot_pdh = round(max(float(c["high"]) for c in prev_spot_list), 2)
         spot_pdl = round(min(float(c["low"]) for c in prev_spot_list), 2)
         spot_pdc = round(float(prev_spot_list[-1]["close"]), 2)
+    spot_orb_30m_high: float | None = None
+    spot_orb_30m_low: float | None = None
     if cur_spot_list:
         spot_vwap = compute_session_vwap(cur_spot_list)
         comb_spot = prev_spot_list + cur_spot_list
@@ -1284,6 +1286,14 @@ def compute_option_indicators(
         p_sp_len = len(prev_spot_list)
         spot_rsi14 = compute_rsi_series(comb_spot_closes, 14)[p_sp_len:]
         spot_vol_sma20 = compute_sma_series(comb_spot_vols, 20)[p_sp_len:]
+        spot_orb_30m_bars = [
+            c
+            for c in cur_spot_list
+            if "09:15" <= str(c.get("hhmm") or str(c.get("time", "")).split(" ")[-1]) < "09:45"
+        ]
+        if spot_orb_30m_bars:
+            spot_orb_30m_high = round(max(float(c["high"]) for c in spot_orb_30m_bars), 2)
+            spot_orb_30m_low = round(min(float(c["low"]) for c in spot_orb_30m_bars), 2)
 
     return {
         "ema9": ema9,
@@ -1312,6 +1322,8 @@ def compute_option_indicators(
         "option_or_high": option_or_high,
         "option_or_low": option_or_low,
         "orb_30m_high": orb_30m_high,
+        "spot_orb_30m_high": spot_orb_30m_high,
+        "spot_orb_30m_low": spot_orb_30m_low,
         "spot_candles": cur_spot_list,
         "spot_pdh": spot_pdh,
         "spot_pdl": spot_pdl,
@@ -1767,6 +1779,8 @@ def get_option_ohlc_candles(
             "option_or_high": cur_indicators["option_or_high"],
             "option_or_low": cur_indicators["option_or_low"],
             "orb_30m_high": cur_indicators["orb_30m_high"],
+            "spot_orb_30m_high": cur_indicators["spot_orb_30m_high"],
+            "spot_orb_30m_low": cur_indicators["spot_orb_30m_low"],
             "spot_pdh": cur_indicators["spot_pdh"],
             "spot_pdl": cur_indicators["spot_pdl"],
             "atr14": cur_indicators["atr14"],
@@ -1872,6 +1886,7 @@ _BUILTIN_HEADERS = {
     "orm_breakout_15m": "# orm_breakout_15m.py — 15m ORM Breakout",
     "nifty_breakout_bot": "# nifty_breakout_bot.py — 5m Nifty 9:30 Breakout",
     "orb_30m": "# orb_30m.py — ORB_30M",
+    "spot_orb_30m": "# spot_orb_30m.py — Spot 30M ORB",
     "vwap_ema_pullback": "# vwap_ema_pullback.py — VWAP + EMA Pullback",
     "renko_3_blocks_15m": "# renko_3_blocks_15m.py — 15m Nifty ITM1 Renko 3 Green Blocks",
     "renko_2_blocks_15m": "# renko_2_blocks_15m.py — 15m Nifty ITM1 Renko 2 Green Blocks",
@@ -1901,7 +1916,7 @@ PLAYBOOK_5M_SLUGS = (
     "option_pdh_pdl_pullback",
 )
 
-TRAILING_SL_SLUGS = ("orb_30m", "vwap_ema_pullback") + PLAYBOOK_5M_SLUGS
+TRAILING_SL_SLUGS = ("orb_30m", "spot_orb_30m", "vwap_ema_pullback") + PLAYBOOK_5M_SLUGS
 
 
 def playbook_r_multiple(slug: str) -> float:
@@ -2013,6 +2028,15 @@ def compute_trailing_sl(
             if float(target_pts or 0.0) > 0:
                 candidate = min(candidate, float(entry_price) + float(target_pts) - 0.5)
             new_sl = max(new_sl, round(candidate, 2))
+    elif slug == "spot_orb_30m":
+        eff_tgt = float(target_pts) if float(target_pts or 0.0) > 0 else 24.0
+        trig = max(8.0, round(eff_tgt * (15.0 / 24.0), 1))
+        trail_dist = max(4.0, round(eff_tgt * (10.0 / 24.0), 1))
+        if gain >= trig:
+            candidate = max(float(entry_price) + 2.0, float(peak_price) - trail_dist)
+            if float(target_pts or 0.0) > 0:
+                candidate = min(candidate, float(entry_price) + float(target_pts) - 0.5)
+            new_sl = max(new_sl, round(candidate, 2))
     elif slug == "vwap_ema_pullback":
         default_tgt = 25.0 if idx_up == "SENSEX" else 11.0
         eff_tgt = float(target_pts) if float(target_pts or 0.0) > 0 else default_tgt
@@ -2095,6 +2119,9 @@ def run_custom_code_signal(
         "option_or_high": indicators.get("option_or_high"),
         "option_or_low": indicators.get("option_or_low"),
         "orb_30m_high": indicators.get("orb_30m_high"),
+        "spot_orb_30m_high": indicators.get("spot_orb_30m_high"),
+        "spot_orb_30m_low": indicators.get("spot_orb_30m_low"),
+        "spot_candles": indicators.get("spot_candles", []),
         "spot_pdh": indicators.get("spot_pdh"),
         "spot_pdl": indicators.get("spot_pdl"),
         "spot_vwap": indicators.get("spot_vwap", [])[: idx_bar + 1],
@@ -2272,6 +2299,78 @@ def evaluate_option_strategy(
                 "sl_price": sl_low,
                 "reason": f"{tf_label} close ({prev['close']:.2f}) > 30m High ({orb_30m_high:.2f}) -> enter next candle · SL Low {sl_low:.2f} · Trail @+{eff_trig:.0f} -> +{param_tgt_pts:.0f} TGT",
                 "strength": prev["close"] - orb_30m_high,
+            }
+        return None
+
+    if slug == "spot_orb_30m":
+        spot_hi = indicators.get("spot_orb_30m_high")
+        spot_lo = indicators.get("spot_orb_30m_low")
+        spot_bars = indicators.get("spot_candles") or []
+        if not spot_hi or not spot_lo or idx_bar < 2 or len(spot_bars) < 2:
+            return None
+        prev_hhmm = str(prev.get("hhmm") or str(prev.get("time", "")).split(" ")[-1])
+        if prev_hhmm < "09:45":
+            return None
+        sp_idx = -1
+        for k, sb in enumerate(spot_bars):
+            sb_hhmm = str(sb.get("hhmm") or str(sb.get("time", "")).split(" ")[-1])
+            if sb_hhmm == prev_hhmm:
+                sp_idx = k
+                break
+        if sp_idx < 0 and (idx_bar - 1) < len(spot_bars):
+            sp_idx = idx_bar - 1
+        if sp_idx < 1 or sp_idx >= len(spot_bars):
+            return None
+        sp_prev = spot_bars[sp_idx]
+        sp_before = spot_bars[sp_idx - 1]
+        sp_before_hhmm = str(sp_before.get("hhmm") or str(sp_before.get("time", "")).split(" ")[-1])
+        opt_type_hint = str((params or {}).get("option_type") or "").upper()
+        tf_label = str((params or {}).get("timeframe") or "5m")
+        param_tgt_pts = float((params or {}).get("target_pts") or 24.0)
+        param_sl_pts = float((params or {}).get("sl_pts") or 10.0)
+        eff_trig = max(8.0, round(param_tgt_pts * (15.0 / 24.0), 1))
+
+        sp_prev_close = float(sp_prev["close"])
+        sp_prev_open = float(sp_prev["open"])
+        sp_before_close = float(sp_before["close"])
+        sp_before_open = float(sp_before["open"])
+        spot_hi_v = float(spot_hi)
+        spot_lo_v = float(spot_lo)
+
+        ce_now = sp_prev_close > spot_hi_v and sp_prev_close > sp_prev_open
+        ce_prev_same = (
+            sp_before_hhmm >= "09:45"
+            and sp_before_close > spot_hi_v
+            and sp_before_close > sp_before_open
+        )
+        if ce_now and not ce_prev_same and opt_type_hint in ("", "CE"):
+            return {
+                "side": "BUY",
+                "option_type": "CE",
+                "entry_at": "open",
+                "reason": (
+                    f"Spot {tf_label} Green ({sp_prev_close:.2f}) > 30m High ({spot_hi_v:.2f}) -> "
+                    f"Buy ITM1 CE · +{param_tgt_pts:.0f} TGT / -{param_sl_pts:.0f} SL · Trail @+{eff_trig:.0f}"
+                ),
+                "strength": sp_prev_close - spot_hi_v,
+            }
+
+        pe_now = sp_prev_close < spot_lo_v and sp_prev_close < sp_prev_open
+        pe_prev_same = (
+            sp_before_hhmm >= "09:45"
+            and sp_before_close < spot_lo_v
+            and sp_before_close < sp_before_open
+        )
+        if pe_now and not pe_prev_same and opt_type_hint in ("", "PE"):
+            return {
+                "side": "BUY",
+                "option_type": "PE",
+                "entry_at": "open",
+                "reason": (
+                    f"Spot {tf_label} Red ({sp_prev_close:.2f}) < 30m Low ({spot_lo_v:.2f}) -> "
+                    f"Buy ITM1 PE · +{param_tgt_pts:.0f} TGT / -{param_sl_pts:.0f} SL · Trail @+{eff_trig:.0f}"
+                ),
+                "strength": spot_lo_v - sp_prev_close,
             }
         return None
 
@@ -3025,7 +3124,7 @@ def scan_live_option_signals(
         }
 
     is_next_candle_orb = (
-        slug in ("orb_breakout", "orm_breakout_15m", "nifty_breakout_bot", "orb_30m", "vwap_ema_pullback")
+        slug in ("orb_breakout", "orm_breakout_15m", "nifty_breakout_bot", "orb_30m", "spot_orb_30m", "vwap_ema_pullback")
         or slug in PLAYBOOK_5M_SLUGS
         or bool(code_text and "entry_at" in code_text and "open" in code_text)
     )
@@ -3840,6 +3939,8 @@ def run_backtest(
                     "option_or_high": opt_inds[o_t]["option_or_high"],
                     "option_or_low": opt_inds[o_t]["option_or_low"],
                     "orb_30m_high": opt_inds[o_t]["orb_30m_high"],
+                    "spot_orb_30m_high": opt_inds[o_t]["spot_orb_30m_high"],
+                    "spot_orb_30m_low": opt_inds[o_t]["spot_orb_30m_low"],
                 },
             }
 

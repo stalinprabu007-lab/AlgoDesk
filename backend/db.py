@@ -217,6 +217,78 @@ def evaluate_signal(option_candles, indicators, params):
 ''',
     },
     {
+        "slug": "spot_orb_30m",
+        "name": "Spot 30M ORB",
+        "index_symbol": "NIFTY",
+        "filename": "spot_orb_30m.py",
+        "description": "5m Nifty ITM1 CE/PE driven by Spot 30m ORB (09:15–09:45 High/Low). Green 5m spot close > 30m High buys ITM1 CE; Red 5m spot close < 30m Low buys ITM1 PE. Option chart +24 TGT · -10 SL · Trail after +15 (Peak-10, min BE+2) · ₹2,000 daily loss cap · Max 2 trades/day.",
+        "mode": "PAPER",
+        "lots": 2,
+        "target_pct": 24.0,
+        "sl_pct": 10.0,
+        "target_pts": 24.0,
+        "sl_pts": 10.0,
+        "apply_on": "BOTH",
+        "strike_mode": "ITM1_915",
+        "force_exit_time": "15:10",
+        "max_trades_per_day": 2,
+        "no_trade_start": "11:00",
+        "no_trade_end": "12:30",
+        "max_daily_loss": 2000.0,
+        "timeframe": "5m",
+        "code_text": '''# spot_orb_30m.py — Spot 30M ORB (09:15–09:45 Spot High/Low -> 5m Green > High Buy ITM1 CE / Red < Low Buy ITM1 PE) · 2 Lots
+def evaluate_signal(option_candles, indicators, params):
+    """
+    Underlying: Nifty 50 | Signal Chart: Spot 5m & 30m ORB (09:15–09:45 IST) | Strike: ITM1 CE / ITM1 PE (09:15 close)
+    Reference: High and Low of 1st 30-min candle (09:15–09:45 IST) on Spot chart
+    Triggers (completed 5m candle >= 09:45 IST):
+      - Green 5m Spot candle closes > Spot 30m High -> Buy ITM1 Call (CE)
+      - Red 5m Spot candle closes < Spot 30m Low  -> Buy ITM1 Put (PE)
+    Exit (based on Option chart): +24 pts Target | -10 pts Stop Loss | Trailing SL after +15 pts gain (Peak-10, min BE+2)
+    Risk: 2 lots (130 units) · Max 2 trades/day (1st TGT stops) · 11:00–12:30 NTZ · ₹2,000 Max Daily Loss · 15:10 Exit
+    """
+    spot_hi = indicators.get("spot_orb_30m_high")
+    spot_lo = indicators.get("spot_orb_30m_low")
+    spot_bars = indicators.get("spot_candles") or []
+    if not spot_hi or not spot_lo or len(option_candles) < 3 or len(spot_bars) < 2:
+        return None
+    prev = option_candles[-2]
+    prev_hhmm = str(prev.get("hhmm") or str(prev.get("time", "")).split(" ")[-1])
+    if prev_hhmm < "09:45":
+        return None
+    sp_idx = -1
+    for k, sb in enumerate(spot_bars):
+        if str(sb.get("hhmm") or str(sb.get("time", "")).split(" ")[-1]) == prev_hhmm:
+            sp_idx = k
+            break
+    if sp_idx < 1:
+        return None
+    sp_prev = spot_bars[sp_idx]
+    sp_before = spot_bars[sp_idx - 1]
+    sp_before_hhmm = str(sp_before.get("hhmm") or str(sp_before.get("time", "")).split(" ")[-1])
+    opt_hint = str((params or {}).get("option_type") or "").upper()
+    ce_now = float(sp_prev["close"]) > float(spot_hi) and float(sp_prev["close"]) > float(sp_prev["open"])
+    ce_prev = sp_before_hhmm >= "09:45" and float(sp_before["close"]) > float(spot_hi) and float(sp_before["close"]) > float(sp_before["open"])
+    if ce_now and not ce_prev and opt_hint in ("", "CE"):
+        return {
+            "side": "BUY",
+            "option_type": "CE",
+            "entry_at": "open",
+            "reason": f"Spot 5m Green ({sp_prev['close']:.2f}) > 30m High ({spot_hi:.2f}) -> Buy ITM1 CE · +24 TGT / -10 SL · Trail @+15",
+        }
+    pe_now = float(sp_prev["close"]) < float(spot_lo) and float(sp_prev["close"]) < float(sp_prev["open"])
+    pe_prev = sp_before_hhmm >= "09:45" and float(sp_before["close"]) < float(spot_lo) and float(sp_before["close"]) < float(sp_before["open"])
+    if pe_now and not pe_prev and opt_hint in ("", "PE"):
+        return {
+            "side": "BUY",
+            "option_type": "PE",
+            "entry_at": "open",
+            "reason": f"Spot 5m Red ({sp_prev['close']:.2f}) < 30m Low ({spot_lo:.2f}) -> Buy ITM1 PE · +24 TGT / -10 SL · Trail @+15",
+        }
+    return None
+''',
+    },
+    {
         "slug": "ema9_ema20_vwap_rsi_5m",
         "name": "EMA 9/20 + VWAP + RSI (5M)",
         "index_symbol": "NIFTY",

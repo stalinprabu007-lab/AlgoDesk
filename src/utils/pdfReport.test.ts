@@ -63,6 +63,20 @@ test('buildStrategyDetailsSummary produces complete ASCII strategy details for P
   });
   assert.match(orb30.rows[2].value, /Target \+30 pts \| SL -20 pts \| Trail @\+26->Peak-12/);
 
+  const spotOrb30 = buildStrategyDetailsSummary({
+    slug: 'spot_orb_30m',
+    name: 'Spot 30M ORB',
+    index_symbol: 'NIFTY',
+    timeframe: '5m',
+    lots: 2,
+    target_pts: 24,
+    sl_pts: 10,
+    strike_mode: 'ITM1_915',
+    max_daily_loss: 2000,
+  });
+  assert.match(spotOrb30.rows[2].value, /Target \+24 pts \| SL -10 pts \| Trail @\+15->Peak-10/);
+  assert.match(spotOrb30.rows[3].value, /Daily Cap Rs\. 2,000/);
+
   const breakout = buildStrategyDetailsSummary({
     slug: 'nifty_breakout_bot',
     name: 'NIFTY Breakout Bot',

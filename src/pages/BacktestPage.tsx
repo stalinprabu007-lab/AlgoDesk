@@ -422,7 +422,16 @@ export const BacktestPage: React.FC<BacktestPageProps> = ({ strategies, initialS
                       {Math.max(8, Number((targetPts * 0.4).toFixed(1)))})).
                     </div>
                   )}
-                  {activeStrategy.description && !isPlaybook5m && !isOrb30m && (
+                  {selectedSlug === 'spot_orb_30m' && (
+                    <div className="rounded border border-violet-500/25 bg-violet-500/10 p-2 text-slate-700 dark:border-violet-400/20 dark:text-slate-300 leading-relaxed">
+                      <span className="font-semibold text-violet-700 dark:text-violet-300">Spot 30M ORB + Trailing SL:</span>{' '}
+                      Marks Spot 1st 30m High &amp; Low (09:15–09:45). Green {timeframe || '5m'} Spot close &gt; High buys ITM1 CE; Red {timeframe || '5m'} Spot close &lt; Low buys ITM1 PE.
+                      Option chart uses -{slPts > 0 ? slPts : 10} pts SL, +{targetPts > 0 ? targetPts : 24} pts Target, and Trailing SL (+
+                      {Math.max(8, Number(((targetPts > 0 ? targetPts : 24) * (15 / 24)).toFixed(1)))} pts gain locks max(Entry+2, Peak-
+                      {Math.max(4, Number(((targetPts > 0 ? targetPts : 24) * (10 / 24)).toFixed(1)))})).
+                    </div>
+                  )}
+                  {activeStrategy.description && !isPlaybook5m && !isOrb30m && selectedSlug !== 'spot_orb_30m' && (
                     <div className="rounded border border-violet-500/25 bg-violet-500/10 p-2 text-slate-700 dark:border-violet-400/20 dark:text-slate-300 leading-relaxed">
                       {activeStrategy.description}
                     </div>

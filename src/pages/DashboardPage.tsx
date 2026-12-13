@@ -430,6 +430,14 @@ export const DashboardPage: React.FC<DashboardPageProps> = ({
                             </span>
                           </>
                         )}
+                        {selectedStrategy.slug === 'spot_orb_30m' && (
+                          <>
+                            <span>·</span>
+                            <span className="font-semibold text-emerald-600 dark:text-emerald-300">
+                              Trail +{Math.max(8, Number((((selectedStrategy.target_pts ?? 24) || 24) * (15 / 24)).toFixed(1)))}
+                            </span>
+                          </>
+                        )}
                       </>
                     )}
                     <span>·</span>

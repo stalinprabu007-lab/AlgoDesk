@@ -57,6 +57,7 @@ export interface StrategyDisplayMeta {
   isPdcRenkoAtr: boolean;
   isSensex5Block: boolean;
   isOrb30m: boolean;
+  isSpotOrb30m: boolean;
   isPlaybook5m: boolean;
   trailingSlLabel: string;
   renkoShortLabel: string;
@@ -79,6 +80,7 @@ export function getStrategyDisplayMeta(
   const isRenko2_10 = slug === 'renko_2_10_block_size';
   const isRenko2 = slug === 'renko_2_blocks' || slug === 'renko_2_blocks_15m';
   const isOrb30m = slug === 'orb_30m';
+  const isSpotOrb30m = slug === 'spot_orb_30m';
   const isRenko =
     !isPlaybook5m &&
     (isAtrRenko ||
@@ -99,6 +101,11 @@ export function getStrategyDisplayMeta(
     const tgt = (st?.target_pts ?? 0) > 0 ? Number(st?.target_pts) : 30;
     const trig = Math.max(14, Number((tgt * (26 / 30)).toFixed(1)));
     const gap = Math.max(8, Number((tgt * 0.4).toFixed(1)));
+    trailingSlLabel = `Trail @+${trig}->Peak-${gap} (min BE+2)`;
+  } else if (isSpotOrb30m) {
+    const tgt = (st?.target_pts ?? 0) > 0 ? Number(st?.target_pts) : 24;
+    const trig = Math.max(8, Number((tgt * (15 / 24)).toFixed(1)));
+    const gap = Math.max(4, Number((tgt * (10 / 24)).toFixed(1)));
     trailingSlLabel = `Trail @+${trig}->Peak-${gap} (min BE+2)`;
   }
 
@@ -160,6 +167,7 @@ export function getStrategyDisplayMeta(
     isPdcRenkoAtr,
     isSensex5Block,
     isOrb30m,
+    isSpotOrb30m,
     isPlaybook5m,
     trailingSlLabel,
     renkoShortLabel,
