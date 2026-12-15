@@ -38,9 +38,9 @@ DEFAULT_STRATEGIES = [
         "name": "ORB Breakout 5M",
         "index_symbol": "NIFTY",
         "filename": "orb_breakout.py",
-        "description": "5m Nifty ITM1 CE/PE (09:15 close). High of 09:15–09:20 candle; next candle close above enters following candle via aggressive limit. +20 TGT · -10 SL · 2 lots · ₹2,600 cap.",
+        "description": "5m Nifty ITM1 CE/PE (09:15 close). High of 09:15–09:20 candle; next candle close above enters following candle via aggressive limit. +20 TGT · -10 SL · 1 lot · ₹1,000 cap.",
         "mode": "PAPER",
-        "lots": 2,
+        "lots": 1,
         "target_pct": 20.0,
         "sl_pct": 10.0,
         "target_pts": 20.0,
@@ -51,15 +51,15 @@ DEFAULT_STRATEGIES = [
         "max_trades_per_day": 2,
         "no_trade_start": "11:00",
         "no_trade_end": "12:30",
-        "max_daily_loss": 2600.0,
+        "max_daily_loss": 1000.0,
         "timeframe": "5m",
-        "code_text": '''# orb_breakout.py — 5m ORB Breakout (09:15–09:20 Premium High) · ITM1 CE & PE · 2 Lots
+        "code_text": '''# orb_breakout.py — 5m ORB Breakout (09:15–09:20 Premium High) · ITM1 CE & PE · 1 Lot
 def evaluate_signal(option_candles, indicators, params):
     """
     Underlying: Nifty 50 | Timeframe: 5m | Strike: ITM1 from 09:15–09:20 close
     Reference: High of 09:15–09:20 premium candle (CE & PE)
     Trigger: Completed 5m candle closes above 09:15 high -> enter following candle (Aggressive Limit)
-    Exit: +20 pts Target | -10 pts SL | 2 lots (130 units) | ₹2,600 Max Daily Loss | Max 2 trades/day
+    Exit: +20 pts Target | -10 pts SL | 1 lot (65 units) | ₹1,000 Max Daily Loss | Max 2 trades/day
     """
     if len(option_candles) < 3:
         return None
@@ -80,9 +80,9 @@ def evaluate_signal(option_candles, indicators, params):
         "name": "ORB Breakout 15M",
         "index_symbol": "NIFTY",
         "filename": "orm_breakout_15m.py",
-        "description": "15m Nifty ITM1 CE/PE (09:15–09:30 close). High of 09:15–09:30 candle; next 15m close above enters following candle via aggressive limit. +20 TGT · -10 SL · 2 lots · ₹2,600 cap.",
+        "description": "15m Nifty ITM1 CE/PE (09:15–09:30 close). High of 09:15–09:30 candle; next 15m close above enters following candle via aggressive limit. +20 TGT · -10 SL · 1 lot · ₹1,000 cap.",
         "mode": "PAPER",
-        "lots": 2,
+        "lots": 1,
         "target_pct": 20.0,
         "sl_pct": 10.0,
         "target_pts": 20.0,
@@ -93,15 +93,15 @@ def evaluate_signal(option_candles, indicators, params):
         "max_trades_per_day": 2,
         "no_trade_start": "11:00",
         "no_trade_end": "12:30",
-        "max_daily_loss": 2600.0,
+        "max_daily_loss": 1000.0,
         "timeframe": "15m",
-        "code_text": '''# orm_breakout_15m.py — 15m ORM Breakout (09:15–09:30 Premium High) · ITM1 CE & PE · 2 Lots
+        "code_text": '''# orm_breakout_15m.py — 15m ORM Breakout (09:15–09:30 Premium High) · ITM1 CE & PE · 1 Lot
 def evaluate_signal(option_candles, indicators, params):
     """
     Underlying: Nifty 50 | Timeframe: 15m | Strike: ITM1 from 09:15–09:30 close
     Reference: High of 09:15–09:30 15m premium candle (CE & PE)
     Trigger: Completed 15m candle closes above 09:15–09:30 high -> enter following candle (Aggressive Limit)
-    Exit: +20 pts Target | -10 pts SL | 2 lots (130 units) | ₹2,600 Max Daily Loss | Max 2 trades/day
+    Exit: +20 pts Target | -10 pts SL | 1 lot (65 units) | ₹1,000 Max Daily Loss | Max 2 trades/day
     """
     if len(option_candles) < 3:
         return None
@@ -122,9 +122,9 @@ def evaluate_signal(option_candles, indicators, params):
         "name": "Nifty 9:30 Breakout",
         "index_symbol": "NIFTY",
         "filename": "nifty_breakout_bot.py",
-        "description": "5m Nifty ITM1 CE/PE (09:30 close). High of 09:30–09:35 candle; next candle close above enters following candle via aggressive limit. +20 TGT · -10 SL · 2 lots · ₹2,600 cap.",
+        "description": "5m Nifty ITM1 CE/PE (09:30 close). High of 09:30–09:35 candle; next candle close above enters following candle via aggressive limit. +20 TGT · -10 SL · 1 lot · ₹1,000 cap.",
         "mode": "PAPER",
-        "lots": 2,
+        "lots": 1,
         "target_pct": 20.0,
         "sl_pct": 10.0,
         "target_pts": 20.0,
@@ -135,15 +135,15 @@ def evaluate_signal(option_candles, indicators, params):
         "max_trades_per_day": 2,
         "no_trade_start": "11:00",
         "no_trade_end": "12:30",
-        "max_daily_loss": 2600.0,
+        "max_daily_loss": 1000.0,
         "timeframe": "5m",
-        "code_text": '''# nifty_breakout_bot.py — 5m Nifty 9:30 Breakout (09:30–09:35 Premium High) · ITM1 CE & PE · 2 Lots
+        "code_text": '''# nifty_breakout_bot.py — 5m Nifty 9:30 Breakout (09:30–09:35 Premium High) · ITM1 CE & PE · 1 Lot
 def evaluate_signal(option_candles, indicators, params):
     """
     Underlying: Nifty 50 | Timeframe: 5m | Strike: ITM1 from 09:30–09:35 close
     Reference: High of 09:30–09:35 premium candle (CE & PE)
     Trigger: Completed 5m candle after 09:30 closes above 09:30 high -> enter following candle (Aggressive Limit)
-    Exit: +20 pts Target | -10 pts SL | 2 lots (130 units) | ₹2,600 Max Daily Loss | Max 2 trades/day
+    Exit: +20 pts Target | -10 pts SL | 1 lot (65 units) | ₹1,000 Max Daily Loss | Max 2 trades/day
     """
     orb_930_idx = int(indicators.get("orb_930_idx", 3))
     if orb_930_idx < 0 or len(option_candles) <= orb_930_idx + 2:
@@ -161,13 +161,79 @@ def evaluate_signal(option_candles, indicators, params):
 ''',
     },
     {
+        "slug": "nifty_breakout_bot_adx",
+        "name": "Nifty 9:30 Breakout + ADX",
+        "index_symbol": "NIFTY",
+        "filename": "nifty_breakout_bot_adx.py",
+        "description": "Clone of Nifty 9:30 Breakout with ADX(4,14) + Volume filter: Minimum ADX >= 20, Preferred ADX >= 25, +DI > -DI, and breakout candle Volume >= 1.2x SMA(20). 5m Nifty ITM1 CE/PE (09:30 close). +20 TGT · -10 SL · 1 lot · ₹1,000 cap.",
+        "mode": "PAPER",
+        "lots": 1,
+        "target_pct": 20.0,
+        "sl_pct": 10.0,
+        "target_pts": 20.0,
+        "sl_pts": 10.0,
+        "apply_on": "BOTH",
+        "strike_mode": "ITM1_930",
+        "force_exit_time": "15:10",
+        "max_trades_per_day": 2,
+        "no_trade_start": "11:00",
+        "no_trade_end": "12:30",
+        "max_daily_loss": 1000.0,
+        "timeframe": "5m",
+        "code_text": '''# nifty_breakout_bot_adx.py — Nifty 9:30 Breakout + ADX (Period 4, Smoothing 14, Min ADX 20, Pref 25, +DI > -DI, Vol >= 1.2x SMA20) · 1 Lot
+def evaluate_signal(option_candles, indicators, params):
+    """
+    Underlying: Nifty 50 | Timeframe: 5m | Strike: ITM1 from 09:30–09:35 close
+    Reference: High of 09:30–09:35 premium candle (CE & PE)
+    Filters: ADX(period=4, smoothing=14) >= 20 (Preferred >= 25), +DI > -DI, and Volume >= 1.2x Vol SMA(20) on option chart
+    Exit: +20 pts Target | -10 pts SL | 1 lot (65 units) | ₹1,000 Max Daily Loss | Max 2 trades/day
+    """
+    orb_930_idx = int(indicators.get("orb_930_idx", 3))
+    if orb_930_idx < 0 or len(option_candles) <= orb_930_idx + 2:
+        return None
+    orb_930_high = indicators.get("orb_930_high") or option_candles[orb_930_idx]["high"]
+    adx_s = indicators.get("adx") or []
+    pdi_s = indicators.get("plus_di") or []
+    mdi_s = indicators.get("minus_di") or []
+    vsma_s = indicators.get("vol_sma20") or []
+    p_idx = len(option_candles) - 2
+    b_idx = len(option_candles) - 3
+    if p_idx >= min(len(adx_s), len(pdi_s), len(mdi_s), len(vsma_s)):
+        return None
+    prev = option_candles[p_idx]
+    before_prev = option_candles[b_idx]
+    min_adx = float((params or {}).get("min_adx") or 20.0)
+    pref_adx = float((params or {}).get("preferred_adx") or 25.0)
+    min_vol_mult = float((params or {}).get("min_vol_mult") or 1.2)
+    def _ok(k):
+        if k < 0 or k >= min(len(adx_s), len(pdi_s), len(mdi_s), len(vsma_s)):
+            return False
+        vs = float(vsma_s[k])
+        vv = float(option_candles[k].get("volume") or 0.0)
+        return adx_s[k] >= min_adx and pdi_s[k] > mdi_s[k] and vs > 0.0 and vv >= min_vol_mult * vs
+    ok_now = _ok(p_idx)
+    ok_prev = _ok(b_idx)
+    price_now = prev["close"] > orb_930_high
+    price_prev = (p_idx > orb_930_idx + 1) and before_prev["close"] > orb_930_high
+    if price_now and ok_now and not (price_prev and ok_prev):
+        tag = "Pref >=25" if adx_s[p_idx] >= pref_adx else "Min >=20"
+        v_ratio = float(prev.get("volume") or 0.0) / max(1.0, float(vsma_s[p_idx]))
+        return {
+            "side": "BUY",
+            "entry_at": "open",
+            "reason": f"5m close ({prev['close']:.2f}) > 09:30 High ({orb_930_high:.2f}) · ADX {adx_s[p_idx]:.1f} [{tag}] (+DI {pdi_s[p_idx]:.1f} > -DI {mdi_s[p_idx]:.1f}) · Vol {v_ratio:.1f}x",
+        }
+    return None
+''',
+    },
+    {
         "slug": "orb_30m",
         "name": "ORB_30M",
         "index_symbol": "NIFTY",
         "filename": "orb_30m.py",
-        "description": "5m Nifty ITM1 CE/PE (09:15 close). Marks 1st 30m candle high (09:15–09:45); 5m candle close above enters next candle. SL: -20 pts · Trailing SL @ +26 (Peak-12, min BE+2) · +30 pts Target · 2 lots · ₹2,600 cap.",
+        "description": "5m Nifty ITM1 CE/PE (09:15 close). Marks 1st 30m candle high (09:15–09:45); 5m candle close above enters next candle. SL: -20 pts · Trailing SL @ +26 (Peak-12, min BE+2) · +30 pts Target · 1 lot · ₹1,000 cap.",
         "mode": "PAPER",
-        "lots": 2,
+        "lots": 1,
         "target_pct": 30.0,
         "sl_pct": 0.0,
         "target_pts": 30.0,
@@ -178,16 +244,16 @@ def evaluate_signal(option_candles, indicators, params):
         "max_trades_per_day": 2,
         "no_trade_start": "11:00",
         "no_trade_end": "12:30",
-        "max_daily_loss": 2600.0,
+        "max_daily_loss": 1000.0,
         "timeframe": "5m",
-        "code_text": '''# orb_30m.py — ORB_30M (1st 30m High 09:15–09:45 -> 5m Breakout Close -> Next Candle Entry + SL 20 + Trailing SL @+26) · 2 Lots
+        "code_text": '''# orb_30m.py — ORB_30M (1st 30m High 09:15–09:45 -> 5m Breakout Close -> Next Candle Entry + SL 20 + Trailing SL @+26) · 1 Lot
 def evaluate_signal(option_candles, indicators, params):
     """
     Underlying: Nifty 50 | Timeframe: 5m | Strike: ITM1 from 09:15 close (CE & PE)
     Reference: 1st 30-min candle high (09:15–09:45 IST) on option chart
     Trigger: Completed 5m candle (>= 09:45) breaks & closes strictly above 30m high -> enter next candle open
     Stop Loss: -20 pts (or Breakout 5m low if sl_pts=0) | Trailing SL: at +26 pts moves SL to max(Entry+2, Peak-12) | Target: +30 pts
-    Risk: 2 lots (130 units) · Max 2 trades/day (1st TGT stops) · 11:00–12:30 NTZ · ₹2,600 Max Daily Loss · 15:10 Exit
+    Risk: 1 lot (65 units) · Max 2 trades/day (1st TGT stops) · 11:00–12:30 NTZ · ₹1,000 Max Daily Loss · 15:10 Exit
     """
     orb_30m_high = indicators.get("orb_30m_high")
     if not orb_30m_high or len(option_candles) < 3:
@@ -217,13 +283,82 @@ def evaluate_signal(option_candles, indicators, params):
 ''',
     },
     {
+        "slug": "orb_30m_adx",
+        "name": "ORB_30M + ADX",
+        "index_symbol": "NIFTY",
+        "filename": "orb_30m_adx.py",
+        "description": "Clone of ORB_30M with ADX(4,14) + Volume filter: Minimum ADX >= 20, Preferred ADX >= 25, +DI > -DI, and breakout candle Volume >= 1.2x SMA(20). 5m Nifty ITM1 CE/PE (09:15 close). SL: -20 pts · Trailing SL @ +26 (Peak-12, min BE+2) · +30 pts Target · 1 lot · ₹1,000 cap.",
+        "mode": "PAPER",
+        "lots": 1,
+        "target_pct": 30.0,
+        "sl_pct": 0.0,
+        "target_pts": 30.0,
+        "sl_pts": 20.0,
+        "apply_on": "BOTH",
+        "strike_mode": "ITM1_915",
+        "force_exit_time": "15:10",
+        "max_trades_per_day": 2,
+        "no_trade_start": "11:00",
+        "no_trade_end": "12:30",
+        "max_daily_loss": 1000.0,
+        "timeframe": "5m",
+        "code_text": '''# orb_30m_adx.py — ORB_30M + ADX (Period 4, Smoothing 14, Min ADX 20, Pref 25, +DI > -DI, Vol >= 1.2x SMA20) · 1 Lot
+def evaluate_signal(option_candles, indicators, params):
+    """
+    Underlying: Nifty 50 | Timeframe: 5m | Strike: ITM1 from 09:15 close (CE & PE)
+    Reference: 1st 30-min candle high (09:15–09:45 IST) on option chart
+    Filters: ADX(period=4, smoothing=14) >= 20 (Preferred >= 25), +DI > -DI, and Volume >= 1.2x Vol SMA(20)
+    Stop Loss: -20 pts | Trailing SL: at +26 pts moves SL to max(Entry+2, Peak-12) | Target: +30 pts
+    """
+    orb_30m_high = indicators.get("orb_30m_high")
+    if not orb_30m_high or len(option_candles) < 3:
+        return None
+    p_idx = len(option_candles) - 2
+    b_idx = len(option_candles) - 3
+    prev = option_candles[p_idx]
+    before_prev = option_candles[b_idx]
+    prev_hhmm = str(prev.get("hhmm") or str(prev.get("time", "")).split(" ")[-1])
+    before_hhmm = str(before_prev.get("hhmm") or str(before_prev.get("time", "")).split(" ")[-1])
+    if prev_hhmm < "09:45":
+        return None
+    adx_s = indicators.get("adx") or []
+    pdi_s = indicators.get("plus_di") or []
+    mdi_s = indicators.get("minus_di") or []
+    vsma_s = indicators.get("vol_sma20") or []
+    if p_idx >= min(len(adx_s), len(pdi_s), len(mdi_s), len(vsma_s)):
+        return None
+    min_adx = float((params or {}).get("min_adx") or 20.0)
+    pref_adx = float((params or {}).get("preferred_adx") or 25.0)
+    min_vol_mult = float((params or {}).get("min_vol_mult") or 1.2)
+    def _ok(k):
+        if k < 0 or k >= min(len(adx_s), len(pdi_s), len(mdi_s), len(vsma_s)):
+            return False
+        vs = float(vsma_s[k])
+        vv = float(option_candles[k].get("volume") or 0.0)
+        return adx_s[k] >= min_adx and pdi_s[k] > mdi_s[k] and vs > 0.0 and vv >= min_vol_mult * vs
+    ok_now = _ok(p_idx)
+    ok_prev = _ok(b_idx)
+    price_now = prev["close"] > orb_30m_high
+    price_prev = before_hhmm >= "09:45" and before_prev["close"] > orb_30m_high
+    if price_now and ok_now and not (price_prev and ok_prev):
+        tag = "Pref >=25" if adx_s[p_idx] >= pref_adx else "Min >=20"
+        v_ratio = float(prev.get("volume") or 0.0) / max(1.0, float(vsma_s[p_idx]))
+        return {
+            "side": "BUY",
+            "entry_at": "open",
+            "reason": f"5m close ({prev['close']:.2f}) > 30m High ({orb_30m_high:.2f}) · ADX {adx_s[p_idx]:.1f} [{tag}] (+DI {pdi_s[p_idx]:.1f} > -DI {mdi_s[p_idx]:.1f}) · Vol {v_ratio:.1f}x · SL -20 -> +30 TGT",
+        }
+    return None
+''',
+    },
+    {
         "slug": "spot_orb_30m",
         "name": "Spot 30M ORB",
         "index_symbol": "NIFTY",
         "filename": "spot_orb_30m.py",
-        "description": "5m Nifty ITM1 CE/PE driven by Spot 30m ORB (09:15–09:45 High/Low). Green 5m spot close > 30m High buys ITM1 CE; Red 5m spot close < 30m Low buys ITM1 PE. Option chart +24 TGT · -10 SL · Trail after +15 (Peak-10, min BE+2) · ₹2,000 daily loss cap · Max 2 trades/day.",
+        "description": "5m Nifty ITM1 CE/PE driven by Spot 30m ORB (09:15–09:45 High/Low). Green 5m spot close > 30m High buys ITM1 CE; Red 5m spot close < 30m Low buys ITM1 PE. Option chart +24 TGT · -10 SL · Trail after +15 (Peak-10, min BE+2) · 1 lot · ₹1,000 daily loss cap · Max 2 trades/day.",
         "mode": "PAPER",
-        "lots": 2,
+        "lots": 1,
         "target_pct": 24.0,
         "sl_pct": 10.0,
         "target_pts": 24.0,
@@ -234,9 +369,9 @@ def evaluate_signal(option_candles, indicators, params):
         "max_trades_per_day": 2,
         "no_trade_start": "11:00",
         "no_trade_end": "12:30",
-        "max_daily_loss": 2000.0,
+        "max_daily_loss": 1000.0,
         "timeframe": "5m",
-        "code_text": '''# spot_orb_30m.py — Spot 30M ORB (09:15–09:45 Spot High/Low -> 5m Green > High Buy ITM1 CE / Red < Low Buy ITM1 PE) · 2 Lots
+        "code_text": '''# spot_orb_30m.py — Spot 30M ORB (09:15–09:45 Spot High/Low -> 5m Green > High Buy ITM1 CE / Red < Low Buy ITM1 PE) · 1 Lot
 def evaluate_signal(option_candles, indicators, params):
     """
     Underlying: Nifty 50 | Signal Chart: Spot 5m & 30m ORB (09:15–09:45 IST) | Strike: ITM1 CE / ITM1 PE (09:15 close)
@@ -245,7 +380,7 @@ def evaluate_signal(option_candles, indicators, params):
       - Green 5m Spot candle closes > Spot 30m High -> Buy ITM1 Call (CE)
       - Red 5m Spot candle closes < Spot 30m Low  -> Buy ITM1 Put (PE)
     Exit (based on Option chart): +24 pts Target | -10 pts Stop Loss | Trailing SL after +15 pts gain (Peak-10, min BE+2)
-    Risk: 2 lots (130 units) · Max 2 trades/day (1st TGT stops) · 11:00–12:30 NTZ · ₹2,000 Max Daily Loss · 15:10 Exit
+    Risk: 1 lot (65 units) · Max 2 trades/day (1st TGT stops) · 11:00–12:30 NTZ · ₹1,000 Max Daily Loss · 15:10 Exit
     """
     spot_hi = indicators.get("spot_orb_30m_high")
     spot_lo = indicators.get("spot_orb_30m_low")
@@ -289,6 +424,95 @@ def evaluate_signal(option_candles, indicators, params):
 ''',
     },
     {
+        "slug": "spot_orb_30m_adx",
+        "name": "Spot 30M ORB + ADX",
+        "index_symbol": "NIFTY",
+        "filename": "spot_orb_30m_adx.py",
+        "description": "Clone of Spot 30M ORB with ADX(4,14) + Volume filter: Minimum ADX >= 20, Preferred ADX >= 25, +DI > -DI, and breakout candle Volume >= 1.2x SMA(20) on option chart. Green 5m spot close > 30m High buys ITM1 CE; Red 5m spot close < 30m Low buys ITM1 PE. Option chart +24 TGT · -10 SL · Trail after +15 (Peak-10, min BE+2) · 1 lot · ₹1,000 cap.",
+        "mode": "PAPER",
+        "lots": 1,
+        "target_pct": 24.0,
+        "sl_pct": 10.0,
+        "target_pts": 24.0,
+        "sl_pts": 10.0,
+        "apply_on": "BOTH",
+        "strike_mode": "ITM1_915",
+        "force_exit_time": "15:10",
+        "max_trades_per_day": 2,
+        "no_trade_start": "11:00",
+        "no_trade_end": "12:30",
+        "max_daily_loss": 1000.0,
+        "timeframe": "5m",
+        "code_text": '''# spot_orb_30m_adx.py — Spot 30M ORB + ADX (Period 4, Smoothing 14, Min ADX 20, Pref 25, +DI > -DI, Vol >= 1.2x SMA20) · 1 Lot
+def evaluate_signal(option_candles, indicators, params):
+    """
+    Underlying: Nifty 50 | Signal Chart: Spot 5m & 30m ORB + Option ADX(4,14) & Volume | Strike: ITM1 CE / PE (09:15 close)
+    Filters: ADX(period=4, smoothing=14) >= 20 (Preferred >= 25), +DI > -DI, and Volume >= 1.2x Vol SMA(20) on bought option chart
+    Exit (based on Option chart): +24 pts Target | -10 pts Stop Loss | Trailing SL after +15 pts gain (Peak-10, min BE+2)
+    """
+    spot_hi = indicators.get("spot_orb_30m_high")
+    spot_lo = indicators.get("spot_orb_30m_low")
+    spot_bars = indicators.get("spot_candles") or []
+    if not spot_hi or not spot_lo or len(option_candles) < 3 or len(spot_bars) < 2:
+        return None
+    p_idx = len(option_candles) - 2
+    b_idx = len(option_candles) - 3
+    prev = option_candles[p_idx]
+    prev_hhmm = str(prev.get("hhmm") or str(prev.get("time", "")).split(" ")[-1])
+    if prev_hhmm < "09:45":
+        return None
+    sp_idx = -1
+    for k, sb in enumerate(spot_bars):
+        if str(sb.get("hhmm") or str(sb.get("time", "")).split(" ")[-1]) == prev_hhmm:
+            sp_idx = k
+            break
+    if sp_idx < 1:
+        return None
+    adx_s = indicators.get("adx") or []
+    pdi_s = indicators.get("plus_di") or []
+    mdi_s = indicators.get("minus_di") or []
+    vsma_s = indicators.get("vol_sma20") or []
+    if p_idx >= min(len(adx_s), len(pdi_s), len(mdi_s), len(vsma_s)):
+        return None
+    min_adx = float((params or {}).get("min_adx") or 20.0)
+    pref_adx = float((params or {}).get("preferred_adx") or 25.0)
+    min_vol_mult = float((params or {}).get("min_vol_mult") or 1.2)
+    def _ok(k):
+        if k < 0 or k >= min(len(adx_s), len(pdi_s), len(mdi_s), len(vsma_s)):
+            return False
+        vs = float(vsma_s[k])
+        vv = float(option_candles[k].get("volume") or 0.0)
+        return adx_s[k] >= min_adx and pdi_s[k] > mdi_s[k] and vs > 0.0 and vv >= min_vol_mult * vs
+    ok_now = _ok(p_idx)
+    ok_prev = _ok(b_idx)
+    tag = "Pref >=25" if adx_s[p_idx] >= pref_adx else "Min >=20"
+    v_ratio = float(prev.get("volume") or 0.0) / max(1.0, float(vsma_s[p_idx]))
+    sp_prev = spot_bars[sp_idx]
+    sp_before = spot_bars[sp_idx - 1]
+    sp_before_hhmm = str(sp_before.get("hhmm") or str(sp_before.get("time", "")).split(" ")[-1])
+    opt_hint = str((params or {}).get("option_type") or "").upper()
+    ce_now = ok_now and float(sp_prev["close"]) > float(spot_hi) and float(sp_prev["close"]) > float(sp_prev["open"])
+    ce_prev = ok_prev and sp_before_hhmm >= "09:45" and float(sp_before["close"]) > float(spot_hi) and float(sp_before["close"]) > float(sp_before["open"])
+    if ce_now and not ce_prev and opt_hint in ("", "CE"):
+        return {
+            "side": "BUY",
+            "option_type": "CE",
+            "entry_at": "open",
+            "reason": f"Spot 5m Green ({sp_prev['close']:.2f}) > 30m High ({spot_hi:.2f}) · ADX {adx_s[p_idx]:.1f} [{tag}] · Vol {v_ratio:.1f}x -> Buy ITM1 CE · +24/-10 · Trail @+15",
+        }
+    pe_now = ok_now and float(sp_prev["close"]) < float(spot_lo) and float(sp_prev["close"]) < float(sp_prev["open"])
+    pe_prev = ok_prev and sp_before_hhmm >= "09:45" and float(sp_before["close"]) < float(spot_lo) and float(sp_before["close"]) < float(sp_before["open"])
+    if pe_now and not pe_prev and opt_hint in ("", "PE"):
+        return {
+            "side": "BUY",
+            "option_type": "PE",
+            "entry_at": "open",
+            "reason": f"Spot 5m Red ({sp_prev['close']:.2f}) < 30m Low ({spot_lo:.2f}) · ADX {adx_s[p_idx]:.1f} [{tag}] · Vol {v_ratio:.1f}x -> Buy ITM1 PE · +24/-10 · Trail @+15",
+        }
+    return None
+''',
+    },
+    {
         "slug": "ema9_ema20_vwap_rsi_5m",
         "name": "EMA 9/20 + VWAP + RSI (5M)",
         "index_symbol": "NIFTY",
@@ -306,7 +530,7 @@ def evaluate_signal(option_candles, indicators, params):
         "max_trades_per_day": 2,
         "no_trade_start": "14:30",
         "no_trade_end": "15:30",
-        "max_daily_loss": 1500.0,
+        "max_daily_loss": 1000.0,
         "timeframe": "5m",
         "code_text": '''# ema9_ema20_vwap_rsi_5m.py — EMA 9/20 + VWAP + RSI (5M) · ATM CE & PE · 1.5R
 def evaluate_signal(option_candles, indicators, params):
@@ -359,7 +583,7 @@ def evaluate_signal(option_candles, indicators, params):
         "max_trades_per_day": 2,
         "no_trade_start": "14:30",
         "no_trade_end": "15:30",
-        "max_daily_loss": 1500.0,
+        "max_daily_loss": 1000.0,
         "timeframe": "5m",
         "code_text": '''# bb_squeeze_breakout_5m.py — BB Squeeze Breakout (5M) · ATM CE & PE · 1.5R
 def evaluate_signal(option_candles, indicators, params):
@@ -406,7 +630,7 @@ def evaluate_signal(option_candles, indicators, params):
         "max_trades_per_day": 2,
         "no_trade_start": "14:30",
         "no_trade_end": "15:30",
-        "max_daily_loss": 1500.0,
+        "max_daily_loss": 1000.0,
         "timeframe": "5m",
         "code_text": '''# option_orb_retest_5m.py — Option Premium ORB + Retest (5M) · ATM CE & PE · 1.5R
 def evaluate_signal(option_candles, indicators, params):
@@ -452,7 +676,7 @@ def evaluate_signal(option_candles, indicators, params):
         "max_trades_per_day": 2,
         "no_trade_start": "14:30",
         "no_trade_end": "15:30",
-        "max_daily_loss": 1500.0,
+        "max_daily_loss": 1000.0,
         "timeframe": "5m",
         "code_text": '''# supertrend_ema_rsi_5m.py — Supertrend + EMA 20 + RSI (5M) · ATM CE & PE · 1.5R
 def evaluate_signal(option_candles, indicators, params):
@@ -500,7 +724,7 @@ def evaluate_signal(option_candles, indicators, params):
         "max_trades_per_day": 2,
         "no_trade_start": "14:30",
         "no_trade_end": "15:30",
-        "max_daily_loss": 1500.0,
+        "max_daily_loss": 1000.0,
         "timeframe": "5m",
         "code_text": '''# pdh_pdl_retest_5m.py — Spot PDH/PDL Retest + Option VWAP/RSI (5M) · ATM CE & PE · 1.5R
 def evaluate_signal(option_candles, indicators, params):
@@ -548,7 +772,7 @@ def evaluate_signal(option_candles, indicators, params):
         "max_trades_per_day": 2,
         "no_trade_start": "14:30",
         "no_trade_end": "15:30",
-        "max_daily_loss": 1200.0,
+        "max_daily_loss": 1000.0,
         "timeframe": "5m",
         "code_text": '''# option_pdh_pdl_pullback.py — Option PDH+PDL+PULLBACK · Direct CE & PE · Min 1:2R · Trailing SL
 def evaluate_signal(option_candles, indicators, params):
@@ -787,7 +1011,7 @@ def _init_db_once() -> None:
                     max_trades_per_day INTEGER NOT NULL DEFAULT 2,
                     no_trade_start TEXT NOT NULL DEFAULT '11:00',
                     no_trade_end TEXT NOT NULL DEFAULT '12:30',
-                    max_daily_loss REAL NOT NULL DEFAULT 1300.0,
+                    max_daily_loss REAL NOT NULL DEFAULT 1000.0,
                     timeframe TEXT NOT NULL DEFAULT '5m',
                     code_text TEXT NOT NULL DEFAULT '',
                     created_at TEXT NOT NULL,
@@ -939,7 +1163,7 @@ def _migrate_strategies_schema_and_defaults(conn: sqlite3.Connection) -> None:
         ("max_trades_per_day", "INTEGER NOT NULL DEFAULT 2"),
         ("no_trade_start", "TEXT NOT NULL DEFAULT '11:00'"),
         ("no_trade_end", "TEXT NOT NULL DEFAULT '12:30'"),
-        ("max_daily_loss", "REAL NOT NULL DEFAULT 1300.0"),
+        ("max_daily_loss", "REAL NOT NULL DEFAULT 1000.0"),
     ]
     for col_name, col_def in migrations:
         if col_name not in existing_cols:
@@ -1209,6 +1433,213 @@ def _migrate_strategies_schema_and_defaults(conn: sqlite3.Connection) -> None:
                     "UPDATE strategies SET description = ?, code_text = ?, updated_at = ? WHERE id = ?",
                     (st["description"], st["code_text"], ts, existing["id"]),
                 )
+
+    cap_mig = conn.execute(
+        "SELECT 1 FROM schema_migrations WHERE name = 'set_all_strategies_1lot_1000cap_v1'"
+    ).fetchone()
+    if not cap_mig:
+        default_by_slug = {st["slug"]: st for st in DEFAULT_STRATEGIES}
+        conn.execute(
+            "UPDATE strategies SET lots = 1, max_daily_loss = 1000.0, updated_at = ?",
+            (ts,),
+        )
+        for row in conn.execute("SELECT id, slug, description, code_text FROM strategies").fetchall():
+            dflt = default_by_slug.get(row["slug"])
+            if not dflt:
+                continue
+            desc = row["description"] or ""
+            code = row["code_text"] or ""
+            new_desc = desc
+            new_code = code
+            if "2 lots" in desc or "₹2,600" in desc or "₹2,000" in desc:
+                new_desc = dflt["description"]
+            if "2 Lots" in code or "₹2,600" in code or "₹2,000" in code or "130 units" in code:
+                new_code = dflt["code_text"]
+            if new_desc != desc or new_code != code:
+                conn.execute(
+                    "UPDATE strategies SET description = ?, code_text = ?, updated_at = ? WHERE id = ?",
+                    (new_desc, new_code, ts, row["id"]),
+                )
+        conn.execute(
+            "INSERT OR IGNORE INTO schema_migrations (name, applied_at) VALUES ('set_all_strategies_1lot_1000cap_v1', ?)",
+            (ts,),
+        )
+
+    perf_mig = conn.execute(
+        "SELECT 1 FROM schema_migrations WHERE name = 'recalculate_previous_performance_1lot_1000cap_v1'"
+    ).fetchone()
+    if not perf_mig:
+        _recalculate_previous_performance_1lot_1000cap(conn, ts)
+        conn.execute(
+            "INSERT OR IGNORE INTO schema_migrations (name, applied_at) VALUES ('recalculate_previous_performance_1lot_1000cap_v1', ?)",
+            (ts,),
+        )
+
+    vol_mig = conn.execute(
+        "SELECT 1 FROM schema_migrations WHERE name = 'add_adx_clones_volume_filter_v1'"
+    ).fetchone()
+    if not vol_mig:
+        adx_defaults = {
+            st["slug"]: st
+            for st in DEFAULT_STRATEGIES
+            if st["slug"] in ("nifty_breakout_bot_adx", "orb_30m_adx", "spot_orb_30m_adx")
+        }
+        for slug, dflt in adx_defaults.items():
+            conn.execute(
+                """
+                UPDATE strategies
+                SET description = ?, code_text = ?, updated_at = ?
+                WHERE slug = ? AND code_text LIKE '%Period 4, Smoothing 14, Min ADX 20, Pref 25, +DI > -DI)%'
+                """,
+                (dflt["description"], dflt["code_text"], ts, slug),
+            )
+        conn.execute(
+            "INSERT OR IGNORE INTO schema_migrations (name, applied_at) VALUES ('add_adx_clones_volume_filter_v1', ?)",
+            (ts,),
+        )
+
+
+def _calc_roundtrip_charges_1lot(
+    buy_price: float,
+    sell_price: float,
+    qty: int,
+    brokerage_per_order: float = 20.0,
+) -> float:
+    buy_val = max(0.0, float(buy_price) * int(qty))
+    sell_val = max(0.0, float(sell_price) * int(qty))
+    turnover = buy_val + sell_val
+    brokerage = brokerage_per_order * 2.0
+    stt = round(sell_val * 0.001, 2)
+    exchange_txn = round(turnover * 0.0003503, 2)
+    sebi = round(turnover * 0.000001, 2)
+    stamp = round(buy_val * 0.00003, 2)
+    gst = round((brokerage + exchange_txn + sebi) * 0.18, 2)
+    return round(brokerage + stt + exchange_txn + sebi + stamp + gst, 2)
+
+
+def _recalculate_previous_performance_1lot_1000cap(conn: sqlite3.Connection, ts: str) -> None:
+    """
+    Normalizes previously recorded automated strategy positions and orders to 1 lot
+    (65 NIFTY / 20 SENSEX) and enforces a strict Rs. 1,000 max daily loss cap per
+    (user_id, strategy_slug, mode, session_date), reconciling users.paper_capital.
+    """
+    max_daily_loss = 1000.0
+    conn.execute(
+        """
+        UPDATE orders
+        SET qty = CASE WHEN UPPER(index_symbol) = 'SENSEX' THEN 20 ELSE 65 END
+        WHERE strategy_slug != 'manual'
+          AND qty != CASE WHEN UPPER(index_symbol) = 'SENSEX' THEN 20 ELSE 65 END
+        """
+    )
+
+    rows = conn.execute(
+        """
+        SELECT * FROM positions
+        WHERE strategy_slug != 'manual'
+        ORDER BY user_id ASC, strategy_slug ASC, mode ASC, session_date ASC, id ASC
+        """
+    ).fetchall()
+
+    paper_cap_deltas: dict[int, float] = {}
+    day_running_pnl: dict[tuple[int, str, str, str], float] = {}
+
+    for p in rows:
+        uid = int(p["user_id"])
+        slug = str(p["strategy_slug"] or "")
+        mode = str(p["mode"] or "PAPER").upper()
+        s_date = str(p["session_date"] or "")
+        idx_sym = str(p["index_symbol"] or "NIFTY").upper()
+        base_qty = 20 if idx_sym == "SENSEX" else 65
+        old_qty = int(p["qty"] or base_qty)
+        side = "SELL" if str(p["side"] or "BUY").upper() == "SELL" else "BUY"
+        side_sign = -1.0 if side == "SELL" else 1.0
+        entry_p = float(p["entry_price"] or 0.0)
+        exit_p = float(p["exit_price"] or 0.0)
+        old_net = float(p["realized_pnl"] or 0.0)
+        old_chg = float(p["charges"] or 0.0)
+        status = str(p["status"] or "OPEN").upper()
+        exit_reason = str(p["exit_reason"] or "").upper()
+
+        if status == "OPEN":
+            if old_qty != base_qty:
+                conn.execute("UPDATE positions SET qty = ? WHERE id = ?", (base_qty, p["id"]))
+                if mode == "PAPER":
+                    paper_cap_deltas[uid] = paper_cap_deltas.get(uid, 0.0) + (old_qty - base_qty) * entry_p * side_sign
+            continue
+
+        if exit_reason == "WEEKEND_VOID" or (exit_reason == "BROKER_REJECTED" and abs(old_net) < 1e-6 and abs(old_chg) < 1e-6):
+            if old_qty != base_qty:
+                conn.execute("UPDATE positions SET qty = ? WHERE id = ?", (base_qty, p["id"]))
+            continue
+
+        day_key = (uid, slug, mode, s_date)
+        running = day_running_pnl.get(day_key, 0.0)
+
+        # If this strategy/mode/session already hit -1000 daily loss cap earlier, remove excess trades
+        if running <= -max_daily_loss + 1e-6:
+            conn.execute("DELETE FROM positions WHERE id = ?", (p["id"],))
+            if mode == "PAPER":
+                paper_cap_deltas[uid] = paper_cap_deltas.get(uid, 0.0) + (0.0 - old_net)
+            continue
+
+        new_exit = exit_p
+        new_chg = old_chg
+        new_net = old_net
+        new_reason = exit_reason
+
+        if old_qty != base_qty:
+            if entry_p > 0.0 and exit_p > 0.0 and abs(exit_p - entry_p) > 1e-6:
+                gross = round(((entry_p - exit_p) if side == "SELL" else (exit_p - entry_p)) * base_qty, 2)
+                buy_p = exit_p if side == "SELL" else entry_p
+                sell_p = entry_p if side == "SELL" else exit_p
+                new_chg = _calc_roundtrip_charges_1lot(buy_p, sell_p, base_qty)
+                new_net = round(gross - new_chg, 2)
+            else:
+                scale = float(base_qty) / float(old_qty) if old_qty > 0 else 1.0
+                new_net = round(old_net * scale, 2)
+                new_chg = _calc_roundtrip_charges_1lot(entry_p, exit_p or entry_p, base_qty) if entry_p > 0 else round(old_chg * scale, 2)
+
+        if (running + new_net) < -max_daily_loss - 1e-6:
+            capped_net = round(-max_daily_loss - running, 2)
+            new_net = capped_net
+            new_reason = "MAX_LOSS_CAP"
+            if entry_p > 0.0:
+                buy_p0 = exit_p if (side == "SELL" and exit_p > 0.0) else entry_p
+                sell_p0 = entry_p if side == "SELL" else (exit_p if exit_p > 0.0 else entry_p)
+                est_chg = _calc_roundtrip_charges_1lot(buy_p0, sell_p0, base_qty)
+                cand_exit = round(max(0.05, entry_p + side_sign * ((capped_net + est_chg) / float(base_qty))), 2)
+                buy_p1 = cand_exit if side == "SELL" else entry_p
+                sell_p1 = entry_p if side == "SELL" else cand_exit
+                new_chg = _calc_roundtrip_charges_1lot(buy_p1, sell_p1, base_qty)
+                new_exit = round(max(0.05, entry_p + side_sign * ((capped_net + new_chg) / float(base_qty))), 2)
+
+        day_running_pnl[day_key] = round(running + new_net, 2)
+
+        if (
+            old_qty != base_qty
+            or abs(new_net - old_net) > 1e-6
+            or abs(new_chg - old_chg) > 1e-6
+            or abs(new_exit - exit_p) > 1e-6
+            or new_reason != exit_reason
+        ):
+            conn.execute(
+                """
+                UPDATE positions
+                SET qty = ?, exit_price = ?, ltp = ?, exit_reason = ?, realized_pnl = ?, charges = ?
+                WHERE id = ?
+                """,
+                (base_qty, new_exit, new_exit, new_reason, new_net, new_chg, p["id"]),
+            )
+            if mode == "PAPER":
+                paper_cap_deltas[uid] = paper_cap_deltas.get(uid, 0.0) + (new_net - old_net)
+
+    for uid, delta in paper_cap_deltas.items():
+        if abs(delta) > 1e-6:
+            conn.execute(
+                "UPDATE users SET paper_capital = round(paper_capital + ?, 2) WHERE id = ?",
+                (round(delta, 2), uid),
+            )
 
 
 def hash_password(password: str, salt_hex: str | None = None) -> tuple[str, str]:

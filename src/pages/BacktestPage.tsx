@@ -36,7 +36,7 @@ export const BacktestPage: React.FC<BacktestPageProps> = ({ strategies, initialS
   const [timeframe, setTimeframe] = useState<string>('5m');
   const [targetPts, setTargetPts] = useState(20);
   const [slPts, setSlPts] = useState(10);
-  const [lots, setLots] = useState(2);
+  const [lots, setLots] = useState(1);
   const [slipPts, setSlipPts] = useState(0.5);
   const [brokerage, setBrokerage] = useState(20);
 
@@ -53,6 +53,8 @@ export const BacktestPage: React.FC<BacktestPageProps> = ({ strategies, initialS
   const meta = getStrategyDisplayMeta(activeStrategy, selectedSlug);
   const {
     isOrb30m,
+    isSpotOrb30m,
+    isAdxFiltered,
     isPlaybook5m,
     trailingSlLabel,
     playbookRuleLabel,
@@ -70,7 +72,7 @@ export const BacktestPage: React.FC<BacktestPageProps> = ({ strategies, initialS
       const pbMode = isPlaybook5mSlug(activeStrategy.slug);
       setTargetPts(activeStrategy.target_pts ?? (pbMode ? 0 : 20));
       setSlPts(activeStrategy.sl_pts ?? (pbMode ? 0 : 10));
-      setLots(activeStrategy.lots || 2);
+      setLots(activeStrategy.lots || 1);
       setItmDepth(getItmDepth(activeStrategy.strike_mode));
       setTimeframe(activeStrategy.timeframe || '5m');
     }
@@ -111,7 +113,7 @@ export const BacktestPage: React.FC<BacktestPageProps> = ({ strategies, initialS
           no_trade_start: activeStrategy?.no_trade_start ?? '11:00',
           no_trade_end: activeStrategy?.no_trade_end ?? '12:30',
           force_exit_time: activeStrategy?.force_exit_time || '15:10',
-          max_daily_loss: activeStrategy?.max_daily_loss ?? 2600,
+          max_daily_loss: activeStrategy?.max_daily_loss ?? 1000,
           apply_on: activeStrategy?.apply_on || 'BOTH',
         }),
       });
@@ -138,7 +140,7 @@ export const BacktestPage: React.FC<BacktestPageProps> = ({ strategies, initialS
     executeBacktest(
       activeStrategy?.target_pts ?? (pbMode ? 0 : 20),
       activeStrategy?.sl_pts ?? (pbMode ? 0 : 10),
-      activeStrategy?.lots || 2,
+      activeStrategy?.lots || 1,
       initialItm,
       period,
       initialTf
@@ -169,7 +171,7 @@ export const BacktestPage: React.FC<BacktestPageProps> = ({ strategies, initialS
         <div>
           <h1 className="text-2xl font-bold tracking-tight text-slate-900 dark:text-white">Backtest</h1>
           <p className="mt-1 text-xs text-slate-500 dark:text-slate-400">
-            Replay strategies over real historical NSE/BSE market candles &amp; India VIX option pricing with statutory costs.
+            Active contracts replay real broker option OHLC when Angel One is connected; expired past-week contracts estimate option bars from real historical Spot + India VIX.
           </p>
         </div>
         <div className="flex flex-wrap items-center gap-2">
@@ -415,23 +417,29 @@ export const BacktestPage: React.FC<BacktestPageProps> = ({ strategies, initialS
                   )}
                   {isOrb30m && (
                     <div className="rounded border border-violet-500/25 bg-violet-500/10 p-2 text-slate-700 dark:border-violet-400/20 dark:text-slate-300 leading-relaxed">
-                      <span className="font-semibold text-violet-700 dark:text-violet-300">ORB_30M + Trailing SL:</span>{' '}
-                      Marks 1st 30m high (09:15–09:45). On {timeframe || '5m'} close above (&gt;= 09:45), enters next open with{' '}
+                      <span className="font-semibold text-violet-700 dark:text-violet-300">
+                        ORB_30M{isAdxFiltered ? ' + ADX' : ''} + Trailing SL:
+                      </span>{' '}
+                      Marks 1st 30m high (09:15–09:45). On {timeframe || '5m'} close above (&gt;= 09:45)
+                      {isAdxFiltered ? ' with ADX(4,14) ≥ 20 (Preferred ≥ 25), +DI > -DI & Vol ≥ 1.2x SMA(20)' : ''}, enters next open with{' '}
                       {slPts > 0 ? `-${slPts} pts SL` : 'initial SL at breakout low'}, +{targetPts} pts Target, and Trailing SL (+
                       {Math.max(14, Number((targetPts * (26 / 30)).toFixed(1)))} pts gain locks max(Entry+2, Peak-
                       {Math.max(8, Number((targetPts * 0.4).toFixed(1)))})).
                     </div>
                   )}
-                  {selectedSlug === 'spot_orb_30m' && (
+                  {isSpotOrb30m && (
                     <div className="rounded border border-violet-500/25 bg-violet-500/10 p-2 text-slate-700 dark:border-violet-400/20 dark:text-slate-300 leading-relaxed">
-                      <span className="font-semibold text-violet-700 dark:text-violet-300">Spot 30M ORB + Trailing SL:</span>{' '}
-                      Marks Spot 1st 30m High &amp; Low (09:15–09:45). Green {timeframe || '5m'} Spot close &gt; High buys ITM1 CE; Red {timeframe || '5m'} Spot close &lt; Low buys ITM1 PE.
+                      <span className="font-semibold text-violet-700 dark:text-violet-300">
+                        Spot 30M ORB{isAdxFiltered ? ' + ADX' : ''} + Trailing SL:
+                      </span>{' '}
+                      Marks Spot 1st 30m High &amp; Low (09:15–09:45). Green {timeframe || '5m'} Spot close &gt; High buys ITM1 CE; Red {timeframe || '5m'} Spot close &lt; Low buys ITM1 PE
+                      {isAdxFiltered ? ' when option ADX(4,14) ≥ 20 (Preferred ≥ 25), +DI > -DI & Vol ≥ 1.2x SMA(20)' : ''}.
                       Option chart uses -{slPts > 0 ? slPts : 10} pts SL, +{targetPts > 0 ? targetPts : 24} pts Target, and Trailing SL (+
                       {Math.max(8, Number(((targetPts > 0 ? targetPts : 24) * (15 / 24)).toFixed(1)))} pts gain locks max(Entry+2, Peak-
                       {Math.max(4, Number(((targetPts > 0 ? targetPts : 24) * (10 / 24)).toFixed(1)))})).
                     </div>
                   )}
-                  {activeStrategy.description && !isPlaybook5m && !isOrb30m && selectedSlug !== 'spot_orb_30m' && (
+                  {activeStrategy.description && !isPlaybook5m && !isOrb30m && !isSpotOrb30m && (
                     <div className="rounded border border-violet-500/25 bg-violet-500/10 p-2 text-slate-700 dark:border-violet-400/20 dark:text-slate-300 leading-relaxed">
                       {activeStrategy.description}
                     </div>
@@ -448,7 +456,7 @@ export const BacktestPage: React.FC<BacktestPageProps> = ({ strategies, initialS
                     <div>
                       Risk:{' '}
                       <span className="text-slate-800 dark:text-slate-200">
-                        Max {Math.min(2, activeStrategy.max_trades_per_day ?? 2)}/day · ₹{activeStrategy.max_daily_loss ?? 2600} cap
+                        Max {Math.min(2, activeStrategy.max_trades_per_day ?? 2)}/day · ₹{activeStrategy.max_daily_loss ?? 1000} cap
                       </span>
                     </div>
                     <div>
@@ -587,6 +595,13 @@ export const BacktestPage: React.FC<BacktestPageProps> = ({ strategies, initialS
                 {result.coverage_note}
               </div>
             )}
+            {result && (result.bs_estimated_sessions || 0) > 0 && (
+              <div className="mb-3 rounded-lg border border-slate-300/70 bg-slate-50 px-3 py-2 text-[11px] text-slate-600 dark:border-violet-300/15 dark:bg-violet-400/5 dark:text-slate-300">
+                Option candle coverage: <span className="font-mono font-semibold text-emerald-600 dark:text-emerald-300">{result.real_option_sessions ?? 0} real broker option</span> ·{' '}
+                <span className="font-mono font-semibold text-amber-600 dark:text-amber-300">{result.bs_estimated_sessions ?? 0} BS spot-estimated</span> sessions.
+                {' '}Expired weekly contracts are unavailable via broker APIs and are approximated via Black-Scholes (without intraday IV crush); live &amp; paper auto-trading always reads real Angel One option candles.
+              </div>
+            )}
             <EquityCurveChart
               points={result?.equity_curve || []}
               height={240}
@@ -718,7 +733,14 @@ export const BacktestPage: React.FC<BacktestPageProps> = ({ strategies, initialS
                       {pagedBt.items.map((t) => (
                         <tr key={t.id} className="hover:bg-violet-500/5 dark:hover:bg-violet-400/5">
                           <td className="py-2 pr-3 text-slate-500 dark:text-slate-400">{t.date}</td>
-                          <td className="py-2 pr-3 font-semibold text-emerald-600 dark:text-emerald-300">{t.contract}</td>
+                          <td className="py-2 pr-3 font-semibold text-emerald-600 dark:text-emerald-300">
+                            <div>{t.contract}</div>
+                            {t.price_source && (
+                              <div className={`text-[10px] font-medium ${t.price_source === 'REAL_OPTION' ? 'text-emerald-600/80 dark:text-emerald-300/80' : 'text-amber-600/90 dark:text-amber-300/80'}`}>
+                                {t.price_source === 'REAL_OPTION' ? 'REAL OPT' : 'BS EST'}
+                              </div>
+                            )}
+                          </td>
                           <td className="py-2 pr-3 text-violet-600 dark:text-violet-300">
                             {t.entry.toFixed(2)} <span className="text-slate-500">{t.entry_time}</span>
                           </td>

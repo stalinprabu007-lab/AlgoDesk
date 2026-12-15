@@ -127,8 +127,11 @@ class TestGammaDeskPythonEngine(unittest.TestCase):
                         "orb_breakout",
                         "orm_breakout_15m",
                         "nifty_breakout_bot",
+                        "nifty_breakout_bot_adx",
                         "orb_30m",
+                        "orb_30m_adx",
                         "spot_orb_30m",
+                        "spot_orb_30m_adx",
                         "ema9_ema20_vwap_rsi_5m",
                         "bb_squeeze_breakout_5m",
                         "option_orb_retest_5m",
@@ -144,8 +147,7 @@ class TestGammaDeskPythonEngine(unittest.TestCase):
                     self.assertEqual(by_slug[pb_slug]["strike_mode"], "ATM_915")
                     self.assertEqual(by_slug[pb_slug]["force_exit_time"], "15:15")
                     self.assertEqual(by_slug[pb_slug]["max_trades_per_day"], 2)
-                    expected_cap = 1200.0 if pb_slug == "option_pdh_pdl_pullback" else 1500.0
-                    self.assertEqual(by_slug[pb_slug]["max_daily_loss"], expected_cap)
+                    self.assertEqual(by_slug[pb_slug]["max_daily_loss"], 1000.0)
                     self.assertEqual(by_slug[pb_slug]["lots"], 1)
                     self.assertEqual(by_slug[pb_slug]["target_pts"], 0.0)
                     self.assertEqual(by_slug[pb_slug]["sl_pts"], 0.0)
@@ -154,28 +156,28 @@ class TestGammaDeskPythonEngine(unittest.TestCase):
                 # Locked ORB Breakout 5M & ORB Breakout 15M parameters
                 self.assertEqual(by_slug["orb_breakout"]["name"], "ORB Breakout 5M")
                 self.assertEqual(by_slug["orb_breakout"]["timeframe"], "5m")
-                self.assertEqual(by_slug["orb_breakout"]["lots"], 2)
+                self.assertEqual(by_slug["orb_breakout"]["lots"], 1)
                 self.assertEqual(by_slug["orb_breakout"]["target_pts"], 20.0)
                 self.assertEqual(by_slug["orb_breakout"]["sl_pts"], 10.0)
-                self.assertEqual(by_slug["orb_breakout"]["max_daily_loss"], 2600.0)
+                self.assertEqual(by_slug["orb_breakout"]["max_daily_loss"], 1000.0)
                 self.assertEqual(by_slug["orb_breakout"]["max_trades_per_day"], 2)
 
                 self.assertEqual(by_slug["orm_breakout_15m"]["name"], "ORB Breakout 15M")
                 self.assertEqual(by_slug["orm_breakout_15m"]["timeframe"], "15m")
-                self.assertEqual(by_slug["orm_breakout_15m"]["lots"], 2)
+                self.assertEqual(by_slug["orm_breakout_15m"]["lots"], 1)
                 self.assertEqual(by_slug["orm_breakout_15m"]["target_pts"], 20.0)
                 self.assertEqual(by_slug["orm_breakout_15m"]["sl_pts"], 10.0)
-                self.assertEqual(by_slug["orm_breakout_15m"]["max_daily_loss"], 2600.0)
+                self.assertEqual(by_slug["orm_breakout_15m"]["max_daily_loss"], 1000.0)
 
                 # Nifty 9:30 Breakout: exact ORB conditions anchored on 09:30 candle instead of 09:15
                 self.assertEqual(by_slug["nifty_breakout_bot"]["name"], "Nifty 9:30 Breakout")
                 self.assertEqual(by_slug["nifty_breakout_bot"]["timeframe"], "5m")
                 self.assertEqual(by_slug["nifty_breakout_bot"]["apply_on"], "BOTH")
                 self.assertEqual(by_slug["nifty_breakout_bot"]["strike_mode"], "ITM1_930")
-                self.assertEqual(by_slug["nifty_breakout_bot"]["lots"], 2)
+                self.assertEqual(by_slug["nifty_breakout_bot"]["lots"], 1)
                 self.assertEqual(by_slug["nifty_breakout_bot"]["target_pts"], 20.0)
                 self.assertEqual(by_slug["nifty_breakout_bot"]["sl_pts"], 10.0)
-                self.assertEqual(by_slug["nifty_breakout_bot"]["max_daily_loss"], 2600.0)
+                self.assertEqual(by_slug["nifty_breakout_bot"]["max_daily_loss"], 1000.0)
                 self.assertEqual(by_slug["nifty_breakout_bot"]["force_exit_time"], "15:10")
 
                 # ORB_30M: 1st 30m high (09:15-09:45), 5m breakout close -> next candle, SL=-20 pts, Trail @+26, TGT=+30
@@ -183,22 +185,22 @@ class TestGammaDeskPythonEngine(unittest.TestCase):
                 self.assertEqual(by_slug["orb_30m"]["timeframe"], "5m")
                 self.assertEqual(by_slug["orb_30m"]["apply_on"], "BOTH")
                 self.assertEqual(by_slug["orb_30m"]["strike_mode"], "ITM1_915")
-                self.assertEqual(by_slug["orb_30m"]["lots"], 2)
+                self.assertEqual(by_slug["orb_30m"]["lots"], 1)
                 self.assertEqual(by_slug["orb_30m"]["target_pts"], 30.0)
                 self.assertEqual(by_slug["orb_30m"]["sl_pts"], 20.0)
-                self.assertEqual(by_slug["orb_30m"]["max_daily_loss"], 2600.0)
+                self.assertEqual(by_slug["orb_30m"]["max_daily_loss"], 1000.0)
                 self.assertEqual(by_slug["orb_30m"]["max_trades_per_day"], 2)
                 self.assertEqual(by_slug["orb_30m"]["force_exit_time"], "15:10")
 
-                # Spot 30M ORB: Spot 1st 30m H/L -> Green > H buys ITM1 CE / Red < L buys ITM1 PE, +24/-10 option, Trail @+15, ₹2000 cap
+                # Spot 30M ORB: Spot 1st 30m H/L -> Green > H buys ITM1 CE / Red < L buys ITM1 PE, +24/-10 option, Trail @+15, 1 lot, ₹1000 cap
                 self.assertEqual(by_slug["spot_orb_30m"]["name"], "Spot 30M ORB")
                 self.assertEqual(by_slug["spot_orb_30m"]["timeframe"], "5m")
                 self.assertEqual(by_slug["spot_orb_30m"]["apply_on"], "BOTH")
                 self.assertEqual(by_slug["spot_orb_30m"]["strike_mode"], "ITM1_915")
-                self.assertEqual(by_slug["spot_orb_30m"]["lots"], 2)
+                self.assertEqual(by_slug["spot_orb_30m"]["lots"], 1)
                 self.assertEqual(by_slug["spot_orb_30m"]["target_pts"], 24.0)
                 self.assertEqual(by_slug["spot_orb_30m"]["sl_pts"], 10.0)
-                self.assertEqual(by_slug["spot_orb_30m"]["max_daily_loss"], 2000.0)
+                self.assertEqual(by_slug["spot_orb_30m"]["max_daily_loss"], 1000.0)
                 self.assertEqual(by_slug["spot_orb_30m"]["max_trades_per_day"], 2)
                 self.assertEqual(by_slug["spot_orb_30m"]["no_trade_start"], "11:00")
                 self.assertEqual(by_slug["spot_orb_30m"]["no_trade_end"], "12:30")
@@ -2276,8 +2278,8 @@ def evaluate_signal(option_candles, indicators, params):
                     INSERT INTO positions
                     (user_id, strategy_slug, broker_code, mode, contract_symbol, index_symbol, strike, option_type, qty, entry_price, target_price, sl_price, ltp, entry_time, exit_price, exit_time, exit_reason, realized_pnl, status, session_date, created_at)
                     VALUES
-                    (?, 'orb_breakout', 'paper', 'PAPER', 'NIFTY 25800 PE', 'NIFTY', 25800, 'PE', 130, 183.15, 203.15, 173.15, 173.15, '09:25', 173.15, '09:26', 'SL', -1390.0, 'CLOSED', ?, ?),
-                    (?, 'orm_breakout_15m', 'paper', 'PAPER', 'NIFTY 25800 PE', 'NIFTY', 25800, 'PE', 130, 213.55, 233.55, 203.55, 203.55, '09:45', 203.55, '09:46', 'SL', -1397.0, 'CLOSED', ?, ?)
+                    (?, 'orb_breakout', 'paper', 'PAPER', 'NIFTY 25800 PE', 'NIFTY', 25800, 'PE', 65, 183.15, 203.15, 173.15, 173.15, '09:25', 173.15, '09:26', 'SL', -695.0, 'CLOSED', ?, ?),
+                    (?, 'orm_breakout_15m', 'paper', 'PAPER', 'NIFTY 25800 PE', 'NIFTY', 25800, 'PE', 65, 213.55, 233.55, 203.55, 203.55, '09:45', 203.55, '09:46', 'SL', -698.0, 'CLOSED', ?, ?)
                     """,
                     (uid, today_str, ts_now, uid, today_str, ts_now),
                 )
@@ -4450,7 +4452,7 @@ def evaluate_signal(option_candles, indicators, params):
                 period="1M",
                 target_pts=24.0,
                 sl_pts=10.0,
-                lots=2,
+                lots=1,
                 slippage_pts=0.5,
                 apply_on="CE",
             )
@@ -4461,15 +4463,15 @@ def evaluate_signal(option_candles, indicators, params):
         self.assertEqual(bt["replay_indicators"]["spot_orb_30m_high"], 25060.0)
         self.assertEqual(bt["replay_indicators"]["spot_orb_30m_low"], 24980.0)
 
-        # 5. Live daily loss limit (₹2000) & 2-trade cap enforcement
+        # 5. Live daily loss limit (₹1000) & 2-trade cap enforcement + 1 lot / ₹1000 migration check
         self.assertTrue(market_data.can_open_strategy_trade_today([], 2)[0])
-        self.assertTrue(market_data.can_open_strategy_trade_today([{"status": "CLOSED", "realized_pnl": -1300.0, "exit_reason": "SL"}], 2)[0])
-        self.assertFalse(market_data.can_open_strategy_trade_today([{"status": "CLOSED", "realized_pnl": 3120.0, "exit_reason": "TARGET"}], 2)[0])
+        self.assertTrue(market_data.can_open_strategy_trade_today([{"status": "CLOSED", "realized_pnl": -650.0, "exit_reason": "SL"}], 2)[0])
+        self.assertFalse(market_data.can_open_strategy_trade_today([{"status": "CLOSED", "realized_pnl": 1560.0, "exit_reason": "TARGET"}], 2)[0])
         self.assertFalse(
             market_data.can_open_strategy_trade_today(
                 [
-                    {"status": "CLOSED", "realized_pnl": -1300.0, "exit_reason": "SL"},
-                    {"status": "CLOSED", "realized_pnl": 1000.0, "exit_reason": "TARGET"},
+                    {"status": "CLOSED", "realized_pnl": -650.0, "exit_reason": "SL"},
+                    {"status": "CLOSED", "realized_pnl": 500.0, "exit_reason": "TARGET"},
                 ],
                 2,
             )[0]
@@ -4500,23 +4502,492 @@ def evaluate_signal(option_candles, indicators, params):
                             "side": "BUY",
                             "order_type": "LIMIT",
                             "price": 200.0,
-                            "lots": 2,
+                            "lots": 1,
                             "target_pts": 24.0,
                             "sl_pts": 10.0,
                         },
                     )
                     conn.execute(
-                        "UPDATE positions SET status='CLOSED', realized_pnl=-2000.0, exit_reason='SL', exit_time='2026-12-03 10:02:00' WHERE user_id=? AND strategy_slug='spot_orb_30m'",
+                        "UPDATE positions SET status='CLOSED', realized_pnl=-1000.0, exit_reason='SL', exit_time='2026-12-03 10:02:00' WHERE user_id=? AND strategy_slug='spot_orb_30m'",
                         (uid,),
                     )
                     conn.commit()
                     status_code, scan_res = engine._execute_strategy_scan(conn, uid, "spot_orb_30m", {})
                     self.assertEqual(status_code, 200)
                     self.assertFalse(scan_res.get("triggered"))
-                    self.assertIn("2,000", str(scan_res.get("message", "")))
+                    self.assertIn("1,000", str(scan_res.get("message", "")))
+
+                # Verify one-time migration upgrades pre-existing strategies to 1 lot / ₹1000 cap, then honors manual edits
+                conn.execute("DELETE FROM schema_migrations WHERE name = 'set_all_strategies_1lot_1000cap_v1'")
+                conn.execute("UPDATE strategies SET lots = 2, max_daily_loss = 2600.0 WHERE user_id = ?", (uid,))
+                conn.commit()
+                db.init_db()
+                rows_mig = conn.execute("SELECT lots, max_daily_loss FROM strategies WHERE user_id = ?", (uid,)).fetchall()
+                self.assertTrue(all(r["lots"] == 1 and r["max_daily_loss"] == 1000.0 for r in rows_mig))
+
+                # Subsequent manual edit to 3 lots / ₹1500 cap is preserved across init_db()
+                conn.execute("UPDATE strategies SET lots = 3, max_daily_loss = 1500.0 WHERE user_id = ? AND slug = 'orb_30m'", (uid,))
+                conn.commit()
+                db.init_db()
+                kept = conn.execute("SELECT lots, max_daily_loss FROM strategies WHERE user_id = ? AND slug = 'orb_30m'", (uid,)).fetchone()
+                self.assertEqual((kept["lots"], kept["max_daily_loss"]), (3, 1500.0))
             finally:
                 conn.close()
                 db.DB_PATH = orig_db
+
+    def test_recalculate_previous_performance_1lot_and_1000_cap_migration(self) -> None:
+        orig_db = db.DB_PATH
+        with tempfile.TemporaryDirectory() as td:
+            db.DB_PATH = os.path.join(td, "prev_perf_1lot.db")
+            db.init_db()
+            created = db.create_user("perf1lot@gammadesk.in", "Perf User", "Secret123!")
+            uid = created["user"]["id"]
+            conn = db.get_conn()
+            try:
+                # Reset the migration marker to simulate upgrading an existing production database with historical 2-lot / >1000 loss trades
+                conn.execute("DELETE FROM schema_migrations WHERE name = 'recalculate_previous_performance_1lot_1000cap_v1'")
+
+                # 1. Day 1: 2 lots (130 qty) NIFTY winning trade (+20 pts on 200 -> 220)
+                chg_win_2lot = db._calc_roundtrip_charges_1lot(200.0, 220.0, 130)
+                pnl_win_2lot = round((220.0 - 200.0) * 130 - chg_win_2lot, 2)
+                # 2. Day 2: 2 lots (130 qty) NIFTY severe loss (-100 pts -> exceeds -1000 cap)
+                chg_big_2lot = db._calc_roundtrip_charges_1lot(297.19, 79.35, 75)
+                pnl_big_2lot = round((79.35 - 297.19) * 75 - chg_big_2lot, 2)
+                # 3. Day 3: Two same-day SL trades at 1 lot (-695 each -> Day total -1390 -> Trade #2 capped to -305) + Trade #3 deleted
+                # 4. Day 4: SENSEX 2 lots (40 qty) winning trade (+25 pts on 500 -> 525) -> should become 20 qty
+                chg_sx_2lot = db._calc_roundtrip_charges_1lot(500.0, 525.0, 40)
+                pnl_sx_2lot = round((525.0 - 500.0) * 40 - chg_sx_2lot, 2)
+                # 5. Manual trade at 2 lots (130 qty) must stay untouched
+                chg_man = db._calc_roundtrip_charges_1lot(150.0, 170.0, 130)
+                pnl_man = round((170.0 - 150.0) * 130 - chg_man, 2)
+
+                old_paper_total = round(pnl_win_2lot + pnl_big_2lot - 695.0 - 695.0 - 400.0 + pnl_sx_2lot + pnl_man, 2)
+                conn.execute("UPDATE users SET paper_capital = ? WHERE id = ?", (round(1000000.0 + old_paper_total, 2), uid))
+
+                ts_now = db.now_ist_iso()
+                inserts = [
+                    (uid, "orb_breakout", "paper", "PAPER", "NIFTY 25500 CE", "NIFTY", 25500, "CE", "BUY", 130, 200.0, 224.0, 188.0, 220.0, "09:35:00", "CLOSED", 220.0, "09:55:00", "TARGET", pnl_win_2lot, chg_win_2lot, "2026-11-20", ts_now),
+                    (uid, "nifty_breakout_bot", "paper", "PAPER", "NIFTY 25700 PE", "NIFTY", 25700, "PE", "BUY", 75, 297.19, 321.19, 285.19, 79.35, "09:30:00", "CLOSED", 79.35, "10:15:00", "MAX_LOSS_CAP", pnl_big_2lot, chg_big_2lot, "2026-11-26", ts_now),
+                    (uid, "orb_30m", "paper", "PAPER", "NIFTY 25600 CE", "NIFTY", 25600, "CE", "BUY", 65, 200.0, 230.0, 190.0, 190.0, "09:50:00", "CLOSED", 190.0, "10:05:00", "SL", -695.0, 62.0, "2026-11-27", ts_now),
+                    (uid, "orb_30m", "paper", "PAPER", "NIFTY 25600 PE", "NIFTY", 25600, "PE", "BUY", 65, 200.0, 230.0, 190.0, 190.0, "10:20:00", "CLOSED", 190.0, "10:35:00", "SL", -695.0, 62.0, "2026-11-27", ts_now),
+                    (uid, "orb_30m", "paper", "PAPER", "NIFTY 25650 CE", "NIFTY", 25650, "CE", "BUY", 65, 210.0, 240.0, 200.0, 204.0, "12:40:00", "CLOSED", 204.0, "12:55:00", "SL", -400.0, 62.0, "2026-11-27", ts_now),
+                    (uid, "sensex_orb_15m", "paper", "PAPER", "SENSEX 84000 CE", "SENSEX", 84000, "CE", "BUY", 40, 500.0, 540.0, 480.0, 525.0, "09:45:00", "CLOSED", 525.0, "10:25:00", "TARGET", pnl_sx_2lot, chg_sx_2lot, "2026-11-28", ts_now),
+                    (uid, "manual", "paper", "PAPER", "NIFTY 25800 CE", "NIFTY", 25800, "CE", "BUY", 130, 150.0, 180.0, 140.0, 170.0, "13:00:00", "CLOSED", 170.0, "13:20:00", "MANUAL", pnl_man, chg_man, "2026-11-28", ts_now),
+                ]
+                for row_vals in inserts:
+                    conn.execute(
+                        """
+                        INSERT INTO positions
+                        (user_id, strategy_slug, broker_code, mode, contract_symbol, index_symbol, strike, option_type, side,
+                         qty, entry_price, target_price, sl_price, ltp, entry_time, status, exit_price, exit_time, exit_reason,
+                         realized_pnl, charges, session_date, created_at)
+                        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                        """,
+                        row_vals,
+                    )
+                conn.execute(
+                    """
+                    INSERT INTO orders
+                    (user_id, strategy_slug, broker_code, mode, contract_symbol, index_symbol, strike, option_type, side, order_type, qty, price, status, created_at)
+                    VALUES (?, 'orb_breakout', 'paper', 'PAPER', 'NIFTY 25500 CE', 'NIFTY', 25500, 'CE', 'BUY', 'MARKET', 130, 200.0, 'COMPLETE', ?)
+                    """,
+                    (uid, ts_now),
+                )
+                conn.commit()
+            finally:
+                conn.close()
+
+            db.init_db()
+
+            conn2 = db.get_conn()
+            try:
+                win_pos = conn2.execute(
+                    "SELECT qty, realized_pnl, charges FROM positions WHERE user_id = ? AND strategy_slug = 'orb_breakout'",
+                    (uid,),
+                ).fetchone()
+                self.assertEqual(win_pos["qty"], 65)
+                exp_chg_win = db._calc_roundtrip_charges_1lot(200.0, 220.0, 65)
+                exp_pnl_win = round((220.0 - 200.0) * 65 - exp_chg_win, 2)
+                self.assertAlmostEqual(win_pos["realized_pnl"], exp_pnl_win, places=2)
+
+                cap_pos = conn2.execute(
+                    "SELECT qty, realized_pnl, exit_reason, exit_price FROM positions WHERE user_id = ? AND strategy_slug = 'nifty_breakout_bot'",
+                    (uid,),
+                ).fetchone()
+                self.assertEqual(cap_pos["qty"], 65)
+                self.assertEqual(cap_pos["realized_pnl"], -1000.0)
+                self.assertEqual(cap_pos["exit_reason"], "MAX_LOSS_CAP")
+                self.assertGreater(cap_pos["exit_price"], 275.0)
+
+                orb30_rows = conn2.execute(
+                    "SELECT qty, realized_pnl, exit_reason FROM positions WHERE user_id = ? AND strategy_slug = 'orb_30m' ORDER BY id ASC",
+                    (uid,),
+                ).fetchall()
+                self.assertEqual(len(orb30_rows), 2)
+                self.assertEqual(orb30_rows[0]["realized_pnl"], -695.0)
+                self.assertEqual(orb30_rows[1]["realized_pnl"], -305.0)
+                self.assertEqual(orb30_rows[1]["exit_reason"], "MAX_LOSS_CAP")
+
+                sx_pos = conn2.execute(
+                    "SELECT qty, realized_pnl FROM positions WHERE user_id = ? AND strategy_slug = 'sensex_orb_15m'",
+                    (uid,),
+                ).fetchone()
+                self.assertEqual(sx_pos["qty"], 20)
+                exp_pnl_sx = round((525.0 - 500.0) * 20 - db._calc_roundtrip_charges_1lot(500.0, 525.0, 20), 2)
+                self.assertAlmostEqual(sx_pos["realized_pnl"], exp_pnl_sx, places=2)
+
+                man_pos = conn2.execute(
+                    "SELECT qty, realized_pnl FROM positions WHERE user_id = ? AND strategy_slug = 'manual'",
+                    (uid,),
+                ).fetchone()
+                self.assertEqual(man_pos["qty"], 130)
+                self.assertAlmostEqual(man_pos["realized_pnl"], pnl_man, places=2)
+
+                ord_row = conn2.execute("SELECT qty FROM orders WHERE user_id = ? AND strategy_slug = 'orb_breakout'", (uid,)).fetchone()
+                self.assertEqual(ord_row["qty"], 65)
+
+                user_row = conn2.execute("SELECT paper_capital FROM users WHERE id = ?", (uid,)).fetchone()
+                expected_new_cap = round(1000000.0 + exp_pnl_win - 1000.0 - 1000.0 + exp_pnl_sx + pnl_man, 2)
+                self.assertAlmostEqual(user_row["paper_capital"], expected_new_cap, places=2)
+
+                # Idempotency: future trades inserted after migration are never modified by subsequent init_db() calls
+                ts_later = db.now_ist_iso()
+                conn2.execute(
+                    """
+                    INSERT INTO positions
+                    (user_id, strategy_slug, broker_code, mode, contract_symbol, index_symbol, strike, option_type, side,
+                     qty, entry_price, target_price, sl_price, ltp, entry_time, status, exit_price, exit_time, exit_reason,
+                     realized_pnl, charges, session_date, created_at)
+                    VALUES (?, 'orb_breakout', 'paper', 'PAPER', 'NIFTY 25900 CE', 'NIFTY', 25900, 'CE', 'BUY',
+                            130, 200.0, 230.0, 190.0, 220.0, '10:00:00', 'CLOSED', 220.0, '10:30:00', 'TARGET',
+                            2400.0, 100.0, '2026-12-05', ?)
+                    """,
+                    (uid, ts_later),
+                )
+                conn2.commit()
+                db.init_db()
+                future_row = conn2.execute(
+                    "SELECT qty, realized_pnl FROM positions WHERE user_id = ? AND session_date = '2026-12-05'",
+                    (uid,),
+                ).fetchone()
+                self.assertEqual((future_row["qty"], future_row["realized_pnl"]), (130, 2400.0))
+            finally:
+                conn2.close()
+                db.DB_PATH = orig_db
+
+    def test_backtest_prefers_real_option_candles_and_caps_net_loss_with_charges(self) -> None:
+        from datetime import datetime
+        from unittest import mock
+
+        sess_date = "2026-12-14"
+        def sp_bar(hh: int, mm: int, o: float, h: float, l: float, c: float) -> dict:
+            hhmm = f"{hh:02d}:{mm:02d}"
+            return {
+                "ts": int(datetime(2026, 12, 14, hh, mm, tzinfo=market_data.IST).timestamp()),
+                "time": f"{sess_date} {hhmm}",
+                "hhmm": hhmm,
+                "date": sess_date,
+                "open": o,
+                "high": h,
+                "low": l,
+                "close": c,
+                "volume": 1000,
+            }
+
+        # Spot dips slightly at 10:50 below 09:40 low (25885.7 -> 25874.9), which triggers BS synthetic breakout,
+        # while the REAL NFO 25950 PE candle stays <= 141.5 (below 09:40 high 144.0) until 12:30 (150.0 > 144.0)!
+        spot_bars = [
+            sp_bar(9, 15, 25989.0, 26045.0, 25919.0, 25927.0),  # ITM1 PE = 25950
+            sp_bar(9, 40, 25895.0, 25946.0, 25885.7, 25926.8),
+            sp_bar(10, 50, 25888.0, 25898.0, 25873.0, 25874.9),
+            sp_bar(10, 55, 25875.0, 25895.0, 25870.0, 25892.0),
+            sp_bar(12, 30, 25890.0, 25895.0, 25820.0, 25825.0),
+            sp_bar(12, 35, 25825.0, 25830.0, 25760.0, 25770.0),
+            sp_bar(12, 40, 25770.0, 25790.0, 25765.0, 25780.0),
+        ]
+        real_pe_bars = [
+            sp_bar(9, 15, 118.0, 140.0, 90.0, 128.0),
+            sp_bar(9, 40, 128.0, 144.0, 120.0, 134.0),   # 30m Option High = 144.0
+            sp_bar(10, 50, 129.0, 142.0, 127.0, 139.0),  # Does NOT break 144.0 -> NO 10:55 trade!
+            sp_bar(10, 55, 139.0, 141.0, 125.0, 126.0),
+            sp_bar(12, 30, 136.0, 152.0, 135.0, 150.0),  # Breaks 144.0 -> enter 12:35!
+            sp_bar(12, 35, 151.0, 185.0, 149.0, 182.0),  # Hits +30 target cleanly!
+            sp_bar(12, 40, 182.0, 186.0, 178.0, 180.0),
+        ]
+        real_ce_bars = [{**b, "open": 120.0, "high": 140.0, "low": 110.0, "close": 125.0} for b in spot_bars]
+
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_master = brokers.InstrumentMasterCache(cache_path=os.path.join(tmp, "bt_real_opt.json"))
+            tmp_master.load_from_rows(
+                [
+                    {
+                        "token": "71001",
+                        "symbol": "NIFTY15DEC2625950PE",
+                        "name": "NIFTY",
+                        "expiry": "15DEC2026",
+                        "strike": "2595000.000000",
+                        "lotsize": "65",
+                        "instrumenttype": "OPTIDX",
+                        "exch_seg": "NFO",
+                    },
+                    {
+                        "token": "71002",
+                        "symbol": "NIFTY15DEC2625900CE",
+                        "name": "NIFTY",
+                        "expiry": "15DEC2026",
+                        "strike": "2590000.000000",
+                        "lotsize": "65",
+                        "instrumenttype": "OPTIDX",
+                        "exch_seg": "NFO",
+                    },
+                ]
+            )
+
+            class FakeAOClient:
+                api_key = "k"
+                jwt_token = "t"
+
+            def fake_ao_candles(client, exch, tok, interval="5m", range_str="60d", ttl_seconds=300):
+                if tok == "99926017":
+                    return {"price": 14.5, "candles": [{"date": sess_date, "close": 14.5}]}
+                if tok == "71001":
+                    return {"price": 182.0, "candles": real_pe_bars}
+                if tok == "71002":
+                    return {"price": 125.0, "candles": real_ce_bars}
+                return {"price": spot_bars[-1]["close"], "candles": spot_bars}
+
+            with mock.patch.object(market_data, "_get_connected_angelone_client", return_value=FakeAOClient()), mock.patch.object(
+                brokers, "instrument_master", tmp_master
+            ), mock.patch.object(market_data, "fetch_angelone_candles", side_effect=fake_ao_candles):
+                bt_real = market_data.run_backtest(
+                    strategy_slug="orb_30m",
+                    index_symbol="NIFTY",
+                    period="1M",
+                    target_pts=30.0,
+                    sl_pts=20.0,
+                    lots=1,
+                    max_daily_loss=1000.0,
+                    apply_on="BOTH",
+                    timeframe="5m",
+                    strike_mode="ITM1_915",
+                )
+
+        self.assertEqual(bt_real["real_option_sessions"], 1)
+        self.assertEqual(bt_real["bs_estimated_sessions"], 0)
+        self.assertEqual(len(bt_real["trades"]), 1)
+        tr = bt_real["trades"][0]
+        self.assertEqual(tr["entry_time"], "12:35")
+        self.assertEqual(tr["reason"], "TARGET")
+        self.assertEqual(tr["price_source"], "REAL_OPTION")
+
+        # 2. Verify MAX_LOSS_CAP in run_backtest accounts for charges so Net P&L caps near -1000 (not -1067)
+        cap_pe_bars = [
+            sp_bar(9, 15, 120.0, 140.0, 110.0, 128.0),
+            sp_bar(9, 40, 128.0, 144.0, 120.0, 134.0),
+            sp_bar(12, 30, 136.0, 152.0, 135.0, 150.0),
+            sp_bar(12, 35, 176.66, 178.0, 170.0, 174.0),  # entry = 177.16
+            sp_bar(12, 40, 174.0, 175.0, 158.0, 160.0),    # hits MAX_LOSS_CAP cleanly
+        ]
+        with mock.patch.object(market_data, "_get_connected_angelone_client", return_value=None), mock.patch.object(
+            market_data,
+            "fetch_yahoo_chart",
+            side_effect=lambda sym, interval="5m", range_str="60d", ttl_seconds=300: (
+                {"price": 14.5, "candles": [{"date": sess_date, "close": 14.5}]} if sym == "^INDIAVIX" else {"price": spot_bars[-1]["close"], "candles": spot_bars[:5]}
+            ),
+        ), mock.patch.object(
+            market_data,
+            "_spot_to_option_candles",
+            side_effect=lambda sc, strike, opt_t, iv, t_b, bar_minutes=5: cap_pe_bars if opt_t == "PE" else real_ce_bars[:5],
+        ):
+            bt_cap = market_data.run_backtest(
+                strategy_slug="orb_30m",
+                index_symbol="NIFTY",
+                period="1M",
+                target_pts=30.0,
+                sl_pts=20.0,
+                lots=1,
+                max_daily_loss=1000.0,
+                apply_on="BOTH",
+                timeframe="5m",
+            )
+        self.assertEqual(len(bt_cap["trades"]), 1)
+        self.assertEqual(bt_cap["trades"][0]["reason"], "MAX_LOSS_CAP")
+        self.assertGreaterEqual(bt_cap["trades"][0]["pnl"], -1005.0)
+        self.assertLessEqual(bt_cap["trades"][0]["pnl"], -995.0)
+
+    def test_adx_series_and_cloned_orb_adx_strategies(self) -> None:
+        def make_bar(idx_i: int, hh: int, mm: int, o: float, h: float, l: float, c: float) -> dict:
+            t_str = f"2026-12-14 {hh:02d}:{mm:02d}"
+            return {
+                "ts": 1700000000 + idx_i * 300,
+                "time": t_str,
+                "hhmm": f"{hh:02d}:{mm:02d}",
+                "date": "2026-12-14",
+                "open": o,
+                "high": h,
+                "low": l,
+                "close": c,
+                "volume": 1000,
+            }
+
+        # Strong uptrend produces ADX(4,14) >= 25 and +DI > -DI
+        up_bars = [
+            make_bar(i, 9 + ((15 + i * 5) // 60), (15 + i * 5) % 60, 100.0 + i * 3.0, 104.0 + i * 3.2, 99.5 + i * 2.8, 103.5 + i * 3.0)
+            for i in range(20)
+        ]
+        adx_up = market_data.compute_adx_series(up_bars, period=4, smoothing=14)
+        self.assertEqual(len(adx_up["adx"]), 20)
+        self.assertGreater(adx_up["plus_di"][-1], adx_up["minus_di"][-1])
+        self.assertGreaterEqual(adx_up["adx"][-1], 25.0)
+
+        # Flat / oscillating market keeps ADX < 20
+        chop_bars = [
+            make_bar(i, 9 + ((15 + i * 5) // 60), (15 + i * 5) % 60, 100.0, 103.0 if i % 2 == 0 else 102.5, 97.0 if i % 2 == 1 else 97.5, 100.5 if i % 2 == 0 else 99.5)
+            for i in range(25)
+        ]
+        adx_chop = market_data.compute_adx_series(chop_bars, period=4, smoothing=14)
+        self.assertLess(adx_chop["adx"][-1], 20.0)
+
+        # Prepare 9 bars for ORB_30M + ADX, Nifty 9:30 + ADX, Spot 30M ORB + ADX
+        opt_bars = [
+            make_bar(0, 9, 15, 110.0, 120.0, 105.0, 115.0),
+            make_bar(1, 9, 20, 115.0, 122.0, 112.0, 118.0),
+            make_bar(2, 9, 25, 118.0, 124.0, 114.0, 119.0),
+            make_bar(3, 9, 30, 119.0, 125.0, 115.0, 121.0),  # 09:30 High = 125.0
+            make_bar(4, 9, 35, 121.0, 123.0, 117.0, 120.0),
+            make_bar(5, 9, 40, 120.0, 130.0, 118.0, 124.0),  # 30m High = 130.0
+            make_bar(6, 9, 45, 124.0, 134.0, 123.0, 132.0),  # Breakout bar > 130 and > 125
+            make_bar(7, 9, 50, 132.0, 138.0, 130.0, 136.0),  # Next candle (confirmation / entry)
+            make_bar(8, 9, 55, 136.0, 140.0, 135.0, 139.0),
+        ]
+        spot_bars = [
+            make_bar(0, 9, 15, 25000.0, 25040.0, 24980.0, 25020.0),
+            make_bar(1, 9, 20, 25020.0, 25050.0, 24990.0, 25030.0),
+            make_bar(2, 9, 25, 25030.0, 25055.0, 25010.0, 25040.0),
+            make_bar(3, 9, 30, 25040.0, 25060.0, 25015.0, 25045.0),
+            make_bar(4, 9, 35, 25045.0, 25055.0, 25020.0, 25035.0),
+            make_bar(5, 9, 40, 25035.0, 25058.0, 25025.0, 25048.0),  # Spot 30m High = 25060, Low = 24980
+            make_bar(6, 9, 45, 25048.0, 25085.0, 25045.0, 25078.0),  # Green close > 25060
+            make_bar(7, 9, 50, 25078.0, 25105.0, 25070.0, 25095.0),
+            make_bar(8, 9, 55, 25095.0, 25115.0, 25090.0, 25110.0),
+        ]
+        ind_base = market_data.compute_option_indicators(opt_bars, spot_candles=spot_bars)
+
+        # Low-volume breakout bars (vol=900 vs vol_sma20=1000) must be blocked even when ADX >= 25 & +DI > -DI
+        ind_pref = dict(ind_base)
+        ind_pref["adx"] = [18.0, 18.0, 18.0, 18.0, 18.0, 18.0, 27.8, 30.0, 31.0]
+        ind_pref["plus_di"] = [34.0] * len(opt_bars)
+        ind_pref["minus_di"] = [12.0] * len(opt_bars)
+
+        opt_bars_low_vol = [dict(b, volume=900 if idx_b == 6 else 1000) for idx_b, b in enumerate(opt_bars)]
+        ind_low_vol = market_data.compute_option_indicators(opt_bars_low_vol, spot_candles=spot_bars)
+        ind_low_vol["adx"] = list(ind_pref["adx"])
+        ind_low_vol["plus_di"] = list(ind_pref["plus_di"])
+        ind_low_vol["minus_di"] = list(ind_pref["minus_di"])
+        for slug in ("orb_30m_adx", "spot_orb_30m_adx", "nifty_breakout_bot_adx"):
+            self.assertIsNone(
+                market_data.evaluate_option_strategy(slug, opt_bars_low_vol, 7, ind_low_vol, params={"option_type": "CE"}),
+                msg=f"{slug} should block low-volume breakout bar (< 1.2x SMA20)",
+            )
+
+        # Breakout bar (idx 6) with 1800 volume (~1.6x Vol SMA20) passes volume filter
+        opt_bars_hi_vol = [dict(b, volume=1800 if idx_b == 6 else 1000) for idx_b, b in enumerate(opt_bars)]
+        ind_hi_base = market_data.compute_option_indicators(opt_bars_hi_vol, spot_candles=spot_bars)
+        ind_pref["vol_sma20"] = list(ind_hi_base["vol_sma20"])
+
+        # 1. Blocked when ADX < 20
+        ind_low_adx = dict(ind_hi_base)
+        ind_low_adx["adx"] = [15.0] * len(opt_bars_hi_vol)
+        ind_low_adx["plus_di"] = [30.0] * len(opt_bars_hi_vol)
+        ind_low_adx["minus_di"] = [10.0] * len(opt_bars_hi_vol)
+        for slug in ("orb_30m_adx", "spot_orb_30m_adx", "nifty_breakout_bot_adx"):
+            self.assertIsNone(market_data.evaluate_option_strategy(slug, opt_bars_hi_vol, 7, ind_low_adx, params={"option_type": "CE"}))
+
+        # 2. Blocked when +DI <= -DI even if ADX >= 25
+        ind_bad_di = dict(ind_hi_base)
+        ind_bad_di["adx"] = [32.0] * len(opt_bars_hi_vol)
+        ind_bad_di["plus_di"] = [18.0] * len(opt_bars_hi_vol)
+        ind_bad_di["minus_di"] = [29.0] * len(opt_bars_hi_vol)
+        for slug in ("orb_30m_adx", "spot_orb_30m_adx", "nifty_breakout_bot_adx"):
+            self.assertIsNone(market_data.evaluate_option_strategy(slug, opt_bars_hi_vol, 7, ind_bad_di, params={"option_type": "CE"}))
+
+        # 3. Minimum ADX >= 20 triggers cleanly & Preferred ADX >= 25 ranks higher
+        ind_min = dict(ind_hi_base)
+        ind_min["adx"] = [18.0, 18.0, 18.0, 18.0, 18.0, 18.0, 22.4, 24.0, 24.5]
+        ind_min["plus_di"] = [28.0] * len(opt_bars_hi_vol)
+        ind_min["minus_di"] = [14.0] * len(opt_bars_hi_vol)
+
+        for slug in ("orb_30m_adx", "spot_orb_30m_adx", "nifty_breakout_bot_adx"):
+            sig_min = market_data.evaluate_option_strategy(slug, opt_bars_hi_vol, 7, ind_min, params={"option_type": "CE"})
+            sig_pref = market_data.evaluate_option_strategy(slug, opt_bars_hi_vol, 7, ind_pref, params={"option_type": "CE"})
+            self.assertIsNotNone(sig_min, msg=f"{slug} should trigger at Min ADX 22.4 with Vol >= 1.2x")
+            self.assertIn("Min >=20", sig_min["reason"])
+            self.assertIn("Vol ", sig_min["reason"])
+            self.assertIsNotNone(sig_pref, msg=f"{slug} should trigger at Preferred ADX 27.8 with Vol >= 1.2x")
+            self.assertIn("Pref >=25", sig_pref["reason"])
+            self.assertIn("Vol ", sig_pref["reason"])
+            self.assertGreater(sig_pref["strength"], sig_min["strength"])
+            # Duplicate next bar must not re-trigger while trend stays valid
+            self.assertIsNone(market_data.evaluate_option_strategy(slug, opt_bars_hi_vol, 8, ind_pref, params={"option_type": "CE"}))
+
+        # 4. Trailing SL matches parent strategies for orb_30m_adx and spot_orb_30m_adx
+        self.assertEqual(market_data.compute_trailing_sl("orb_30m_adx", 210.0, 190.0, 236.0, target_pts=30.0), 224.0)
+        self.assertEqual(market_data.compute_trailing_sl("spot_orb_30m_adx", 200.0, 190.0, 215.0, target_pts=24.0), 205.0)
+
+        # 5. Embedded code_text from DEFAULT_STRATEGIES executes via run_custom_code_signal and db.init_db seeds all 3 clones
+        dflt_map = {d["slug"]: d for d in db.DEFAULT_STRATEGIES}
+        for slug in ("orb_30m_adx", "spot_orb_30m_adx", "nifty_breakout_bot_adx"):
+            self.assertIn(slug, dflt_map)
+            custom_sig = market_data.run_custom_code_signal(
+                dflt_map[slug]["code_text"],
+                opt_bars_hi_vol,
+                7,
+                ind_pref,
+                {"option_type": "CE"},
+            )
+            self.assertIsNotNone(custom_sig, msg=f"Embedded code_text failed for {slug}")
+            self.assertIn("Pref >=25", custom_sig["reason"])
+            self.assertIn("Vol ", custom_sig["reason"])
+            # Also confirm embedded script rejects low-volume breakout
+            self.assertIsNone(
+                market_data.run_custom_code_signal(
+                    dflt_map[slug]["code_text"],
+                    opt_bars_low_vol,
+                    7,
+                    ind_low_vol,
+                    {"option_type": "CE"},
+                )
+            )
+
+        with tempfile.TemporaryDirectory() as td:
+            old_db = db.DB_PATH
+            db.DB_PATH = os.path.join(td, "adx_clones.db")
+            try:
+                db.init_db()
+                created = db.create_user("adx@gammadesk.in", "ADX User", "Secret123!")
+                conn = db.get_conn()
+                try:
+                    rows = {
+                        r["slug"]: dict(r)
+                        for r in conn.execute(
+                            "SELECT slug, name, target_pts, sl_pts, strike_mode, lots, max_daily_loss FROM strategies WHERE user_id = ?",
+                            (created["user"]["id"],),
+                        ).fetchall()
+                    }
+                    for slug in ("orb_30m_adx", "spot_orb_30m_adx", "nifty_breakout_bot_adx"):
+                        self.assertIn(slug, rows)
+                        self.assertEqual(rows[slug]["lots"], 1)
+                        self.assertEqual(rows[slug]["max_daily_loss"], 1000.0)
+                    self.assertEqual(rows["spot_orb_30m_adx"]["target_pts"], 24.0)
+                    self.assertEqual(rows["spot_orb_30m_adx"]["sl_pts"], 10.0)
+                    self.assertEqual(rows["orb_30m_adx"]["target_pts"], 30.0)
+                    self.assertEqual(rows["orb_30m_adx"]["sl_pts"], 20.0)
+                    self.assertEqual(rows["nifty_breakout_bot_adx"]["target_pts"], 20.0)
+                    self.assertEqual(rows["nifty_breakout_bot_adx"]["strike_mode"], "ITM1_930")
+                finally:
+                    conn.close()
+            finally:
+                db.DB_PATH = old_db
 
 
 if __name__ == "__main__":

@@ -454,7 +454,7 @@ def _mark_to_market_paper_positions(conn, user_id: int, *, only_mode: str | None
     """
     Updates LTP of all OPEN positions (PAPER & LIVE) using zero-lag live WebSocket quotes
     or instant Black-Scholes from live spot + India VIX. Auto-triggers TARGET, SL,
-    Renko Red Close, 15:10 Force Exit, or ₹2,600 Daily Loss Cap.
+    Renko Red Close, 15:10 Force Exit, or ₹1,000 Daily Loss Cap.
     LIVE positions are always processed first.
     """
     if only_mode:
@@ -609,7 +609,7 @@ def _mark_to_market_paper_positions(conn, user_id: int, *, only_mode: str | None
             (user_id, row["strategy_slug"]),
         ).fetchone()
         force_exit_time = strat_row["force_exit_time"] if strat_row and strat_row["force_exit_time"] else "15:10"
-        max_daily_loss = float(strat_row["max_daily_loss"]) if strat_row and strat_row["max_daily_loss"] else 2600.0
+        max_daily_loss = float(strat_row["max_daily_loss"]) if strat_row and strat_row["max_daily_loss"] else 1000.0
         st_target_pts = float(strat_row["target_pts"]) if strat_row and strat_row["target_pts"] is not None else 0.0
         st_code_text = str(strat_row["code_text"] or "") if strat_row and "code_text" in strat_row.keys() else ""
 
@@ -1341,14 +1341,14 @@ def _compute_strategy_report(strat: dict, positions: list[dict], today_str: str)
         "mode": str(strat.get("mode") or "PAPER"),
         "apply_on": str(strat.get("apply_on") or "BOTH"),
         "strike_mode": str(strat.get("strike_mode") or "ITM1_915"),
-        "lots": int(strat.get("lots") or 2),
+        "lots": int(strat.get("lots") or 1),
         "target_pts": float(strat.get("target_pts") if strat.get("target_pts") is not None else 20.0),
         "sl_pts": float(strat.get("sl_pts") if strat.get("sl_pts") is not None else 10.0),
         "force_exit_time": market_data.normalize_hhmm(strat.get("force_exit_time"), "15:10") or "15:10",
         "max_trades_per_day": int(strat.get("max_trades_per_day") or 2),
         "no_trade_start": market_data.normalize_hhmm(strat.get("no_trade_start"), "") if strat.get("no_trade_start") is not None else "11:00",
         "no_trade_end": market_data.normalize_hhmm(strat.get("no_trade_end"), "") if strat.get("no_trade_end") is not None else "12:30",
-        "max_daily_loss": float(strat.get("max_daily_loss") if strat.get("max_daily_loss") is not None else 2600.0),
+        "max_daily_loss": float(strat.get("max_daily_loss") if strat.get("max_daily_loss") is not None else 1000.0),
         "total_trades": len(s_pos),
         "open_trades": len(opened),
         "closed_trades": closed_count,
@@ -2316,7 +2316,7 @@ class RequestHandler(BaseHTTPRequestHandler):
                     if strat:
                         strat_dict = dict(strat)
                     else:
-                        strat_dict = {"slug": "manual", "name": "Manual Orders", "index_symbol": "NIFTY", "timeframe": "5m", "mode": "PAPER", "apply_on": "BOTH", "lots": 2}
+                        strat_dict = {"slug": "manual", "name": "Manual Orders", "index_symbol": "NIFTY", "timeframe": "5m", "mode": "PAPER", "apply_on": "BOTH", "lots": 1}
                     today = db.now_ist().strftime("%Y-%m-%d")
                     self._send_json(200, {"report": _compute_strategy_report(strat_dict, positions, today)})
                 finally:
@@ -2825,7 +2825,7 @@ class RequestHandler(BaseHTTPRequestHandler):
                             index_symbol if index_symbol in ("NIFTY", "SENSEX") else "NIFTY",
                             filename,
                             str(body.get("description") or "Custom imported Python strategy"),
-                            int(body.get("lots", 2)),
+                            int(body.get("lots", 1)),
                             float(body.get("target_pts", body.get("target_pct", 20.0))),
                             float(body.get("sl_pts", body.get("sl_pct", 10.0))),
                             float(body.get("target_pts", 20.0)),
@@ -2838,7 +2838,7 @@ class RequestHandler(BaseHTTPRequestHandler):
                             min(2, max(1, int(body.get("max_trades_per_day", 2) or 2))),
                             market_data.normalize_hhmm(body.get("no_trade_start", "11:00"), ""),
                             market_data.normalize_hhmm(body.get("no_trade_end", "12:30"), ""),
-                            float(body.get("max_daily_loss", 2600.0)),
+                            float(body.get("max_daily_loss", 1000.0)),
                             timeframe,
                             code_text,
                             ts,
@@ -3002,14 +3002,14 @@ class RequestHandler(BaseHTTPRequestHandler):
                     period=str(body.get("period", "1M")),
                     target_pts=float(body.get("target_pts", st["target_pts"] if st else 20.0)),
                     sl_pts=float(body.get("sl_pts", st["sl_pts"] if st else 10.0)),
-                    lots=int(body.get("lots", st["lots"] if st else 2)),
+                    lots=int(body.get("lots", st["lots"] if st else 1)),
                     slippage_pts=float(body.get("slippage_pts", 0.5)),
                     brokerage_per_order=float(body.get("brokerage_per_order", 20.0)),
                     max_trades_per_day=int(body.get("max_trades_per_day", st["max_trades_per_day"] if st else 2)),
                     no_trade_start=market_data.normalize_hhmm(body.get("no_trade_start", st["no_trade_start"] if (st and st["no_trade_start"] is not None) else "11:00"), ""),
                     no_trade_end=market_data.normalize_hhmm(body.get("no_trade_end", st["no_trade_end"] if (st and st["no_trade_end"] is not None) else "12:30"), ""),
                     force_exit_time=market_data.normalize_hhmm(body.get("force_exit_time", st["force_exit_time"] if st else "15:10"), "15:10") or "15:10",
-                    max_daily_loss=float(body.get("max_daily_loss", st["max_daily_loss"] if st else 2600.0)),
+                    max_daily_loss=float(body.get("max_daily_loss", st["max_daily_loss"] if st else 1000.0)),
                     apply_on=str(body.get("apply_on", st["apply_on"] if st else "BOTH")),
                     code_text=st["code_text"] if st else None,
                     timeframe=str(body.get("timeframe", st["timeframe"] if st else "5m")),
@@ -3080,7 +3080,7 @@ class RequestHandler(BaseHTTPRequestHandler):
                     raw_ntz_e = body.get("no_trade_end", st["no_trade_end"] if st["no_trade_end"] is not None else "12:30")
                     no_trade_start = market_data.normalize_hhmm(raw_ntz_s, "")
                     no_trade_end = market_data.normalize_hhmm(raw_ntz_e, "")
-                    max_daily_loss = float(body.get("max_daily_loss", st["max_daily_loss"] or 1300.0))
+                    max_daily_loss = float(body.get("max_daily_loss", st["max_daily_loss"] or 1000.0))
                     index_symbol = str(body.get("index_symbol", st["index_symbol"])).upper()
                     tf_raw = str(body.get("timeframe", st["timeframe"] or "5m")).lower()
                     timeframe = tf_raw if tf_raw in ("3m", "5m", "15m", "1h") else (st["timeframe"] or "5m")
@@ -3337,7 +3337,7 @@ def _reconcile_live_orders(conn, user_id: int) -> None:
                             rebased_sl = round(max(0.05, avg_px - max(0.0, old_px - s_p)), 2) if s_p > 0 else 0.0
                             new_s = (
                                 s_p
-                                if (lo["strategy_slug"] == "orb_30m" or (s_p > 0 and s_p >= old_px))
+                                if (lo["strategy_slug"] in ("orb_30m", "orb_30m_adx") or (s_p > 0 and s_p >= old_px))
                                 else rebased_sl
                             )
                             conn.execute(
@@ -3528,7 +3528,7 @@ def _run_auto_engine_cycle(conn, user_id: int, now_hm: str, today: str, market_o
         max_trades = min(2, max(1, int(st["max_trades_per_day"] or 2)))
         is_condor = slug in market_data.IRON_CONDOR_SLUGS
         st_tf = st["timeframe"] or "5m"
-        max_loss = float(st["max_daily_loss"] or (5000.0 if is_condor else 2600.0))
+        max_loss = float(st["max_daily_loss"] or (5000.0 if is_condor else 1000.0))
 
         exec_modes = _mode_execution_list(st["mode"])
         eligible_modes: list[str] = []
@@ -3565,7 +3565,7 @@ def _run_auto_engine_cycle(conn, user_id: int, now_hm: str, today: str, market_o
                 else (
                     float(st["target_pts"])
                     if st["target_pts"] is not None and float(st["target_pts"]) > 0
-                    else (45.0 if is_condor else (30.0 if slug == "orb_30m" else (24.0 if slug == "spot_orb_30m" else 20.0)))
+                    else (45.0 if is_condor else (30.0 if slug in ("orb_30m", "orb_30m_adx") else (24.0 if slug in ("spot_orb_30m", "spot_orb_30m_adx") else 20.0)))
                 )
             )
         )
@@ -3575,7 +3575,7 @@ def _run_auto_engine_cycle(conn, user_id: int, now_hm: str, today: str, market_o
             else (
                 (float(st["sl_pts"]) if (st["sl_pts"] is not None and float(st["sl_pts"]) > 0) else 0.0)
                 if is_playbook
-                else (float(st["sl_pts"]) if st["sl_pts"] is not None else (20.0 if slug == "orb_30m" else 10.0))
+                else (float(st["sl_pts"]) if st["sl_pts"] is not None else (20.0 if slug in ("orb_30m", "orb_30m_adx") else 10.0))
             )
         )
         default_sm = "DELTA_15" if is_condor else ("ATM_915" if is_playbook else "ITM1_915")
@@ -3592,7 +3592,7 @@ def _run_auto_engine_cycle(conn, user_id: int, now_hm: str, today: str, market_o
                 params={
                     "target_pts": st_target_pts,
                     "sl_pts": st_sl_pts,
-                    "lots": st["lots"] or 2,
+                    "lots": st["lots"] or 1,
                     "allow_active_streak": is_renko and len(any_mode_pos) == 0,
                 },
                 timeframe=st["timeframe"] or "5m",
@@ -3838,7 +3838,7 @@ def _execute_strategy_scan(conn, user_id: int, slug: str, body: dict) -> tuple[i
         (user_id, slug, today),
     ).fetchall()
     max_trades = min(2, max(1, int(st["max_trades_per_day"] or 2)))
-    max_loss = float(st["max_daily_loss"] or 1300.0)
+    max_loss = float(st["max_daily_loss"] or 1000.0)
     ntz_start = st["no_trade_start"] if st["no_trade_start"] is not None else "11:00"
     ntz_end = st["no_trade_end"] if st["no_trade_end"] is not None else "12:30"
     force_exit_time = market_data.normalize_hhmm(st["force_exit_time"], "15:10") or "15:10"
@@ -3900,7 +3900,7 @@ def _execute_strategy_scan(conn, user_id: int, slug: str, body: dict) -> tuple[i
             else (
                 float(st["target_pts"])
                 if st["target_pts"] is not None and float(st["target_pts"]) > 0
-                else (45.0 if is_condor_scan else (30.0 if slug == "orb_30m" else (24.0 if slug == "spot_orb_30m" else 20.0)))
+                else (45.0 if is_condor_scan else (30.0 if slug in ("orb_30m", "orb_30m_adx") else (24.0 if slug in ("spot_orb_30m", "spot_orb_30m_adx") else 20.0)))
             )
         )
     )
@@ -3910,7 +3910,7 @@ def _execute_strategy_scan(conn, user_id: int, slug: str, body: dict) -> tuple[i
         else (
             (float(st["sl_pts"]) if (st["sl_pts"] is not None and float(st["sl_pts"]) > 0) else 0.0)
             if is_playbook_scan
-            else (float(st["sl_pts"]) if st["sl_pts"] is not None else (20.0 if slug == "orb_30m" else 10.0))
+            else (float(st["sl_pts"]) if st["sl_pts"] is not None else (20.0 if slug in ("orb_30m", "orb_30m_adx") else 10.0))
         )
     )
     any_mode_pos = [p for p in today_pos if str(p["mode"] or "PAPER").upper() in eligible_modes]
@@ -3925,7 +3925,7 @@ def _execute_strategy_scan(conn, user_id: int, slug: str, body: dict) -> tuple[i
         params={
             "target_pts": st_target_pts,
             "sl_pts": st_sl_pts,
-            "lots": st["lots"] or 2,
+            "lots": st["lots"] or 1,
             "allow_active_streak": is_renko_scan and len(any_mode_pos) == 0,
         },
         timeframe=tf,

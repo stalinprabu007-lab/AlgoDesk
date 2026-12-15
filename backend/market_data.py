@@ -1034,6 +1034,88 @@ def compute_atr_series(candles: list[dict], period: int = 14) -> list[float]:
     return atrs
 
 
+def compute_adx_series(
+    candles: list[dict],
+    period: int = 4,
+    smoothing: int = 14,
+) -> dict[str, list[float]]:
+    """
+    Computes Wilder's Directional Movement Index (+DI, -DI) with DI length `period` (default 4)
+    and Average Directional Index (ADX) smoothed with Wilder's RMA `smoothing` (default 14).
+    """
+    if not candles:
+        return {"adx": [], "plus_di": [], "minus_di": []}
+    di_p = max(1, int(period))
+    sm_p = max(1, int(smoothing))
+    n = len(candles)
+    trs: list[float] = [0.0] * n
+    plus_dms: list[float] = [0.0] * n
+    minus_dms: list[float] = [0.0] * n
+
+    for i, c in enumerate(candles):
+        hi = float(c["high"])
+        lo = float(c["low"])
+        if i == 0:
+            trs[i] = max(0.0, hi - lo)
+            continue
+        prev_h = float(candles[i - 1]["high"])
+        prev_l = float(candles[i - 1]["low"])
+        prev_c = float(candles[i - 1]["close"])
+        trs[i] = max(hi - lo, abs(hi - prev_c), abs(lo - prev_c))
+        up = hi - prev_h
+        down = prev_l - lo
+        plus_dms[i] = up if (up > down and up > 0.0) else 0.0
+        minus_dms[i] = down if (down > up and down > 0.0) else 0.0
+
+    plus_di: list[float] = [0.0] * n
+    minus_di: list[float] = [0.0] * n
+    dx_list: list[float] = [0.0] * n
+    rma_tr = 0.0
+    rma_pdm = 0.0
+    rma_mdm = 0.0
+
+    for i in range(n):
+        if i < di_p - 1:
+            denom = float(i + 1)
+            rma_tr = sum(trs[: i + 1]) / denom
+            rma_pdm = sum(plus_dms[: i + 1]) / denom
+            rma_mdm = sum(minus_dms[: i + 1]) / denom
+        elif i == di_p - 1:
+            denom = float(di_p)
+            rma_tr = sum(trs[:di_p]) / denom
+            rma_pdm = sum(plus_dms[:di_p]) / denom
+            rma_mdm = sum(minus_dms[:di_p]) / denom
+        else:
+            rma_tr = ((rma_tr * (di_p - 1)) + trs[i]) / float(di_p)
+            rma_pdm = ((rma_pdm * (di_p - 1)) + plus_dms[i]) / float(di_p)
+            rma_mdm = ((rma_mdm * (di_p - 1)) + minus_dms[i]) / float(di_p)
+
+        if rma_tr > 1e-12:
+            pdi = 100.0 * rma_pdm / rma_tr
+            mdi = 100.0 * rma_mdm / rma_tr
+        else:
+            pdi = 0.0
+            mdi = 0.0
+        di_sum = pdi + mdi
+        dx = (100.0 * abs(pdi - mdi) / di_sum) if di_sum > 1e-12 else 0.0
+        plus_di[i] = round(pdi, 2)
+        minus_di[i] = round(mdi, 2)
+        dx_list[i] = dx
+
+    adx_out: list[float] = [0.0] * n
+    rma_adx = 0.0
+    for i in range(n):
+        if i < sm_p - 1:
+            rma_adx = sum(dx_list[: i + 1]) / float(i + 1)
+        elif i == sm_p - 1:
+            rma_adx = sum(dx_list[:sm_p]) / float(sm_p)
+        else:
+            rma_adx = ((rma_adx * (sm_p - 1)) + dx_list[i]) / float(sm_p)
+        adx_out[i] = round(rma_adx, 2)
+
+    return {"adx": adx_out, "plus_di": plus_di, "minus_di": minus_di}
+
+
 def compute_rsi_series(values: list[float], period: int = 14) -> list[float]:
     """
     Computes Wilder's Relative Strength Index (RSI) matching TradingView/Dhan.
@@ -1177,6 +1259,7 @@ def compute_option_indicators(
     combined_bb = compute_bollinger_bands(combined_closes, 20, 2.0)
     combined_vol_sma20 = compute_sma_series(combined_vols, 20)
     combined_st = compute_supertrend_series(combined_for_atr, 10, 3.0)
+    combined_adx = compute_adx_series(combined_for_atr, period=4, smoothing=14)
 
     prev_len = len(prev_list)
     atr14_series = combined_atr[prev_len:] if session_opt_candles else []
@@ -1189,6 +1272,9 @@ def compute_option_indicators(
     vol_sma20_series = combined_vol_sma20[prev_len:] if session_opt_candles else []
     supertrend_line_series = combined_st["line"][prev_len:] if session_opt_candles else []
     supertrend_dir_series = combined_st["dir"][prev_len:] if session_opt_candles else []
+    adx_series = combined_adx["adx"][prev_len:] if session_opt_candles else []
+    plus_di_series = combined_adx["plus_di"][prev_len:] if session_opt_candles else []
+    minus_di_series = combined_adx["minus_di"][prev_len:] if session_opt_candles else []
 
     for i, c in enumerate(session_opt_candles):
         c["ema9"] = ema9[i]
@@ -1202,6 +1288,9 @@ def compute_option_indicators(
         c["bb_lower"] = bb_lower_series[i]
         c["supertrend"] = supertrend_line_series[i]
         c["supertrend_dir"] = supertrend_dir_series[i]
+        c["adx"] = adx_series[i]
+        c["plus_di"] = plus_di_series[i]
+        c["minus_di"] = minus_di_series[i]
 
     pdh: float | None = None
     pdl: float | None = None
@@ -1308,6 +1397,9 @@ def compute_option_indicators(
         "bb_width": bb_width_series,
         "supertrend": supertrend_line_series,
         "supertrend_dir": supertrend_dir_series,
+        "adx": adx_series,
+        "plus_di": plus_di_series,
+        "minus_di": minus_di_series,
         "atr14_series": atr14_series,
         "atr14": latest_atr14,
         "renko_atr_brick_size": renko_atr_brick_size,
@@ -1885,8 +1977,11 @@ _BUILTIN_HEADERS = {
     "orb_breakout": "# orb_breakout.py — 5m ORB Breakout",
     "orm_breakout_15m": "# orm_breakout_15m.py — 15m ORM Breakout",
     "nifty_breakout_bot": "# nifty_breakout_bot.py — 5m Nifty 9:30 Breakout",
+    "nifty_breakout_bot_adx": "# nifty_breakout_bot_adx.py — Nifty 9:30 Breakout + ADX",
     "orb_30m": "# orb_30m.py — ORB_30M",
+    "orb_30m_adx": "# orb_30m_adx.py — ORB_30M + ADX",
     "spot_orb_30m": "# spot_orb_30m.py — Spot 30M ORB",
+    "spot_orb_30m_adx": "# spot_orb_30m_adx.py — Spot 30M ORB + ADX",
     "vwap_ema_pullback": "# vwap_ema_pullback.py — VWAP + EMA Pullback",
     "renko_3_blocks_15m": "# renko_3_blocks_15m.py — 15m Nifty ITM1 Renko 3 Green Blocks",
     "renko_2_blocks_15m": "# renko_2_blocks_15m.py — 15m Nifty ITM1 Renko 2 Green Blocks",
@@ -1916,7 +2011,7 @@ PLAYBOOK_5M_SLUGS = (
     "option_pdh_pdl_pullback",
 )
 
-TRAILING_SL_SLUGS = ("orb_30m", "spot_orb_30m", "vwap_ema_pullback") + PLAYBOOK_5M_SLUGS
+TRAILING_SL_SLUGS = ("orb_30m", "orb_30m_adx", "spot_orb_30m", "spot_orb_30m_adx", "vwap_ema_pullback") + PLAYBOOK_5M_SLUGS
 
 
 def playbook_r_multiple(slug: str) -> float:
@@ -2019,7 +2114,7 @@ def compute_trailing_sl(
     new_sl = float(current_sl or 0.0)
     idx_up = str(index_symbol or "NIFTY").upper()
 
-    if slug == "orb_30m":
+    if slug in ("orb_30m", "orb_30m_adx"):
         eff_tgt = float(target_pts) if float(target_pts or 0.0) > 0 else 30.0
         trig = max(14.0, round(eff_tgt * (26.0 / 30.0), 1))
         trail_dist = max(8.0, round(eff_tgt * 0.40, 1))
@@ -2028,7 +2123,7 @@ def compute_trailing_sl(
             if float(target_pts or 0.0) > 0:
                 candidate = min(candidate, float(entry_price) + float(target_pts) - 0.5)
             new_sl = max(new_sl, round(candidate, 2))
-    elif slug == "spot_orb_30m":
+    elif slug in ("spot_orb_30m", "spot_orb_30m_adx"):
         eff_tgt = float(target_pts) if float(target_pts or 0.0) > 0 else 24.0
         trig = max(8.0, round(eff_tgt * (15.0 / 24.0), 1))
         trail_dist = max(4.0, round(eff_tgt * (10.0 / 24.0), 1))
@@ -2106,6 +2201,9 @@ def run_custom_code_signal(
         "bb_width": indicators.get("bb_width", [])[: idx_bar + 1],
         "supertrend": indicators.get("supertrend", [])[: idx_bar + 1],
         "supertrend_dir": indicators.get("supertrend_dir", [])[: idx_bar + 1],
+        "adx": indicators.get("adx", [])[: idx_bar + 1],
+        "plus_di": indicators.get("plus_di", [])[: idx_bar + 1],
+        "minus_di": indicators.get("minus_di", [])[: idx_bar + 1],
         "atr14": indicators.get("atr14"),
         "renko_atr_brick_size": indicators.get("renko_atr_brick_size"),
         "pdh": indicators.get("pdh"),
@@ -2152,6 +2250,38 @@ def run_custom_code_signal(
             "trail_mode": res.get("trail_mode"),
         }
     return None
+
+
+def _adx_vol_gate_at(
+    indicators: dict,
+    option_candles: list[dict],
+    bar_idx: int,
+    min_adx: float = 20.0,
+    preferred_adx: float = 25.0,
+    min_vol_mult: float = 1.2,
+) -> tuple[bool, float, float, float, bool, str, float]:
+    adx_s = indicators.get("adx") or []
+    pdi_s = indicators.get("plus_di") or []
+    mdi_s = indicators.get("minus_di") or []
+    vol_sma_s = indicators.get("vol_sma20") or []
+    if bar_idx < 0 or bar_idx >= min(len(adx_s), len(pdi_s), len(mdi_s), len(option_candles)):
+        return False, 0.0, 0.0, 0.0, False, "", 0.0
+    adx_v = float(adx_s[bar_idx])
+    pdi_v = float(pdi_s[bar_idx])
+    mdi_v = float(mdi_s[bar_idx])
+    vol_v = float(option_candles[bar_idx].get("volume") or 0.0)
+    vsma_v = float(vol_sma_s[bar_idx]) if bar_idx < len(vol_sma_s) else 0.0
+    vol_ratio = (vol_v / vsma_v) if vsma_v > 0.0 else 0.0
+    vol_ok = vsma_v > 0.0 and vol_v >= (min_vol_mult * vsma_v)
+    ok = adx_v >= min_adx and pdi_v > mdi_v and vol_ok
+    pref = ok and adx_v >= preferred_adx
+    tag = (
+        f"ADX(4,14) {adx_v:.1f} ({'Pref >=25' if pref else 'Min >=20'}) · +DI {pdi_v:.1f} > -DI {mdi_v:.1f} · Vol {vol_ratio:.1f}x"
+        if ok
+        else ""
+    )
+    bonus = (100.0 + adx_v) if pref else (adx_v if ok else 0.0)
+    return ok, adx_v, pdi_v, mdi_v, pref, tag, bonus
 
 
 def evaluate_option_strategy(
@@ -2254,12 +2384,33 @@ def evaluate_option_strategy(
             }
         return None
 
-    if slug == "nifty_breakout_bot":
+    if slug in ("nifty_breakout_bot", "nifty_breakout_bot_adx"):
         orb_high = indicators.get("orb_930_high")
         orb_idx = int(indicators.get("orb_930_idx", 3))
         if orb_idx < 0 or not orb_high or idx_bar < orb_idx + 2:
             return None
         before_prev = option_candles[idx_bar - 2]
+        if slug == "nifty_breakout_bot_adx":
+            min_adx = float((params or {}).get("min_adx") or 20.0)
+            pref_adx = float((params or {}).get("preferred_adx") or 25.0)
+            min_vol_mult = float((params or {}).get("min_vol_mult") or 1.2)
+            ok_now, _, _, _, _, adx_tag, adx_bonus = _adx_vol_gate_at(
+                indicators, option_candles, idx_bar - 1, min_adx, pref_adx, min_vol_mult
+            )
+            ok_prev, *_ = _adx_vol_gate_at(
+                indicators, option_candles, idx_bar - 2, min_adx, pref_adx, min_vol_mult
+            )
+            price_now = prev["close"] > orb_high
+            price_prev = ((idx_bar - 1) > (orb_idx + 1)) and before_prev["close"] > orb_high
+            if price_now and ok_now and not (price_prev and ok_prev):
+                tf_label = str((params or {}).get("timeframe") or "5m")
+                return {
+                    "side": "BUY",
+                    "entry_at": "open",
+                    "reason": f"{tf_label} close ({prev['close']:.2f}) > 09:30 High ({orb_high:.2f}) · {adx_tag} -> enter following candle",
+                    "strength": (prev["close"] - orb_high) + adx_bonus,
+                }
+            return None
         if prev["close"] > orb_high and ((idx_bar - 1) == orb_idx + 1 or before_prev["close"] <= orb_high):
             tf_label = str((params or {}).get("timeframe") or "5m")
             return {
@@ -2270,7 +2421,7 @@ def evaluate_option_strategy(
             }
         return None
 
-    if slug == "orb_30m":
+    if slug in ("orb_30m", "orb_30m_adx"):
         orb_30m_high = indicators.get("orb_30m_high")
         if not orb_30m_high or idx_bar < 2:
             return None
@@ -2280,7 +2431,25 @@ def evaluate_option_strategy(
         # Wait until the 1st 30m candle (09:15–09:45) has completely closed before checking breakout close
         if prev_hhmm < "09:45":
             return None
-        if prev["close"] > orb_30m_high and (before_hhmm < "09:45" or before_prev["close"] <= orb_30m_high):
+        if slug == "orb_30m_adx":
+            min_adx = float((params or {}).get("min_adx") or 20.0)
+            pref_adx = float((params or {}).get("preferred_adx") or 25.0)
+            min_vol_mult = float((params or {}).get("min_vol_mult") or 1.2)
+            ok_now, _, _, _, _, adx_tag, adx_bonus = _adx_vol_gate_at(
+                indicators, option_candles, idx_bar - 1, min_adx, pref_adx, min_vol_mult
+            )
+            ok_prev, *_ = _adx_vol_gate_at(
+                indicators, option_candles, idx_bar - 2, min_adx, pref_adx, min_vol_mult
+            )
+            price_now = prev["close"] > orb_30m_high
+            price_prev = before_hhmm >= "09:45" and before_prev["close"] > orb_30m_high
+            triggered = price_now and ok_now and not (price_prev and ok_prev)
+            suffix = f" · {adx_tag}"
+        else:
+            triggered = prev["close"] > orb_30m_high and (before_hhmm < "09:45" or before_prev["close"] <= orb_30m_high)
+            adx_bonus = 0.0
+            suffix = ""
+        if triggered:
             sl_low = round(max(0.05, float(prev["low"])), 2)
             tf_label = str((params or {}).get("timeframe") or "5m")
             param_sl_pts = float((params or {}).get("sl_pts") or 0.0)
@@ -2290,19 +2459,19 @@ def evaluate_option_strategy(
                 return {
                     "side": "BUY",
                     "entry_at": "open",
-                    "reason": f"{tf_label} close ({prev['close']:.2f}) > 30m High ({orb_30m_high:.2f}) -> enter next candle · SL -{param_sl_pts:.0f} pts · Trail @+{eff_trig:.0f} -> +{param_tgt_pts:.0f} TGT",
-                    "strength": prev["close"] - orb_30m_high,
+                    "reason": f"{tf_label} close ({prev['close']:.2f}) > 30m High ({orb_30m_high:.2f}){suffix} -> enter next candle · SL -{param_sl_pts:.0f} pts · Trail @+{eff_trig:.0f} -> +{param_tgt_pts:.0f} TGT",
+                    "strength": (prev["close"] - orb_30m_high) + adx_bonus,
                 }
             return {
                 "side": "BUY",
                 "entry_at": "open",
                 "sl_price": sl_low,
-                "reason": f"{tf_label} close ({prev['close']:.2f}) > 30m High ({orb_30m_high:.2f}) -> enter next candle · SL Low {sl_low:.2f} · Trail @+{eff_trig:.0f} -> +{param_tgt_pts:.0f} TGT",
-                "strength": prev["close"] - orb_30m_high,
+                "reason": f"{tf_label} close ({prev['close']:.2f}) > 30m High ({orb_30m_high:.2f}){suffix} -> enter next candle · SL Low {sl_low:.2f} · Trail @+{eff_trig:.0f} -> +{param_tgt_pts:.0f} TGT",
+                "strength": (prev["close"] - orb_30m_high) + adx_bonus,
             }
         return None
 
-    if slug == "spot_orb_30m":
+    if slug in ("spot_orb_30m", "spot_orb_30m_adx"):
         spot_hi = indicators.get("spot_orb_30m_high")
         spot_lo = indicators.get("spot_orb_30m_low")
         spot_bars = indicators.get("spot_candles") or []
@@ -2337,11 +2506,29 @@ def evaluate_option_strategy(
         spot_hi_v = float(spot_hi)
         spot_lo_v = float(spot_lo)
 
-        ce_now = sp_prev_close > spot_hi_v and sp_prev_close > sp_prev_open
+        if slug == "spot_orb_30m_adx":
+            min_adx = float((params or {}).get("min_adx") or 20.0)
+            pref_adx = float((params or {}).get("preferred_adx") or 25.0)
+            min_vol_mult = float((params or {}).get("min_vol_mult") or 1.2)
+            ok_now, _, _, _, _, adx_tag, adx_bonus = _adx_vol_gate_at(
+                indicators, option_candles, idx_bar - 1, min_adx, pref_adx, min_vol_mult
+            )
+            ok_prev, *_ = _adx_vol_gate_at(
+                indicators, option_candles, idx_bar - 2, min_adx, pref_adx, min_vol_mult
+            )
+            suffix = f" · {adx_tag}"
+        else:
+            ok_now = True
+            ok_prev = True
+            adx_bonus = 0.0
+            suffix = ""
+
+        ce_now = (sp_prev_close > spot_hi_v and sp_prev_close > sp_prev_open) and ok_now
         ce_prev_same = (
             sp_before_hhmm >= "09:45"
             and sp_before_close > spot_hi_v
             and sp_before_close > sp_before_open
+            and ok_prev
         )
         if ce_now and not ce_prev_same and opt_type_hint in ("", "CE"):
             return {
@@ -2349,17 +2536,18 @@ def evaluate_option_strategy(
                 "option_type": "CE",
                 "entry_at": "open",
                 "reason": (
-                    f"Spot {tf_label} Green ({sp_prev_close:.2f}) > 30m High ({spot_hi_v:.2f}) -> "
+                    f"Spot {tf_label} Green ({sp_prev_close:.2f}) > 30m High ({spot_hi_v:.2f}){suffix} -> "
                     f"Buy ITM1 CE · +{param_tgt_pts:.0f} TGT / -{param_sl_pts:.0f} SL · Trail @+{eff_trig:.0f}"
                 ),
-                "strength": sp_prev_close - spot_hi_v,
+                "strength": (sp_prev_close - spot_hi_v) + adx_bonus,
             }
 
-        pe_now = sp_prev_close < spot_lo_v and sp_prev_close < sp_prev_open
+        pe_now = (sp_prev_close < spot_lo_v and sp_prev_close < sp_prev_open) and ok_now
         pe_prev_same = (
             sp_before_hhmm >= "09:45"
             and sp_before_close < spot_lo_v
             and sp_before_close < sp_before_open
+            and ok_prev
         )
         if pe_now and not pe_prev_same and opt_type_hint in ("", "PE"):
             return {
@@ -2367,10 +2555,10 @@ def evaluate_option_strategy(
                 "option_type": "PE",
                 "entry_at": "open",
                 "reason": (
-                    f"Spot {tf_label} Red ({sp_prev_close:.2f}) < 30m Low ({spot_lo_v:.2f}) -> "
+                    f"Spot {tf_label} Red ({sp_prev_close:.2f}) < 30m Low ({spot_lo_v:.2f}){suffix} -> "
                     f"Buy ITM1 PE · +{param_tgt_pts:.0f} TGT / -{param_sl_pts:.0f} SL · Trail @+{eff_trig:.0f}"
                 ),
-                "strength": spot_lo_v - sp_prev_close,
+                "strength": (spot_lo_v - sp_prev_close) + adx_bonus,
             }
         return None
 
@@ -3124,7 +3312,18 @@ def scan_live_option_signals(
         }
 
     is_next_candle_orb = (
-        slug in ("orb_breakout", "orm_breakout_15m", "nifty_breakout_bot", "orb_30m", "spot_orb_30m", "vwap_ema_pullback")
+        slug
+        in (
+            "orb_breakout",
+            "orm_breakout_15m",
+            "nifty_breakout_bot",
+            "nifty_breakout_bot_adx",
+            "orb_30m",
+            "orb_30m_adx",
+            "spot_orb_30m",
+            "spot_orb_30m_adx",
+            "vwap_ema_pullback",
+        )
         or slug in PLAYBOOK_5M_SLUGS
         or bool(code_text and "entry_at" in code_text and "open" in code_text)
     )
@@ -3202,7 +3401,7 @@ def scan_live_option_signals(
             inds["prev_day_open"] = ch_ind.get("prev_day_open")
             inds["prev_day_close"] = ch_ind.get("prev_day_close")
             inds["prev_day_red"] = bool(ch_ind.get("prev_day_red"))
-        if slug == "nifty_breakout_bot":
+        if slug in ("nifty_breakout_bot", "nifty_breakout_bot_adx"):
             inds["orb_930_idx"] = -1
             inds["orb_930_high"] = None
             for j, bar_j in enumerate(base_bars):
@@ -3701,14 +3900,14 @@ def run_backtest(
     period: str = "1M",
     target_pts: float = 20.0,
     sl_pts: float = 10.0,
-    lots: int = 2,
+    lots: int = 1,
     slippage_pts: float = 0.5,
     brokerage_per_order: float = 20.0,
     max_trades_per_day: int = 2,
     no_trade_start: str = "11:00",
     no_trade_end: str = "12:30",
     force_exit_time: str = "15:10",
-    max_daily_loss: float = 2600.0,
+    max_daily_loss: float = 1000.0,
     apply_on: str = "BOTH",
     code_text: str | None = None,
     timeframe: str = "5m",
@@ -3846,6 +4045,48 @@ def run_backtest(
 
     date_index_map = {d: i for i, d in enumerate(all_session_dates)}
     bar_mins = _interval_to_minutes(intraday_tf)
+    ao_opt_cache: dict[tuple[str, str], dict[str, list[dict]]] = {}
+    real_option_sessions = 0
+    bs_estimated_sessions = 0
+
+    def _align_real_opt_to_spot(real_bars: list[dict], spot_bars: list[dict]) -> list[dict]:
+        by_hhmm = {str(b.get("hhmm") or str(b.get("time", "")).split(" ")[-1]): b for b in real_bars}
+        aligned: list[dict] = []
+        last_real: dict | None = None
+        for sc in spot_bars:
+            s_hhmm = str(sc.get("hhmm") or str(sc.get("time", "")).split(" ")[-1])
+            hit = by_hhmm.get(s_hhmm)
+            if hit is not None:
+                bar_copy = dict(hit)
+                bar_copy["hhmm"] = s_hhmm
+                bar_copy["spot_close"] = sc["close"]
+                last_real = bar_copy
+                aligned.append(bar_copy)
+            elif last_real is not None:
+                px = float(last_real["close"])
+                aligned.append(
+                    {
+                        "ts": sc["ts"],
+                        "time": sc["time"],
+                        "hhmm": s_hhmm,
+                        "date": sc["date"],
+                        "open": px,
+                        "high": px,
+                        "low": px,
+                        "close": px,
+                        "volume": 0,
+                        "spot_close": sc["close"],
+                    }
+                )
+        return aligned
+
+    def _calc_cap_exit_price(entry_px: float, rem_budget: float) -> float:
+        if rem_budget <= 0:
+            return round(entry_px, 2)
+        raw_cap = max(0.05, entry_px - (rem_budget / max(1, qty)))
+        est_chg = calculate_charges(entry_px, raw_cap, qty, brokerage_per_order)["total"]
+        net_budget = max(0.0, rem_budget - est_chg)
+        return round(max(0.05, entry_px - (net_budget / max(1, qty))), 2)
 
     for sess_date in session_dates:
         sess_candles = all_sessions[sess_date]
@@ -3860,22 +4101,79 @@ def run_backtest(
         m_bucket["last_date"] = sess_date
 
         global_idx = date_index_map.get(sess_date, 0)
-        prev_spot_candles = all_sessions[all_session_dates[global_idx - 1]] if global_idx > 0 else []
+        prev_sess_date = all_session_dates[global_idx - 1] if global_idx > 0 else ""
+        prev_spot_candles = all_sessions[prev_sess_date] if prev_sess_date else []
         vix_val = vix_by_date.get(sess_date, default_vix)
         iv = max(0.09, vix_val / 100.0)
         spot_anchor = extract_anchor_spot(sess_candles, sess_candles[0]["close"], anchor)
         itm1 = select_itm_strikes(spot_anchor, idx, depth=itm_depth)
 
+        sess_end_dt = datetime.strptime(f"{sess_date} 15:25", "%Y-%m-%d %H:%M").replace(tzinfo=IST)
+        exp_dt_sess, _ = next_weekly_expiry(idx, sess_end_dt)
+        exp_ymd_sess = exp_dt_sess.strftime("%Y-%m-%d")
+        t_sess = time_to_expiry_years(idx, sess_end_dt)
+        t_prev_sess = t_sess + (1.0 / 365.0)
+
         opt_series: dict[str, list[dict]] = {}
         opt_inds: dict[str, dict] = {}
+        opt_sources: dict[str, str] = {}
         for opt_type in sides:
             strike = itm1[opt_type]
-            cur_opt = _spot_to_option_candles(sess_candles, strike, opt_type, iv, 3.0 / 365.0, bar_minutes=bar_mins)
-            prev_opt = (
-                _spot_to_option_candles(prev_spot_candles, strike, opt_type, iv, 4.0 / 365.0, bar_minutes=bar_mins)
-                if prev_spot_candles
-                else []
-            )
+            cur_opt: list[dict] | None = None
+            prev_opt: list[dict] = []
+            used_real = False
+
+            if ao_client is not None:
+                resolved_c = _brokers.instrument_master.resolve_option_contract(idx, strike, opt_type, expiry_dt=exp_dt_sess)
+                opt_tok = str(resolved_c.get("symbol_token") or "").strip()
+                opt_exch = str(resolved_c.get("exchange") or cfg["exchange"])
+                if (
+                    opt_tok
+                    and resolved_c.get("source") == "angelone_scrip_master"
+                    and resolved_c.get("expiry_date") == exp_ymd_sess
+                ):
+                    cache_k = (opt_exch, opt_tok)
+                    if cache_k not in ao_opt_cache:
+                        by_date: dict[str, list[dict]] = {}
+                        try:
+                            opt_raw = fetch_angelone_candles(
+                                ao_client,
+                                opt_exch,
+                                opt_tok,
+                                interval=intraday_tf,
+                                range_str="1mo",
+                                ttl_seconds=600,
+                            )
+                            raw_opt_bars = opt_raw.get("candles") or []
+                            if raw_opt_bars:
+                                sample_c = float(raw_opt_bars[-1].get("close") or 0.0)
+                                if 0.0 < sample_c < spot_anchor * 0.4:
+                                    for rb in raw_opt_bars:
+                                        by_date.setdefault(rb["date"], []).append(rb)
+                        except Exception:
+                            by_date = {}
+                        ao_opt_cache[cache_k] = by_date
+
+                    real_map = ao_opt_cache[cache_k]
+                    real_day = real_map.get(sess_date) or []
+                    if len(real_day) >= max(4, int(len(sess_candles) * 0.6)):
+                        aligned_day = _align_real_opt_to_spot(real_day, sess_candles)
+                        if len(aligned_day) == len(sess_candles):
+                            cur_opt = aligned_day
+                            used_real = True
+                            if prev_sess_date and real_map.get(prev_sess_date):
+                                prev_opt = [dict(b) for b in real_map[prev_sess_date]]
+                            elif prev_spot_candles:
+                                prev_opt = _spot_to_option_candles(prev_spot_candles, strike, opt_type, iv, t_prev_sess, bar_minutes=bar_mins)
+
+            if cur_opt is None:
+                cur_opt = _spot_to_option_candles(sess_candles, strike, opt_type, iv, t_sess, bar_minutes=bar_mins)
+                prev_opt = (
+                    _spot_to_option_candles(prev_spot_candles, strike, opt_type, iv, t_prev_sess, bar_minutes=bar_mins)
+                    if prev_spot_candles
+                    else []
+                )
+            opt_sources[opt_type] = "REAL_OPTION" if used_real else "BS_ESTIMATED"
             opt_series[opt_type] = cur_opt
             opt_inds[opt_type] = compute_option_indicators(
                 cur_opt,
@@ -3883,6 +4181,11 @@ def run_backtest(
                 spot_candles=sess_candles,
                 prev_spot_candles=prev_spot_candles,
             )
+
+        if any(v == "REAL_OPTION" for v in opt_sources.values()):
+            real_option_sessions += 1
+        else:
+            bs_estimated_sessions += 1
 
         daily_pnl = 0.0
         day_trades: list[dict] = []
@@ -3924,6 +4227,7 @@ def run_backtest(
                     "gross_pnl": gross_v,
                     "charges": chg_v,
                     "pnl": net_v,
+                    "price_source": trade_obj.get("price_source", "BS_ESTIMATED"),
                 }
             )
             day_trades.append({"status": "CLOSED", "exit_reason": reason_code, "pnl": net_v})
@@ -3958,7 +4262,7 @@ def run_backtest(
                 exit_opt = None
                 reason = ""
                 remaining_budget = abs(max_daily_loss) + daily_pnl
-                cap_price = round(max(0.05, open_trade["entry"] - (remaining_budget / max(1, qty))), 2)
+                cap_price = _calc_cap_exit_price(open_trade["entry"], remaining_budget)
 
                 if strategy_slug in RENKO_BUILTIN_SLUGS:
                     brick_key = "renko_atr_bricks" if strategy_slug in RENKO_ATR_SLUGS else "renko_bricks"
@@ -4008,7 +4312,8 @@ def run_backtest(
 
                     if bar["open"] <= open_trade["sl"]:
                         exit_opt = max(0.05, round(bar["open"] - slippage_pts, 2))
-                        if (daily_pnl + (exit_opt - open_trade["entry"]) * qty) <= -abs(max_daily_loss):
+                        est_sl_chg = calculate_charges(open_trade["entry"], exit_opt, qty, brokerage_per_order)["total"]
+                        if (daily_pnl + (exit_opt - open_trade["entry"]) * qty - est_sl_chg) <= -abs(max_daily_loss):
                             reason = "MAX_LOSS_CAP"
                         elif open_trade["sl"] >= open_trade["entry"]:
                             reason = "TRAIL_SL"
@@ -4142,11 +4447,12 @@ def run_backtest(
                     "peak": entry_opt,
                     "risk_pts": risk_pts_v,
                     "trail_mode": chosen_sig.get("trail_mode"),
+                    "price_source": opt_sources.get(chosen_type, "BS_ESTIMATED"),
                 }
                 # If entered at candle open, evaluate intra-bar SL / Max-Loss / Target on this bar
                 if chosen_sig.get("entry_at") == "open" and not is_renko_dynamic:
                     rem_budget = abs(max_daily_loss) + daily_pnl
-                    cap_px = round(max(0.05, entry_opt - (rem_budget / max(1, qty))), 2)
+                    cap_px = _calc_cap_exit_price(entry_opt, rem_budget)
                     if entry_bar["low"] <= cap_px and cap_px > sl_price:
                         _record_exit(open_trade, cap_px, "MAX_LOSS_CAP", hhmm)
                         open_trade = None
@@ -4227,6 +4533,8 @@ def run_backtest(
         "itm_depth": itm_depth,
         "period": norm_period,
         "data_source": data_source,
+        "real_option_sessions": real_option_sessions,
+        "bs_estimated_sessions": bs_estimated_sessions,
         "coverage_start": session_dates[0] if session_dates else "",
         "coverage_end": session_dates[-1] if session_dates else "",
         "coverage_note": coverage_note,

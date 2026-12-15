@@ -83,7 +83,9 @@ export const CandlestickChart: React.FC<CandlestickChartProps> = ({
       strategySlug === 'orb_breakout' ||
       strategySlug === 'orm_breakout_15m' ||
       strategySlug === 'nifty_breakout_bot' ||
+      strategySlug === 'nifty_breakout_bot_adx' ||
       strategySlug === 'orb_30m' ||
+      strategySlug === 'orb_30m_adx' ||
       strategySlug === 'option_orb_retest_5m',
     volume: true,
     brackets: true,
@@ -113,7 +115,9 @@ export const CandlestickChart: React.FC<CandlestickChartProps> = ({
         strategySlug === 'orb_breakout' ||
         strategySlug === 'orm_breakout_15m' ||
         strategySlug === 'nifty_breakout_bot' ||
+        strategySlug === 'nifty_breakout_bot_adx' ||
         strategySlug === 'orb_30m' ||
+        strategySlug === 'orb_30m_adx' ||
         strategySlug === 'option_orb_retest_5m',
     }));
   }, [strategySlug]);
@@ -537,10 +541,12 @@ export const CandlestickChart: React.FC<CandlestickChartProps> = ({
     strategySlug === 'orb_breakout' ||
     strategySlug === 'orm_breakout_15m' ||
     strategySlug === 'nifty_breakout_bot' ||
+    strategySlug === 'nifty_breakout_bot_adx' ||
     strategySlug === 'orb_30m' ||
+    strategySlug === 'orb_30m_adx' ||
     strategySlug === 'option_orb_retest_5m';
   const is915Orb = strategySlug === 'orb_breakout' || strategySlug === 'orm_breakout_15m';
-  const is30mOrb = strategySlug === 'orb_30m';
+  const is30mOrb = strategySlug === 'orb_30m' || strategySlug === 'orb_30m_adx';
   const isOptOrbRetest = strategySlug === 'option_orb_retest_5m';
   const orbLevel = isOptOrbRetest
     ? indicators?.option_or_high

@@ -88,14 +88,14 @@ export const StrategiesPage: React.FC<StrategiesPageProps> = ({
   const [impStrikeDepth, setImpStrikeDepth] = useState<ItmDepth>(1);
   const [impTimeframe, setImpTimeframe] = useState<'3m' | '5m' | '15m' | '1h'>('5m');
   const [impApplyOn, setImpApplyOn] = useState<'BOTH' | 'CE' | 'PE'>('BOTH');
-  const [impLots, setImpLots] = useState(2);
+  const [impLots, setImpLots] = useState(1);
   const [impTargetPts, setImpTargetPts] = useState(20);
   const [impSlPts, setImpSlPts] = useState(10);
   const [impExitTime, setImpExitTime] = useState('15:10');
   const [impMaxTrades, setImpMaxTrades] = useState(2);
   const [impNtzStart, setImpNtzStart] = useState('11:00');
   const [impNtzEnd, setImpNtzEnd] = useState('12:30');
-  const [impMaxLoss, setImpMaxLoss] = useState(2600);
+  const [impMaxLoss, setImpMaxLoss] = useState(1000);
   const [impCode, setImpCode] = useState(
     `def evaluate_signal(option_candles, indicators, params):\n    if len(option_candles) < 3:\n        return None\n    if option_candles[-1]["close"] > option_candles[-2]["high"]:\n        return {"side": "BUY", "reason": "Option 2-bar breakout"}\n    return None\n`
   );
@@ -302,7 +302,7 @@ export const StrategiesPage: React.FC<StrategiesPageProps> = ({
           max_trades_per_day: editing.max_trades_per_day || 2,
           no_trade_start: normalizeTimeInput(editing.no_trade_start, ''),
           no_trade_end: normalizeTimeInput(editing.no_trade_end, ''),
-          max_daily_loss: editing.max_daily_loss ?? 2600,
+          max_daily_loss: editing.max_daily_loss ?? 1000,
           index_symbol: editing.index_symbol,
           code_text: editing.code_text,
         }),
@@ -787,23 +787,26 @@ export const StrategiesPage: React.FC<StrategiesPageProps> = ({
                             {(st.sl_pts ?? 0) > 0 ? `-${st.sl_pts}` : 'Swing'} ·{' '}
                             <span className="font-semibold text-violet-600 dark:text-violet-300">{getPlaybookTrailBadge(st.slug)}</span>
                           </span>
-                        ) : st.slug === 'orb_30m' ? (
+                        ) : meta.isOrb30m ? (
                           <span className="whitespace-nowrap">
                             +{st.target_pts ?? 30}/{(st.sl_pts ?? 0) > 0 ? `-${st.sl_pts}` : 'B/O Low'} ·{' '}
                             <span className="font-semibold text-violet-600 dark:text-violet-300">
                               Trail +{Math.max(14, Number((((st.target_pts ?? 30) || 30) * (26 / 30)).toFixed(1)))}
                             </span>
+                            {meta.isAdxFiltered ? ' · ADX(4,14)≥20 · Vol≥1.2x' : ''}
                           </span>
-                        ) : st.slug === 'spot_orb_30m' ? (
+                        ) : meta.isSpotOrb30m ? (
                           <span className="whitespace-nowrap">
                             +{st.target_pts ?? 24}/-{st.sl_pts ?? 10} ·{' '}
                             <span className="font-semibold text-violet-600 dark:text-violet-300">
                               Trail +{Math.max(8, Number((((st.target_pts ?? 24) || 24) * (15 / 24)).toFixed(1)))}
                             </span>
+                            {meta.isAdxFiltered ? ' · ADX(4,14)≥20 · Vol≥1.2x' : ''}
                           </span>
                         ) : (
                           <span className="whitespace-nowrap">
                             +{st.target_pts ?? 20}/-{st.sl_pts ?? 10}
+                            {meta.isAdxFiltered ? ' · ADX(4,14)≥20 · Vol≥1.2x' : ''}
                           </span>
                         )}
                       </span>
@@ -940,7 +943,7 @@ export const StrategiesPage: React.FC<StrategiesPageProps> = ({
                       <div className="mt-0.5 text-[11px] font-semibold text-rose-600 dark:text-rose-400">
                         {maxDd < 0 ? formatSignedINR(maxDd) : formatINR(0)}
                       </div>
-                      <div className="text-[10px] text-slate-500 dark:text-slate-400">{formatINR(st.max_daily_loss ?? 2600)} cap</div>
+                      <div className="text-[10px] text-slate-500 dark:text-slate-400">{formatINR(st.max_daily_loss ?? 1000)} cap</div>
                     </div>
                   </div>
                 </div>
@@ -1151,7 +1154,7 @@ export const StrategiesPage: React.FC<StrategiesPageProps> = ({
                 </div>
                 <div>
                   <label htmlFor="edit-sl-pts" className="mb-1 block text-xs text-slate-500 dark:text-slate-400">
-                    {`Stop Loss (Pts${editing.slug === 'orb_30m' ? ', 0 = Breakout Low' : isPlaybook5mSlug(editing.slug) ? ', 0 = Swing Low' : ''})`}
+                    {`Stop Loss (Pts${editing.slug === 'orb_30m' || editing.slug === 'orb_30m_adx' ? ', 0 = Breakout Low' : isPlaybook5mSlug(editing.slug) ? ', 0 = Swing Low' : ''})`}
                   </label>
                   <input
                     id="edit-sl-pts"
@@ -1242,8 +1245,8 @@ export const StrategiesPage: React.FC<StrategiesPageProps> = ({
                     type="number"
                     min={100}
                     step={100}
-                    value={editing.max_daily_loss ?? 2600}
-                    onChange={(e) => setEditing({ ...editing, max_daily_loss: Number(e.target.value) || 2600 })}
+                    value={editing.max_daily_loss ?? 1000}
+                    onChange={(e) => setEditing({ ...editing, max_daily_loss: Number(e.target.value) || 1000 })}
                     className="glass-input w-full rounded-lg px-2.5 py-2 font-mono text-xs text-emerald-600 dark:text-emerald-300"
                   />
                 </div>
@@ -1479,7 +1482,7 @@ export const StrategiesPage: React.FC<StrategiesPageProps> = ({
                     min={100}
                     step={100}
                     value={impMaxLoss}
-                    onChange={(e) => setImpMaxLoss(Number(e.target.value) || 2600)}
+                    onChange={(e) => setImpMaxLoss(Number(e.target.value) || 1000)}
                     className="glass-input w-full rounded-lg px-2.5 py-1.5 font-mono text-xs text-emerald-600 dark:text-emerald-300"
                   />
                 </div>

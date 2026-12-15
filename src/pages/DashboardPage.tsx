@@ -417,12 +417,12 @@ export const DashboardPage: React.FC<DashboardPageProps> = ({
                         <span>
                           SL{' '}
                           <span className="font-semibold text-rose-600 dark:text-rose-400">
-                            {selectedStrategy.slug === 'orb_30m' && (selectedStrategy.sl_pts ?? 0) <= 0
+                            {(selectedStrategy.slug === 'orb_30m' || selectedStrategy.slug === 'orb_30m_adx') && (selectedStrategy.sl_pts ?? 0) <= 0
                               ? 'Breakout Low'
                               : `-${selectedStrategy.sl_pts ?? 10} pts`}
                           </span>
                         </span>
-                        {selectedStrategy.slug === 'orb_30m' && (
+                        {(selectedStrategy.slug === 'orb_30m' || selectedStrategy.slug === 'orb_30m_adx') && (
                           <>
                             <span>·</span>
                             <span className="font-semibold text-emerald-600 dark:text-emerald-300">
@@ -430,12 +430,20 @@ export const DashboardPage: React.FC<DashboardPageProps> = ({
                             </span>
                           </>
                         )}
-                        {selectedStrategy.slug === 'spot_orb_30m' && (
+                        {(selectedStrategy.slug === 'spot_orb_30m' || selectedStrategy.slug === 'spot_orb_30m_adx') && (
                           <>
                             <span>·</span>
                             <span className="font-semibold text-emerald-600 dark:text-emerald-300">
                               Trail +{Math.max(8, Number((((selectedStrategy.target_pts ?? 24) || 24) * (15 / 24)).toFixed(1)))}
                             </span>
+                          </>
+                        )}
+                        {(selectedStrategy.slug === 'orb_30m_adx' ||
+                          selectedStrategy.slug === 'spot_orb_30m_adx' ||
+                          selectedStrategy.slug === 'nifty_breakout_bot_adx') && (
+                          <>
+                            <span>·</span>
+                            <span className="font-semibold text-violet-600 dark:text-violet-300">ADX(4,14)≥20 · Vol≥1.2x</span>
                           </>
                         )}
                       </>
@@ -445,7 +453,7 @@ export const DashboardPage: React.FC<DashboardPageProps> = ({
                     <span>·</span>
                     <span>
                       Max {selectedStrategy.max_trades_per_day ?? 2}/day · ₹
-                      {selectedStrategy.max_daily_loss ?? 2600} cap
+                      {selectedStrategy.max_daily_loss ?? 1000} cap
                     </span>
                   </div>
                   <span className="text-[10px] font-medium text-emerald-600 dark:text-emerald-300/85">

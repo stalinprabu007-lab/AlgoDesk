@@ -38,7 +38,7 @@ export function getItmDepth(strikeMode?: string): ItmDepth {
 export function getStrikeAnchor(strikeMode?: string, slug?: string): '09:15' | '09:30' {
   const s = String(strikeMode || '').trim().toUpperCase();
   if (s.includes('915')) return '09:15';
-  if (s.includes('930') || slug === 'nifty_breakout_bot') return '09:30';
+  if (s.includes('930') || slug === 'nifty_breakout_bot' || slug === 'nifty_breakout_bot_adx') return '09:30';
   return '09:15';
 }
 
@@ -58,6 +58,7 @@ export interface StrategyDisplayMeta {
   isSensex5Block: boolean;
   isOrb30m: boolean;
   isSpotOrb30m: boolean;
+  isAdxFiltered: boolean;
   isPlaybook5m: boolean;
   trailingSlLabel: string;
   renkoShortLabel: string;
@@ -79,8 +80,10 @@ export function getStrategyDisplayMeta(
   const isRenko3_10 = slug === 'renko_3_10_block_size';
   const isRenko2_10 = slug === 'renko_2_10_block_size';
   const isRenko2 = slug === 'renko_2_blocks' || slug === 'renko_2_blocks_15m';
-  const isOrb30m = slug === 'orb_30m';
-  const isSpotOrb30m = slug === 'spot_orb_30m';
+  const isOrb30m = slug === 'orb_30m' || slug === 'orb_30m_adx';
+  const isSpotOrb30m = slug === 'spot_orb_30m' || slug === 'spot_orb_30m_adx';
+  const isAdxFiltered =
+    slug === 'spot_orb_30m_adx' || slug === 'orb_30m_adx' || slug === 'nifty_breakout_bot_adx';
   const isRenko =
     !isPlaybook5m &&
     (isAtrRenko ||
@@ -168,6 +171,7 @@ export function getStrategyDisplayMeta(
     isSensex5Block,
     isOrb30m,
     isSpotOrb30m,
+    isAdxFiltered,
     isPlaybook5m,
     trailingSlLabel,
     renkoShortLabel,

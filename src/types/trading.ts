@@ -270,6 +270,8 @@ export interface BacktestResult {
   period: string;
   timeframe?: string;
   data_source?: string;
+  real_option_sessions?: number;
+  bs_estimated_sessions?: number;
   coverage_start?: string;
   coverage_end?: string;
   coverage_note?: string;
@@ -309,6 +311,7 @@ export interface BacktestResult {
     gross_pnl: number;
     charges: number;
     pnl: number;
+    price_source?: 'REAL_OPTION' | 'BS_ESTIMATED' | string;
   }>;
   replay_date: string;
   replay_candles: OhlcCandle[];

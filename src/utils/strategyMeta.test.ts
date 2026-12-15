@@ -92,3 +92,35 @@ test('patchStrategyList updates targeted strategy strike_mode and mode immutably
   assert.equal(sample[1].strike_mode, 'ATM_915');
 });
 
+test('getStrategyDisplayMeta and withItmDepth recognize ADX-cloned ORB strategies', () => {
+  const spotAdx = getStrategyDisplayMeta({
+    slug: 'spot_orb_30m_adx',
+    target_pts: 24,
+    sl_pts: 10,
+    index_symbol: 'NIFTY',
+    strike_mode: 'ITM1_915',
+  });
+  assert.equal(spotAdx.isSpotOrb30m, true);
+  assert.equal(spotAdx.isAdxFiltered, true);
+  assert.equal(spotAdx.trailingSlLabel, 'Trail @+15->Peak-10 (min BE+2)');
+
+  const orb30Adx = getStrategyDisplayMeta({
+    slug: 'orb_30m_adx',
+    target_pts: 30,
+    sl_pts: 20,
+    index_symbol: 'NIFTY',
+  });
+  assert.equal(orb30Adx.isOrb30m, true);
+  assert.equal(orb30Adx.isAdxFiltered, true);
+  assert.equal(orb30Adx.trailingSlLabel, 'Trail @+26->Peak-12 (min BE+2)');
+
+  const orb930Adx = getStrategyDisplayMeta({
+    slug: 'nifty_breakout_bot_adx',
+    target_pts: 20,
+    sl_pts: 10,
+    index_symbol: 'NIFTY',
+  });
+  assert.equal(orb930Adx.isAdxFiltered, true);
+  assert.equal(withItmDepth(undefined, 'nifty_breakout_bot_adx', 1), 'ITM1_930');
+});
+
