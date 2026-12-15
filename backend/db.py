@@ -30,6 +30,7 @@ LEGACY_DEFAULT_SLUGS = (
     "renko_2_10_block_size",
     "renko_atr_5m",
     "sensex_renko_5_10_block_size",
+    "bb_squeeze_breakout_5m",
 )
 
 DEFAULT_STRATEGIES = [
@@ -513,6 +514,66 @@ def evaluate_signal(option_candles, indicators, params):
 ''',
     },
     {
+        "slug": "orb_1hr",
+        "name": "ORB_1HR",
+        "index_symbol": "NIFTY",
+        "filename": "orb_1hr.py",
+        "description": "5m Nifty ITM1 CE/PE (09:15 close) on option chart directly. Marks 1st 1-hour candle high (09:15–10:15); enters next open when completed 5m green candle closes above 1hr High with >= 50% of its body above the high. +24 TGT · -10 SL · Trail after +15 (Peak-10, min BE+2) · No skip timing · Exit 15:10 · 1 lot · ₹1,000 cap.",
+        "mode": "PAPER",
+        "lots": 1,
+        "target_pct": 24.0,
+        "sl_pct": 10.0,
+        "target_pts": 24.0,
+        "sl_pts": 10.0,
+        "apply_on": "BOTH",
+        "strike_mode": "ITM1_915",
+        "force_exit_time": "15:10",
+        "max_trades_per_day": 2,
+        "no_trade_start": "",
+        "no_trade_end": "",
+        "max_daily_loss": 1000.0,
+        "timeframe": "5m",
+        "code_text": '''# orb_1hr.py — ORB_1HR (09:15–10:15 Option 1HR High -> >=50% Body Breakout) · ITM1 CE & PE · 1 Lot
+def evaluate_signal(option_candles, indicators, params):
+    """
+    Underlying: Nifty 50 | Timeframe: 5m | Strike: ITM1 CE & PE (09:15 close)
+    Reference: High of 1st 1-hour option candle (09:15–10:15 IST) directly on Option chart
+    Trigger: Completed 5m green candle (>= 10:15) with >= 50% of candle body closing above 1hr High -> enter next open
+    Exit: +24 pts Target | -10 pts SL | Trailing SL after +15 pts gain (Peak-10, min BE+2)
+    Session: No Skip Timing (NTZ Off) | Auto Close 15:10 IST | Max 2 trades/day | ₹1,000 Max Daily Loss | 1 lot
+    """
+    orb_1hr_high = indicators.get("orb_1hr_high")
+    if not orb_1hr_high or len(option_candles) < 3:
+        return None
+    prev = option_candles[-2]
+    before_prev = option_candles[-3]
+    prev_hhmm = str(prev.get("hhmm") or str(prev.get("time", "")).split(" ")[-1])
+    before_hhmm = str(before_prev.get("hhmm") or str(before_prev.get("time", "")).split(" ")[-1])
+    if prev_hhmm < "10:15":
+        return None
+    h_1hr = float(orb_1hr_high)
+
+    def _body_breakout_50(bar):
+        o_px = float(bar["open"])
+        c_px = float(bar["close"])
+        body = c_px - o_px
+        if body <= 0.0 or c_px <= h_1hr:
+            return False
+        return (c_px - max(o_px, h_1hr) + 1e-6) >= 0.50 * body
+
+    if _body_breakout_50(prev) and not (before_hhmm >= "10:15" and _body_breakout_50(before_prev)):
+        p_open = float(prev["open"])
+        p_close = float(prev["close"])
+        body_pct = min(100.0, max(0.0, ((p_close - max(p_open, h_1hr)) / max(1e-6, p_close - p_open)) * 100.0))
+        return {
+            "side": "BUY",
+            "entry_at": "open",
+            "reason": f"5m Green {body_pct:.0f}% body ({p_close:.2f}) > 1hr High ({h_1hr:.2f}) -> enter next candle · +24 TGT / -10 SL · Trail @+15",
+        }
+    return None
+''',
+    },
+    {
         "slug": "ema9_ema20_vwap_rsi_5m",
         "name": "EMA 9/20 + VWAP + RSI (5M)",
         "index_symbol": "NIFTY",
@@ -562,53 +623,6 @@ def evaluate_signal(option_candles, indicators, params):
         if prev["close"] > prev["open"] and prev["close"] > bprev["high"]:
             swing_lo = min(c["low"] for c in option_candles[max(0, p - 4) : p + 1])
             return {"side": "BUY", "entry_at": "open", "sl_price": swing_lo, "reason": f"EMA9/20 + VWAP + RSI {rsi[p]:.1f} pullback breakout"}
-    return None
-''',
-    },
-    {
-        "slug": "bb_squeeze_breakout_5m",
-        "name": "BB Squeeze Breakout (5M)",
-        "index_symbol": "NIFTY",
-        "filename": "bb_squeeze_breakout_5m.py",
-        "description": "5m Nifty ATM CE/PE Bollinger Band (20,2) squeeze contraction + breakout close above upper band, RSI(14) > 60, breakout volume >= 1.5x Vol SMA(20), rising EMA20. Consolidation Swing-Low SL · 1.5R Target · 09:30–14:30.",
-        "mode": "PAPER",
-        "lots": 1,
-        "target_pct": 0.0,
-        "sl_pct": 0.0,
-        "target_pts": 0.0,
-        "sl_pts": 0.0,
-        "apply_on": "BOTH",
-        "strike_mode": "ATM_915",
-        "force_exit_time": "15:15",
-        "max_trades_per_day": 2,
-        "no_trade_start": "14:30",
-        "no_trade_end": "15:30",
-        "max_daily_loss": 1000.0,
-        "timeframe": "5m",
-        "code_text": '''# bb_squeeze_breakout_5m.py — BB Squeeze Breakout (5M) · ATM CE & PE · 1.5R
-def evaluate_signal(option_candles, indicators, params):
-    """
-    Underlying: NIFTY 50 | Timeframe: 5m | Strike: ATM (or 1-ITM) on Option Premium Chart
-    Settings: Bollinger Bands (20, 2), RSI(14), Volume SMA(20), EMA(20)
-    Conditions:
-      1. Bollinger Bands contract (squeeze) vs recent width & consolidate near upper band
-      2. Completed 5m candle closes above upper band (not a wick touch)
-      3. RSI(14) > 60, Breakout Volume >= 1.5x 20-bar avg, EMA20 rising, skip oversized candle
-    Risk: SL below consolidation swing low | Target 1.5R | Exit if closes back inside mid BB
-    """
-    if len(option_candles) < 8:
-        return None
-    prev = option_candles[-2]
-    bprev = option_candles[-3]
-    p = len(option_candles) - 2
-    up = indicators.get("bb_upper") or []
-    rsi = indicators.get("rsi14") or []
-    vsma = indicators.get("vol_sma20") or []
-    if len(up) <= p or len(rsi) <= p or len(vsma) <= p:
-        return None
-    if prev["close"] > up[p] and bprev["close"] <= up[p - 1] and rsi[p] > 60.0 and prev["volume"] >= 1.5 * vsma[p]:
-        swing_lo = min(c["low"] for c in option_candles[max(0, p - 5) : p + 1])
-        return {"side": "BUY", "entry_at": "open", "sl_price": swing_lo, "reason": f"BB(20,2) squeeze breakout > {up[p]:.2f} · RSI {rsi[p]:.1f}"}
     return None
 ''',
     },

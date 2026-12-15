@@ -795,7 +795,7 @@ export const StrategiesPage: React.FC<StrategiesPageProps> = ({
                             </span>
                             {meta.isAdxFiltered ? ' · ADX(4,14)≥20 · Vol≥1.2x' : ''}
                           </span>
-                        ) : meta.isSpotOrb30m ? (
+                        ) : meta.isSpotOrb30m || meta.isOrb1hr ? (
                           <span className="whitespace-nowrap">
                             +{st.target_pts ?? 24}/-{st.sl_pts ?? 10} ·{' '}
                             <span className="font-semibold text-violet-600 dark:text-violet-300">

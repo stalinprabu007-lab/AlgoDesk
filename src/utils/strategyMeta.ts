@@ -4,7 +4,6 @@ export type ItmDepth = 0 | 1 | 2 | 3;
 
 export const PLAYBOOK_5M_SLUGS = [
   'ema9_ema20_vwap_rsi_5m',
-  'bb_squeeze_breakout_5m',
   'option_orb_retest_5m',
   'supertrend_ema_rsi_5m',
   'pdh_pdl_retest_5m',
@@ -57,6 +56,7 @@ export interface StrategyDisplayMeta {
   isPdcRenkoAtr: boolean;
   isSensex5Block: boolean;
   isOrb30m: boolean;
+  isOrb1hr: boolean;
   isSpotOrb30m: boolean;
   isAdxFiltered: boolean;
   isPlaybook5m: boolean;
@@ -81,6 +81,7 @@ export function getStrategyDisplayMeta(
   const isRenko2_10 = slug === 'renko_2_10_block_size';
   const isRenko2 = slug === 'renko_2_blocks' || slug === 'renko_2_blocks_15m';
   const isOrb30m = slug === 'orb_30m' || slug === 'orb_30m_adx';
+  const isOrb1hr = slug === 'orb_1hr';
   const isSpotOrb30m = slug === 'spot_orb_30m' || slug === 'spot_orb_30m_adx';
   const isAdxFiltered =
     slug === 'spot_orb_30m_adx' || slug === 'orb_30m_adx' || slug === 'nifty_breakout_bot_adx';
@@ -105,7 +106,7 @@ export function getStrategyDisplayMeta(
     const trig = Math.max(14, Number((tgt * (26 / 30)).toFixed(1)));
     const gap = Math.max(8, Number((tgt * 0.4).toFixed(1)));
     trailingSlLabel = `Trail @+${trig}->Peak-${gap} (min BE+2)`;
-  } else if (isSpotOrb30m) {
+  } else if (isSpotOrb30m || isOrb1hr) {
     const tgt = (st?.target_pts ?? 0) > 0 ? Number(st?.target_pts) : 24;
     const trig = Math.max(8, Number((tgt * (15 / 24)).toFixed(1)));
     const gap = Math.max(4, Number((tgt * (10 / 24)).toFixed(1)));
@@ -142,10 +143,6 @@ export function getStrategyDisplayMeta(
     playbookRuleLabel = 'EMA 9/20 + VWAP + RSI(14) > 55';
     playbookBacktestDesc =
       'Option 5m EMA9 crosses/holds above EMA20, Close > VWAP, RSI(14) > 55, pullback/reclaim above EMA9 & prior high (09:30–14:30). SL at swing low, 1.5R target, trails at +1R and exits on EMA9<EMA20 / Close<VWAP reversal.';
-  } else if (slug === 'bb_squeeze_breakout_5m') {
-    playbookRuleLabel = 'BB(20,2) Squeeze + VWAP + 1.5x Vol';
-    playbookBacktestDesc =
-      'Option 5m Bollinger Band width in lowest 20% volatility squeeze followed by Close > Upper BB, Close > VWAP, Volume > 1.5x 20-bar avg, and RSI(14) > 60 (09:30–14:30). SL below middle BB or swing low, 1.5R target + +1R trail.';
   } else if (slug === 'option_orb_retest_5m') {
     playbookRuleLabel = '09:15–09:30 Option ORB + Retest';
     playbookBacktestDesc =
@@ -170,6 +167,7 @@ export function getStrategyDisplayMeta(
     isPdcRenkoAtr,
     isSensex5Block,
     isOrb30m,
+    isOrb1hr,
     isSpotOrb30m,
     isAdxFiltered,
     isPlaybook5m,

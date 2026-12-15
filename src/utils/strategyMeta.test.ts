@@ -39,8 +39,8 @@ test('getStrategyDisplayMeta identifies spot_orb_30m trailing SL proportional to
   assert.equal(meta.trailingSlLabel, 'Trail @+15->Peak-10 (min BE+2)');
 });
 
-test('getStrategyDisplayMeta identifies all 6 Playbook 5M strategies including Option PDH+PDL+PULLBACK without misclassifying as Renko', () => {
-  assert.equal(PLAYBOOK_5M_SLUGS.length, 6);
+test('getStrategyDisplayMeta identifies all 5 Playbook 5M strategies including Option PDH+PDL+PULLBACK without misclassifying as Renko', () => {
+  assert.equal(PLAYBOOK_5M_SLUGS.length, 5);
   for (const slug of PLAYBOOK_5M_SLUGS) {
     const meta = getStrategyDisplayMeta({
       slug,
@@ -122,5 +122,20 @@ test('getStrategyDisplayMeta and withItmDepth recognize ADX-cloned ORB strategie
   });
   assert.equal(orb930Adx.isAdxFiltered, true);
   assert.equal(withItmDepth(undefined, 'nifty_breakout_bot_adx', 1), 'ITM1_930');
+});
+
+test('getStrategyDisplayMeta identifies ORB_1HR trailing SL proportional to 24pt target', () => {
+  const meta = getStrategyDisplayMeta({
+    slug: 'orb_1hr',
+    target_pts: 24,
+    sl_pts: 10,
+    index_symbol: 'NIFTY',
+    strike_mode: 'ITM1_915',
+  });
+  assert.equal(meta.isOrb1hr, true);
+  assert.equal(meta.isOrb30m, false);
+  assert.equal(meta.isSpotOrb30m, false);
+  assert.equal(meta.isRenko, false);
+  assert.equal(meta.trailingSlLabel, 'Trail @+15->Peak-10 (min BE+2)');
 });
 

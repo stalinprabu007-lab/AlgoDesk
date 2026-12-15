@@ -132,8 +132,8 @@ class TestGammaDeskPythonEngine(unittest.TestCase):
                         "orb_30m_adx",
                         "spot_orb_30m",
                         "spot_orb_30m_adx",
+                        "orb_1hr",
                         "ema9_ema20_vwap_rsi_5m",
-                        "bb_squeeze_breakout_5m",
                         "option_orb_retest_5m",
                         "supertrend_ema_rsi_5m",
                         "pdh_pdl_retest_5m",
@@ -206,6 +206,20 @@ class TestGammaDeskPythonEngine(unittest.TestCase):
                 self.assertEqual(by_slug["spot_orb_30m"]["no_trade_end"], "12:30")
                 self.assertEqual(by_slug["spot_orb_30m"]["force_exit_time"], "15:10")
 
+                # ORB_1HR: 1st 1hr option high (09:15-10:15), >=50% body breakout, +24 TGT, -10 SL, Trail @+15, NTZ Off, Exit 15:10, ₹1000 cap
+                self.assertEqual(by_slug["orb_1hr"]["name"], "ORB_1HR")
+                self.assertEqual(by_slug["orb_1hr"]["timeframe"], "5m")
+                self.assertEqual(by_slug["orb_1hr"]["apply_on"], "BOTH")
+                self.assertEqual(by_slug["orb_1hr"]["strike_mode"], "ITM1_915")
+                self.assertEqual(by_slug["orb_1hr"]["lots"], 1)
+                self.assertEqual(by_slug["orb_1hr"]["target_pts"], 24.0)
+                self.assertEqual(by_slug["orb_1hr"]["sl_pts"], 10.0)
+                self.assertEqual(by_slug["orb_1hr"]["max_daily_loss"], 1000.0)
+                self.assertEqual(by_slug["orb_1hr"]["max_trades_per_day"], 2)
+                self.assertEqual(by_slug["orb_1hr"]["no_trade_start"], "")
+                self.assertEqual(by_slug["orb_1hr"]["no_trade_end"], "")
+                self.assertEqual(by_slug["orb_1hr"]["force_exit_time"], "15:10")
+
                 # Verify all Renko + deprecated slugs are in LEGACY_DEFAULT_SLUGS
                 for removed_slug in (
                     "renko_3_blocks",
@@ -220,6 +234,7 @@ class TestGammaDeskPythonEngine(unittest.TestCase):
                     "iron_condor_15d",
                     "pdc_renko_atr_5m",
                     "sensex_pdc_renko_atr_5m",
+                    "bb_squeeze_breakout_5m",
                 ):
                     self.assertIn(removed_slug, db.LEGACY_DEFAULT_SLUGS)
                     self.assertNotIn(removed_slug, by_slug)
@@ -237,6 +252,7 @@ class TestGammaDeskPythonEngine(unittest.TestCase):
                     "renko_2_10_block_size",
                     "renko_atr_5m",
                     "sensex_renko_5_10_block_size",
+                    "bb_squeeze_breakout_5m",
                 ):
                     conn.execute(
                         """
@@ -252,7 +268,7 @@ class TestGammaDeskPythonEngine(unittest.TestCase):
                 conn.commit()
                 db.init_db()
                 rem_legacy = conn.execute(
-                    "SELECT slug FROM strategies WHERE user_id = ? AND slug IN ('vwap_ema_pullback', 'iron_condor_15d', 'pdc_renko_atr_5m', 'sensex_pdc_renko_atr_5m', 'renko_3_blocks_15m', 'renko_2_blocks_15m', 'renko_3_10_block_size', 'renko_2_10_block_size', 'renko_atr_5m', 'sensex_renko_5_10_block_size')",
+                    "SELECT slug FROM strategies WHERE user_id = ? AND slug IN ('vwap_ema_pullback', 'iron_condor_15d', 'pdc_renko_atr_5m', 'sensex_pdc_renko_atr_5m', 'renko_3_blocks_15m', 'renko_2_blocks_15m', 'renko_3_10_block_size', 'renko_2_10_block_size', 'renko_atr_5m', 'sensex_renko_5_10_block_size', 'bb_squeeze_breakout_5m')",
                     (created["user"]["id"],),
                 ).fetchall()
                 self.assertEqual(rem_legacy, [])
@@ -3254,17 +3270,6 @@ def evaluate_signal(option_candles, indicators, params):
         self.assertGreater(sig1["target_price"], s1_bars[-1]["open"])
         self.assertLess(sig1["sl_price"], s1_bars[-1]["open"])
 
-        # Strategy 2: BB Squeeze Breakout
-        s2_prev = _make_bars([(109, 112, 108, 111, 1000), (111, 112, 108, 109, 1000)] * 13, start_min=13 * 60, date_str="2026-12-03")
-        s2_specs = [(110, 110.8, 109.5, 110.2, 900) for _ in range(18)]
-        s2_specs.append((110.2, 117.5, 110.0, 117.0, 3200))  # breakout bar >= 09:30 with > 1.5x vol
-        s2_specs.append((117.0, 119.0, 116.5, 118.5, 1500))  # next open entry bar
-        s2_bars = _make_bars(s2_specs)
-        s2_inds = market_data.compute_option_indicators(s2_bars, s2_prev)
-        sig2 = market_data.evaluate_option_strategy("bb_squeeze_breakout_5m", s2_bars, len(s2_bars) - 1, s2_inds)
-        self.assertIsNotNone(sig2)
-        self.assertEqual(sig2["entry_at"], "open")
-
         # Strategy 3: Option Premium ORB + Retest (09:15-09:30 OR high 120, breakout, retest & reclaim)
         s3_prev = _make_bars([(100, 104, 98, 102, 1000) for _ in range(20)], start_min=13 * 60, date_str="2026-12-03")
         s3_specs = [
@@ -4988,6 +4993,71 @@ def evaluate_signal(option_candles, indicators, params):
                     conn.close()
             finally:
                 db.DB_PATH = old_db
+
+    def test_orb_1hr_option_body_breakout_and_trailing_sl(self) -> None:
+        # 1. Verify orb_1hr_high computes strictly from 09:15 <= hhmm < 10:15 option candles
+        opt_bars = []
+        base_min = 9 * 60 + 15
+        for k in range(12):  # 09:15..10:10 (1st 1-hour option candle high = 150.0 at 09:50)
+            tot = base_min + k * 5
+            hhmm = f"{tot // 60:02d}:{tot % 60:02d}"
+            hi = 150.0 if hhmm == "09:50" else 142.0
+            opt_bars.append({
+                "ts": 1765000000 + k * 300,
+                "date": "2026-12-07",
+                "hhmm": hhmm,
+                "time": f"2026-12-07 {hhmm}",
+                "open": 136.0,
+                "high": hi,
+                "low": 134.0,
+                "close": 140.0,
+                "volume": 2000,
+            })
+        # 10:15: <50% body above 150.0 -> open=142, close=156 (body=14, above=6 -> 42.9% < 50%) => MUST NOT trigger on 10:20
+        opt_bars.append({"ts": 1765003600, "date": "2026-12-07", "hhmm": "10:15", "time": "2026-12-07 10:15", "open": 142.0, "high": 158.0, "low": 141.0, "close": 156.0, "volume": 2400})
+        # 10:20: red candle closing above 150.0 -> MUST NOT trigger on 10:25
+        opt_bars.append({"ts": 1765003900, "date": "2026-12-07", "hhmm": "10:20", "time": "2026-12-07 10:20", "open": 156.0, "high": 157.0, "low": 151.0, "close": 153.0, "volume": 2200})
+        # 10:25: >=50% body above 150.0 -> open=142, close=158 (body=16, above=8 -> exact 50.0%) => MUST trigger on 10:30 open
+        opt_bars.append({"ts": 1765004200, "date": "2026-12-07", "hhmm": "10:25", "time": "2026-12-07 10:25", "open": 142.0, "high": 160.0, "low": 141.0, "close": 158.0, "volume": 3000})
+        # 10:30: follow-up green bar (80% body above 150) -> duplicate edge check => MUST NOT re-trigger at 10:35
+        opt_bars.append({"ts": 1765004500, "date": "2026-12-07", "hhmm": "10:30", "time": "2026-12-07 10:30", "open": 148.0, "high": 162.0, "low": 147.0, "close": 160.0, "volume": 2600})
+        # 10:35: entry placeholder bar
+        opt_bars.append({"ts": 1765004800, "date": "2026-12-07", "hhmm": "10:35", "time": "2026-12-07 10:35", "open": 160.0, "high": 162.0, "low": 159.0, "close": 161.0, "volume": 2100})
+
+        inds = market_data.compute_option_indicators(opt_bars, [])
+        self.assertEqual(inds["orb_1hr_high"], 150.0)
+
+        # Wait until 10:15 candle completes
+        self.assertIsNone(market_data.evaluate_option_strategy("orb_1hr", opt_bars, 11, inds))
+        # Reject 10:15 candle (42.9% body above 150) at 10:20 bar (idx 13)
+        self.assertIsNone(market_data.evaluate_option_strategy("orb_1hr", opt_bars, 13, inds))
+        # Reject 10:20 red candle at 10:25 bar (idx 14)
+        self.assertIsNone(market_data.evaluate_option_strategy("orb_1hr", opt_bars, 14, inds))
+        # Accept 10:25 candle (50% body above 150) at 10:30 bar (idx 15)
+        sig = market_data.evaluate_option_strategy("orb_1hr", opt_bars, 15, inds, params={"target_pts": 24, "sl_pts": 10})
+        self.assertIsNotNone(sig)
+        self.assertEqual(sig["side"], "BUY")
+        self.assertEqual(sig["entry_at"], "open")
+        self.assertIn("50% body", sig["reason"])
+        self.assertIn("+24 TGT / -10 SL", sig["reason"])
+        # No duplicate re-trigger on consecutive bar 10:35 (idx 16)
+        self.assertIsNone(market_data.evaluate_option_strategy("orb_1hr", opt_bars, 16, inds))
+
+        # 2. Trailing SL @ +15 pts gain (Peak-10, min BE+2)
+        self.assertEqual(market_data.compute_trailing_sl("orb_1hr", 160.0, 150.0, 174.9, target_pts=24.0), 150.0)
+        self.assertEqual(market_data.compute_trailing_sl("orb_1hr", 160.0, 150.0, 175.0, target_pts=24.0), 165.0)
+        self.assertEqual(market_data.compute_trailing_sl("orb_1hr", 160.0, 165.0, 181.0, target_pts=24.0), 171.0)
+
+        # 3. Embedded DEFAULT_STRATEGIES code_text works via run_custom_code_signal & NTZ is off
+        dflt = next(d for d in db.DEFAULT_STRATEGIES if d["slug"] == "orb_1hr")
+        self.assertEqual(dflt["no_trade_start"], "")
+        self.assertEqual(dflt["no_trade_end"], "")
+        self.assertEqual(dflt["force_exit_time"], "15:10")
+        self.assertFalse(market_data.is_in_no_trade_zone("11:30", dflt["no_trade_start"], dflt["no_trade_end"]))
+        self.assertIsNone(market_data.run_custom_code_signal(dflt["code_text"], opt_bars, 13, inds, {}))
+        custom_sig = market_data.run_custom_code_signal(dflt["code_text"], opt_bars, 15, inds, {})
+        self.assertIsNotNone(custom_sig)
+        self.assertEqual(custom_sig["entry_at"], "open")
 
 
 if __name__ == "__main__":

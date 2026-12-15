@@ -1353,6 +1353,13 @@ def compute_option_indicators(
     ]
     orb_30m_high: float | None = round(max(float(c["high"]) for c in orb_30m_bars), 2) if orb_30m_bars else None
 
+    orb_1hr_bars = [
+        c
+        for c in session_opt_candles
+        if "09:15" <= str(c.get("hhmm") or str(c.get("time", "")).split(" ")[-1]) < "10:15"
+    ]
+    orb_1hr_high: float | None = round(max(float(c["high"]) for c in orb_1hr_bars), 2) if orb_1hr_bars else None
+
     spot_pdh: float | None = None
     spot_pdl: float | None = None
     spot_pdc: float | None = None
@@ -1414,6 +1421,7 @@ def compute_option_indicators(
         "option_or_high": option_or_high,
         "option_or_low": option_or_low,
         "orb_30m_high": orb_30m_high,
+        "orb_1hr_high": orb_1hr_high,
         "spot_orb_30m_high": spot_orb_30m_high,
         "spot_orb_30m_low": spot_orb_30m_low,
         "spot_candles": cur_spot_list,
@@ -1871,6 +1879,7 @@ def get_option_ohlc_candles(
             "option_or_high": cur_indicators["option_or_high"],
             "option_or_low": cur_indicators["option_or_low"],
             "orb_30m_high": cur_indicators["orb_30m_high"],
+            "orb_1hr_high": cur_indicators["orb_1hr_high"],
             "spot_orb_30m_high": cur_indicators["spot_orb_30m_high"],
             "spot_orb_30m_low": cur_indicators["spot_orb_30m_low"],
             "spot_pdh": cur_indicators["spot_pdh"],
@@ -1982,6 +1991,7 @@ _BUILTIN_HEADERS = {
     "orb_30m_adx": "# orb_30m_adx.py — ORB_30M + ADX",
     "spot_orb_30m": "# spot_orb_30m.py — Spot 30M ORB",
     "spot_orb_30m_adx": "# spot_orb_30m_adx.py — Spot 30M ORB + ADX",
+    "orb_1hr": "# orb_1hr.py — ORB_1HR",
     "vwap_ema_pullback": "# vwap_ema_pullback.py — VWAP + EMA Pullback",
     "renko_3_blocks_15m": "# renko_3_blocks_15m.py — 15m Nifty ITM1 Renko 3 Green Blocks",
     "renko_2_blocks_15m": "# renko_2_blocks_15m.py — 15m Nifty ITM1 Renko 2 Green Blocks",
@@ -1993,7 +2003,6 @@ _BUILTIN_HEADERS = {
     "sensex_pdc_renko_atr_5m": "# sensex_pdc_renko_atr_5m.py — SENSEX_PDC_Renko_ATR_5M",
     "iron_condor_15d": "# iron_condor_15d.py — Weekly 15-Delta Iron Condor with 5-Delta Protective Wings",
     "ema9_ema20_vwap_rsi_5m": "# ema9_ema20_vwap_rsi_5m.py — EMA 9/20 + VWAP + RSI (5M)",
-    "bb_squeeze_breakout_5m": "# bb_squeeze_breakout_5m.py — BB Squeeze Breakout (5M)",
     "option_orb_retest_5m": "# option_orb_retest_5m.py — Option Premium ORB + Retest (5M)",
     "supertrend_ema_rsi_5m": "# supertrend_ema_rsi_5m.py — Supertrend + EMA 20 + RSI (5M)",
     "pdh_pdl_retest_5m": "# pdh_pdl_retest_5m.py — Spot PDH/PDL Retest + Option VWAP/RSI (5M)",
@@ -2004,14 +2013,13 @@ IRON_CONDOR_SLUGS = ("iron_condor_15d",)
 
 PLAYBOOK_5M_SLUGS = (
     "ema9_ema20_vwap_rsi_5m",
-    "bb_squeeze_breakout_5m",
     "option_orb_retest_5m",
     "supertrend_ema_rsi_5m",
     "pdh_pdl_retest_5m",
     "option_pdh_pdl_pullback",
 )
 
-TRAILING_SL_SLUGS = ("orb_30m", "orb_30m_adx", "spot_orb_30m", "spot_orb_30m_adx", "vwap_ema_pullback") + PLAYBOOK_5M_SLUGS
+TRAILING_SL_SLUGS = ("orb_30m", "orb_30m_adx", "spot_orb_30m", "spot_orb_30m_adx", "orb_1hr", "vwap_ema_pullback") + PLAYBOOK_5M_SLUGS
 
 
 def playbook_r_multiple(slug: str) -> float:
@@ -2123,7 +2131,7 @@ def compute_trailing_sl(
             if float(target_pts or 0.0) > 0:
                 candidate = min(candidate, float(entry_price) + float(target_pts) - 0.5)
             new_sl = max(new_sl, round(candidate, 2))
-    elif slug in ("spot_orb_30m", "spot_orb_30m_adx"):
+    elif slug in ("spot_orb_30m", "spot_orb_30m_adx", "orb_1hr"):
         eff_tgt = float(target_pts) if float(target_pts or 0.0) > 0 else 24.0
         trig = max(8.0, round(eff_tgt * (15.0 / 24.0), 1))
         trail_dist = max(4.0, round(eff_tgt * (10.0 / 24.0), 1))
@@ -2217,6 +2225,7 @@ def run_custom_code_signal(
         "option_or_high": indicators.get("option_or_high"),
         "option_or_low": indicators.get("option_or_low"),
         "orb_30m_high": indicators.get("orb_30m_high"),
+        "orb_1hr_high": indicators.get("orb_1hr_high"),
         "spot_orb_30m_high": indicators.get("spot_orb_30m_high"),
         "spot_orb_30m_low": indicators.get("spot_orb_30m_low"),
         "spot_candles": indicators.get("spot_candles", []),
@@ -2562,6 +2571,48 @@ def evaluate_option_strategy(
             }
         return None
 
+    if slug == "orb_1hr":
+        orb_1hr_high = indicators.get("orb_1hr_high")
+        if not orb_1hr_high or idx_bar < 2:
+            return None
+        before_prev = option_candles[idx_bar - 2]
+        prev_hhmm = str(prev.get("hhmm") or str(prev.get("time", "")).split(" ")[-1])
+        before_hhmm = str(before_prev.get("hhmm") or str(before_prev.get("time", "")).split(" ")[-1])
+        # Wait until the 1st 1-hour candle (09:15–10:15 IST) on the option chart has closed
+        if prev_hhmm < "10:15":
+            return None
+        h_1hr = float(orb_1hr_high)
+
+        def _body_breakout_50(bar: dict) -> bool:
+            o_px = float(bar["open"])
+            c_px = float(bar["close"])
+            body = c_px - o_px
+            if body <= 0.0 or c_px <= h_1hr:
+                return False
+            body_above = c_px - max(o_px, h_1hr)
+            return (body_above + 1e-6) >= 0.50 * body
+
+        cond_now = _body_breakout_50(prev)
+        cond_prev = (before_hhmm >= "10:15") and _body_breakout_50(before_prev)
+        if cond_now and not cond_prev:
+            tf_label = str((params or {}).get("timeframe") or "5m")
+            param_tgt_pts = float((params or {}).get("target_pts") or 24.0)
+            param_sl_pts = float((params or {}).get("sl_pts") or 10.0)
+            eff_trig = max(8.0, round(param_tgt_pts * (15.0 / 24.0), 1))
+            p_open = float(prev["open"])
+            p_close = float(prev["close"])
+            body_pct = min(100.0, max(0.0, ((p_close - max(p_open, h_1hr)) / max(1e-6, p_close - p_open)) * 100.0))
+            return {
+                "side": "BUY",
+                "entry_at": "open",
+                "reason": (
+                    f"{tf_label} Green {body_pct:.0f}% body ({p_close:.2f}) > 1hr High ({h_1hr:.2f}) -> "
+                    f"enter next candle · +{param_tgt_pts:.0f} TGT / -{param_sl_pts:.0f} SL · Trail @+{eff_trig:.0f}"
+                ),
+                "strength": p_close - h_1hr,
+            }
+        return None
+
     if slug == "vwap_ema_pullback":
         if idx_bar < 4:
             return None
@@ -2667,53 +2718,6 @@ def evaluate_option_strategy(
                 "risk_pts": r_pts,
                 "reason": f"EMA9 ({e9:.2f}) > EMA20 ({e20:.2f}) & VWAP ({vw:.2f}) pullback · RSI {r_val:.1f} · SL {sl_p:.2f} · 1.5R {tgt_p:.2f}",
                 "strength": (float(prev["close"]) - vw) + (r_val - 55.0) * 0.4,
-            }
-
-        if slug == "bb_squeeze_breakout_5m":
-            bb_up = indicators.get("bb_upper") or []
-            bb_width = indicators.get("bb_width") or []
-            ema20 = indicators.get("ema20") or indicators.get("ema21") or []
-            rsi14 = indicators.get("rsi14") or []
-            vol_sma20 = indicators.get("vol_sma20") or []
-            if min(len(bb_up), len(bb_width), len(ema20), len(rsi14), len(vol_sma20)) <= p_idx or p_idx < 6:
-                return None
-            if p_range > 2.6 * atr_p:
-                return None
-            w_recent = [float(x) for x in bb_width[max(0, p_idx - 15) : p_idx]]
-            if not w_recent:
-                return None
-            avg_w = sum(w_recent) / float(len(w_recent))
-            min_squeeze_w = min(float(x) for x in bb_width[max(0, p_idx - 5) : p_idx])
-            squeeze_ok = min_squeeze_w <= avg_w * 0.96
-            consolidate_upper = any(
-                float(option_candles[k]["close"]) >= (float(indicators["bb_mid"][k]) if indicators.get("bb_mid") else float(ema20[k]))
-                for k in range(max(0, p_idx - 4), p_idx)
-            )
-            r_val = float(rsi14[p_idx])
-            v_sma = max(1.0, float(vol_sma20[p_idx]))
-            p_vol = float(prev.get("volume") or 0.0)
-            if not (
-                squeeze_ok
-                and consolidate_upper
-                and float(prev["close"]) > float(bb_up[p_idx])
-                and float(before_prev["close"]) <= float(bb_up[p_idx - 1])
-                and r_val > 60.0
-                and p_vol >= 1.5 * v_sma
-                and float(ema20[p_idx]) >= float(ema20[p_idx - 1])
-            ):
-                return None
-            swing_lo = min(float(c["low"]) for c in option_candles[max(0, p_idx - 5) : p_idx + 1])
-            if (entry_ref - swing_lo) > max(15.0, min(entry_ref * 0.25, 2.5 * atr_p)):
-                return None
-            tgt_p, sl_p, r_pts = resolve_playbook_risk_targets(entry_ref, swing_lo, atr_p, t_pts, s_pts)
-            return {
-                "side": "BUY",
-                "entry_at": "open",
-                "sl_price": sl_p,
-                "target_price": tgt_p,
-                "risk_pts": r_pts,
-                "reason": f"BB(20,2) Squeeze Breakout > {float(bb_up[p_idx]):.2f} · RSI {r_val:.1f} · Vol {(p_vol / v_sma):.1f}x · SL {sl_p:.2f} · 1.5R {tgt_p:.2f}",
-                "strength": (float(prev["close"]) - float(bb_up[p_idx])) + (r_val - 60.0) * 0.3,
             }
 
         if slug == "option_orb_retest_5m":
@@ -3322,6 +3326,7 @@ def scan_live_option_signals(
             "orb_30m_adx",
             "spot_orb_30m",
             "spot_orb_30m_adx",
+            "orb_1hr",
             "vwap_ema_pullback",
         )
         or slug in PLAYBOOK_5M_SLUGS
@@ -4243,6 +4248,7 @@ def run_backtest(
                     "option_or_high": opt_inds[o_t]["option_or_high"],
                     "option_or_low": opt_inds[o_t]["option_or_low"],
                     "orb_30m_high": opt_inds[o_t]["orb_30m_high"],
+                    "orb_1hr_high": opt_inds[o_t]["orb_1hr_high"],
                     "spot_orb_30m_high": opt_inds[o_t]["spot_orb_30m_high"],
                     "spot_orb_30m_low": opt_inds[o_t]["spot_orb_30m_low"],
                 },
@@ -4286,11 +4292,6 @@ def run_backtest(
                         if strategy_slug == "supertrend_ema_rsi_5m":
                             st_d = o_ind.get("supertrend_dir") or []
                             if bar_idx < len(st_d) and int(st_d[bar_idx]) == -1:
-                                playbook_reversal = True
-                        elif strategy_slug == "bb_squeeze_breakout_5m":
-                            bb_m = o_ind.get("bb_mid") or []
-                            rsi_s = o_ind.get("rsi14") or []
-                            if bar_idx < len(bb_m) and float(bar["close"]) < float(bb_m[bar_idx]) and (bar_idx >= len(rsi_s) or float(rsi_s[bar_idx]) < 48.0):
                                 playbook_reversal = True
                         elif strategy_slug == "option_orb_retest_5m":
                             or_hi_v = o_ind.get("option_or_high")

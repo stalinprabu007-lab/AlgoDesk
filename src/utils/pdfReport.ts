@@ -114,7 +114,7 @@ export function buildStrategyDetailsSummary(input: StrategyDetailsInput): Strate
     const tVal = tgt > 0 ? tgt : 30;
     const sStr = sl > 0 ? `-${sl} pts` : 'Breakout Candle Low';
     bracketRule = `Target +${tVal} pts | SL ${sStr} | ${meta.trailingSlLabel}`;
-  } else if (meta.isSpotOrb30m) {
+  } else if (meta.isSpotOrb30m || meta.isOrb1hr) {
     const tVal = tgt > 0 ? tgt : 24;
     const sVal = sl > 0 ? sl : 10;
     bracketRule = `Target +${tVal} pts | SL -${sVal} pts | ${meta.trailingSlLabel}`;

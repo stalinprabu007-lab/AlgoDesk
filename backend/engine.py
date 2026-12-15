@@ -3565,7 +3565,7 @@ def _run_auto_engine_cycle(conn, user_id: int, now_hm: str, today: str, market_o
                 else (
                     float(st["target_pts"])
                     if st["target_pts"] is not None and float(st["target_pts"]) > 0
-                    else (45.0 if is_condor else (30.0 if slug in ("orb_30m", "orb_30m_adx") else (24.0 if slug in ("spot_orb_30m", "spot_orb_30m_adx") else 20.0)))
+                    else (45.0 if is_condor else (30.0 if slug in ("orb_30m", "orb_30m_adx") else (24.0 if slug in ("spot_orb_30m", "spot_orb_30m_adx", "orb_1hr") else 20.0)))
                 )
             )
         )
@@ -3900,7 +3900,7 @@ def _execute_strategy_scan(conn, user_id: int, slug: str, body: dict) -> tuple[i
             else (
                 float(st["target_pts"])
                 if st["target_pts"] is not None and float(st["target_pts"]) > 0
-                else (45.0 if is_condor_scan else (30.0 if slug in ("orb_30m", "orb_30m_adx") else (24.0 if slug in ("spot_orb_30m", "spot_orb_30m_adx") else 20.0)))
+                else (45.0 if is_condor_scan else (30.0 if slug in ("orb_30m", "orb_30m_adx") else (24.0 if slug in ("spot_orb_30m", "spot_orb_30m_adx", "orb_1hr") else 20.0)))
             )
         )
     )

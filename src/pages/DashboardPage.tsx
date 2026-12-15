@@ -430,7 +430,9 @@ export const DashboardPage: React.FC<DashboardPageProps> = ({
                             </span>
                           </>
                         )}
-                        {(selectedStrategy.slug === 'spot_orb_30m' || selectedStrategy.slug === 'spot_orb_30m_adx') && (
+                        {(selectedStrategy.slug === 'spot_orb_30m' ||
+                          selectedStrategy.slug === 'spot_orb_30m_adx' ||
+                          selectedStrategy.slug === 'orb_1hr') && (
                           <>
                             <span>·</span>
                             <span className="font-semibold text-emerald-600 dark:text-emerald-300">

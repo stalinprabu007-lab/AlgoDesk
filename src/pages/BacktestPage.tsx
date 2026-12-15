@@ -53,6 +53,7 @@ export const BacktestPage: React.FC<BacktestPageProps> = ({ strategies, initialS
   const meta = getStrategyDisplayMeta(activeStrategy, selectedSlug);
   const {
     isOrb30m,
+    isOrb1hr,
     isSpotOrb30m,
     isAdxFiltered,
     isPlaybook5m,
@@ -439,7 +440,17 @@ export const BacktestPage: React.FC<BacktestPageProps> = ({ strategies, initialS
                       {Math.max(4, Number(((targetPts > 0 ? targetPts : 24) * (10 / 24)).toFixed(1)))})).
                     </div>
                   )}
-                  {activeStrategy.description && !isPlaybook5m && !isOrb30m && !isSpotOrb30m && (
+                  {isOrb1hr && (
+                    <div className="rounded border border-violet-500/25 bg-violet-500/10 p-2 text-slate-700 dark:border-violet-400/20 dark:text-slate-300 leading-relaxed">
+                      <span className="font-semibold text-violet-700 dark:text-violet-300">
+                        ORB_1HR (Option 1HR High + ≥50% Body Breakout):
+                      </span>{' '}
+                      Marks 1st 1-hour High (09:15–10:15) directly on ITM1 CE &amp; PE option charts. On completed {timeframe || '5m'} green candle (≥ 10:15) with ≥ 50% of body breaking &amp; closing above 1hr High, enters next open with -{slPts > 0 ? slPts : 10} pts SL, +{targetPts > 0 ? targetPts : 24} pts Target, and Trailing SL (+
+                      {Math.max(8, Number(((targetPts > 0 ? targetPts : 24) * (15 / 24)).toFixed(1)))} pts gain locks max(Entry+2, Peak-
+                      {Math.max(4, Number(((targetPts > 0 ? targetPts : 24) * (10 / 24)).toFixed(1)))})).
+                    </div>
+                  )}
+                  {activeStrategy.description && !isPlaybook5m && !isOrb30m && !isSpotOrb30m && !isOrb1hr && (
                     <div className="rounded border border-violet-500/25 bg-violet-500/10 p-2 text-slate-700 dark:border-violet-400/20 dark:text-slate-300 leading-relaxed">
                       {activeStrategy.description}
                     </div>
