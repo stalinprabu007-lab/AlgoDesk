@@ -61,7 +61,7 @@ test('buildStrategyDetailsSummary produces complete ASCII strategy details for P
     sl_pts: 20,
     strike_mode: 'ITM1_915',
   });
-  assert.match(orb30.rows[2].value, /Target \+30 pts \| SL -20 pts \| Trail @\+26->Peak-12/);
+  assert.match(orb30.rows[2].value, /Target \+30 pts \| SL Low or -20 pts \| Trail @\+26->Peak-12/);
 
   const spotOrb30 = buildStrategyDetailsSummary({
     slug: 'spot_orb_30m',

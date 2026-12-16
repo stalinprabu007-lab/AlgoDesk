@@ -46,13 +46,41 @@ mkdir -p "$APP_DIR" "$DATA_DIR" "$BACKUP_DIR"
 
 echo "==> [4/7] Syncing AlgoDesk and building production frontend..."
 systemctl stop algodesk >/dev/null 2>&1 || true
+sleep 1
+
+# Migrate legacy in-repo DB if persistent DB does not exist yet
+if [ ! -f "$DATA_DIR/gammadesk.db" ]; then
+  if [ -f "$APP_DIR/data/gammadesk.db" ]; then
+    echo "Migrating existing $APP_DIR/data/gammadesk.db to $DATA_DIR/gammadesk.db..."
+    sqlite3 "$APP_DIR/data/gammadesk.db" "PRAGMA wal_checkpoint(TRUNCATE);" >/dev/null 2>&1 || true
+    cp -a "$APP_DIR/data/gammadesk.db" "$DATA_DIR/gammadesk.db"
+  elif [ -f "$SRC_DIR/data/gammadesk.db" ]; then
+    echo "Seeding initial database from $SRC_DIR/data/gammadesk.db to $DATA_DIR/gammadesk.db..."
+    sqlite3 "$SRC_DIR/data/gammadesk.db" "PRAGMA wal_checkpoint(TRUNCATE);" >/dev/null 2>&1 || true
+    cp -a "$SRC_DIR/data/gammadesk.db" "$DATA_DIR/gammadesk.db"
+  fi
+fi
 
 if [ -f "$DATA_DIR/gammadesk.db" ]; then
+  PRE_TS="$(date +%F-%H%M%S)"
+  sqlite3 "$DATA_DIR/gammadesk.db" "PRAGMA wal_checkpoint(TRUNCATE);" >/dev/null 2>&1 || true
+  sqlite3 "$DATA_DIR/gammadesk.db" ".backup '$BACKUP_DIR/pre-update-$PRE_TS.db'" >/dev/null 2>&1 || cp -a "$DATA_DIR/gammadesk.db" "$BACKUP_DIR/pre-update-$PRE_TS.db" || true
   if ! sqlite3 "$DATA_DIR/gammadesk.db" "PRAGMA quick_check;" 2>/dev/null | grep -qx "ok"; then
-    CORRUPT_TS="$(date +%F-%H%M%S)"
-    echo "Warning: Existing $DATA_DIR/gammadesk.db failed integrity check; moving aside to $BACKUP_DIR/corrupt-$CORRUPT_TS/"
-    mkdir -p "$BACKUP_DIR/corrupt-$CORRUPT_TS"
-    mv "$DATA_DIR"/gammadesk.db* "$BACKUP_DIR/corrupt-$CORRUPT_TS/" 2>/dev/null || true
+    echo "Warning: $DATA_DIR/gammadesk.db failed quick_check; attempting REINDEX and .recover..."
+    sqlite3 "$DATA_DIR/gammadesk.db" "REINDEX; PRAGMA wal_checkpoint(TRUNCATE);" >/dev/null 2>&1 || true
+    if ! sqlite3 "$DATA_DIR/gammadesk.db" "PRAGMA quick_check;" 2>/dev/null | grep -qx "ok"; then
+      mkdir -p "$BACKUP_DIR/corrupt-$PRE_TS"
+      cp -a "$DATA_DIR"/gammadesk.db* "$BACKUP_DIR/corrupt-$PRE_TS/" 2>/dev/null || true
+      rm -f "$DATA_DIR/gammadesk.db.recovered"
+      if sqlite3 "$DATA_DIR/gammadesk.db" ".recover" 2>/dev/null | sqlite3 "$DATA_DIR/gammadesk.db.recovered" 2>/dev/null && [ -s "$DATA_DIR/gammadesk.db.recovered" ]; then
+        rm -f "$DATA_DIR"/gammadesk.db*
+        mv "$DATA_DIR/gammadesk.db.recovered" "$DATA_DIR/gammadesk.db"
+        echo "Recovered $DATA_DIR/gammadesk.db successfully (original backed up to $BACKUP_DIR/corrupt-$PRE_TS/)."
+      else
+        rm -f "$DATA_DIR/gammadesk.db.recovered"
+        echo "Kept existing $DATA_DIR/gammadesk.db for Python-level row salvage on startup (backup saved in $BACKUP_DIR/corrupt-$PRE_TS/)."
+      fi
+    fi
   fi
 fi
 
@@ -60,8 +88,13 @@ rsync -a --delete \
   --exclude node_modules \
   --exclude dist \
   --exclude .git \
+  --exclude '__pycache__' \
+  --exclude '.pytest_cache' \
+  --exclude 'public/assets/aistudio' \
+  --exclude 'public/orb30m_comparison_report.pdf' \
   --exclude 'data/*.db*' \
   --exclude 'backend/*.db*' \
+  --exclude '*.log' \
   "$SRC_DIR/" "$APP_DIR/"
 
 cd "$APP_DIR"
@@ -69,6 +102,8 @@ npm install --no-audit --no-fund --legacy-peer-deps
 npm run build
 npm prune --omit=dev --legacy-peer-deps
 chown -R algodesk:algodesk "$APP_DIR" "$DATA_DIR" "$BACKUP_DIR"
+chmod 700 "$DATA_DIR" "$BACKUP_DIR"
+chmod 600 "$DATA_DIR/.algodesk_key" 2>/dev/null || true
 
 echo "==> [5/7] Installing systemd service and Caddy reverse proxy..."
 cp "$APP_DIR/deploy/algodesk.service" /etc/systemd/system/algodesk.service
@@ -84,9 +119,10 @@ systemctl restart algodesk
 systemctl enable --now caddy
 systemctl restart caddy
 
-echo "==> [6/7] Configuring daily SQLite WAL online backup..."
+echo "==> [6/7] Configuring daily SQLite WAL online backup & storage pruning..."
 cat >/etc/cron.d/algodesk-backup <<'EOF'
-15 16 * * 1-5 algodesk sqlite3 /var/lib/algodesk/gammadesk.db ".backup '/var/backups/algodesk/gammadesk-$(date +\%F).db'" && find /var/backups/algodesk -name 'gammadesk-*.db' -mtime +14 -delete
+15 16 * * 1-5 algodesk sqlite3 /var/lib/algodesk/gammadesk.db ".backup '/var/backups/algodesk/gammadesk-$(date +\%F).db'" && find /var/backups/algodesk -maxdepth 1 \( -name 'gammadesk-*.db' -o -name 'pre-update-*.db' -o -name 'before-recover-*.db' \) -mtime +7 -delete && find /var/backups/algodesk -maxdepth 1 -type d -name 'corrupt-*' -mtime +7 -exec rm -rf {} +
+30 16 * * 1-5 root journalctl --vacuum-size=50M >/dev/null 2>&1 || true
 EOF
 
 echo "==> [7/7] Enabling firewall (SSH 22, HTTP 80, HTTPS 443 only)..."

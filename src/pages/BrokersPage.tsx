@@ -1,7 +1,7 @@
 import React, { useEffect, useState } from 'react';
-import { RefreshCw, ExternalLink, CheckCircle2, AlertTriangle, Unplug, KeyRound } from 'lucide-react';
+import { RefreshCw, ExternalLink, CheckCircle2, AlertTriangle, Unplug, KeyRound, ShieldCheck } from 'lucide-react';
 import { apiRequest } from '../api/client';
-import { BrokerConnection, FeedStatus, InstrumentStatus } from '../types/trading';
+import { BrokerConnection, FeedStatus, InstrumentStatus, SecurityStatus } from '../types/trading';
 import { formatINR } from '../utils/formatting';
 
 interface BrokersPageProps {
@@ -13,6 +13,7 @@ interface BrokerSyncResponse {
   brokers: BrokerConnection[];
   feed_status?: FeedStatus;
   instrument_status?: InstrumentStatus;
+  security_status?: SecurityStatus;
   daily_login?: {
     refreshed: string[];
     expired: string[];
@@ -163,13 +164,33 @@ export const BrokersPage: React.FC<BrokersPageProps> = ({ paperCapital, onRefres
     setBusyBroker(code);
     setStatusMsg(null);
     try {
-      const res = await apiRequest<{ margin_available: number; latency_ms: number }>(`/api/brokers/${code}/connect`, {
+      const res = await apiRequest<{
+        margin_available: number;
+        latency_ms: number;
+        deployed_schedules?: Array<string | { id?: number; name: string; status?: string; reason?: string }>;
+        security_status?: SecurityStatus;
+      }>(`/api/brokers/${code}/connect`, {
         method: 'POST',
         body: JSON.stringify(payload),
       });
+      // Never retain daily OTP or session tokens in React state after verification;
+      // saved static credentials (API Key, Secret, Client ID, PIN) remain safely stored server-side.
+      setZApiSecret('');
+      setZRequestToken('');
+      setZAccessToken('');
+      setDAccessToken('');
+      setAPin('');
+      setATotpSecret('');
+      setAJwtToken('');
+
+      const ranNames = (res.deployed_schedules || [])
+        .map((s) => (typeof s === 'string' ? s : s.status === 'RAN' ? s.name : ''))
+        .filter(Boolean);
+      const scheduleText =
+        ranNames.length > 0 ? ` · Schedules deployed: ${ranNames.join(', ')}` : '';
       setStatusMsg({
         type: 'ok',
-        text: `${code.toUpperCase()} verified live · Available Margin ${formatINR(res.margin_available, true)} · RTT ${res.latency_ms}ms`,
+        text: `${code.toUpperCase()} Authenticator OTP verified · Margin ${formatINR(res.margin_available, true)} · RTT ${res.latency_ms}ms${scheduleText}`,
       });
       await loadBrokers();
       onRefreshParent();
@@ -269,15 +290,15 @@ export const BrokersPage: React.FC<BrokersPageProps> = ({ paperCapital, onRefres
   const zBroker = brokerByCode('zerodha');
   const dBroker = brokerByCode('dhan');
   const aBroker = brokerByCode('angelone');
-  const angelHasEmptyInputs = !aApiKey.trim() && !aClientCode.trim() && !aPin.trim() && !aTotpSecret.trim() && !aJwtToken.trim();
+  const sec = data?.security_status;
 
   return (
     <div className="space-y-6">
       <div className="flex flex-wrap items-end justify-between gap-4">
         <div>
-          <h1 className="text-2xl font-bold tracking-tight text-slate-900 dark:text-white">Brokers &amp; Live API</h1>
+          <h1 className="text-2xl font-bold tracking-tight text-slate-900 dark:text-white">Brokers &amp; Daily 2-Step Verification</h1>
           <p className="mt-1 text-xs text-slate-500 dark:text-slate-400">
-            Connect Zerodha Kite Connect v3, Dhan HQ v2, and Angel One SmartAPI for daily 06:00 IST token refresh and live order routing.
+            Step 2 of 2: Manually complete daily broker verification after each 06:00 IST reset. Scheduled strategies deploy automatically once today&apos;s verification passes.
           </p>
         </div>
         <div className="flex flex-wrap items-center gap-2">
@@ -288,7 +309,7 @@ export const BrokersPage: React.FC<BrokersPageProps> = ({ paperCapital, onRefres
             className="vibrant-violet-btn flex items-center gap-2 rounded-lg px-3.5 py-2 text-xs font-semibold disabled:opacity-50 whitespace-nowrap shrink-0"
           >
             <KeyRound className={`h-3.5 w-3.5 ${dailyLoggingIn ? 'animate-pulse' : ''}`} />
-            <span>{dailyLoggingIn ? 'Checking Daily Sessions…' : 'Daily Broker Login'}</span>
+            <span>{dailyLoggingIn ? 'Checking 2FA Status…' : 'Check 2FA Status'}</span>
           </button>
           <button
             type="button"
@@ -301,6 +322,38 @@ export const BrokersPage: React.FC<BrokersPageProps> = ({ paperCapital, onRefres
           </button>
         </div>
       </div>
+
+      {sec && (
+        <div
+          role="status"
+          className={`flex flex-wrap items-center justify-between gap-3 rounded-xl border px-4 py-3 text-xs ${
+            sec.broker_2fa_verified
+              ? 'border-emerald-500/35 bg-emerald-50/90 text-emerald-800 dark:border-emerald-400/30 dark:bg-emerald-400/10 dark:text-emerald-200'
+              : 'border-amber-500/35 bg-amber-50/90 text-amber-800 dark:border-amber-400/30 dark:bg-amber-400/10 dark:text-amber-200'
+          }`}
+        >
+          <div className="flex items-center gap-2.5">
+            {sec.broker_2fa_verified ? (
+              <ShieldCheck className="h-4 w-4 shrink-0 text-emerald-600 dark:text-emerald-300" />
+            ) : (
+              <AlertTriangle className="h-4 w-4 shrink-0 text-amber-600 dark:text-amber-300" />
+            )}
+            <span>
+              <span className="font-semibold">
+                {sec.broker_2fa_verified
+                  ? `Step 2 Verified Today (${sec.verified_broker})`
+                  : 'Step 2 Pending: Daily Authenticator OTP Required'}
+              </span>{' '}
+              {sec.broker_2fa_verified
+                ? `· Authenticator OTP verified at ${sec.verified_at ? sec.verified_at.slice(11, 16) : 'today'} IST · Scheduled strategies are unlocked for today.`
+                : '· Your broker credentials stay saved — enter today’s Authenticator OTP manually below. Due schedules deploy automatically once verified.'}
+            </span>
+          </div>
+          <span className="font-mono text-[11px] font-semibold">
+            {sec.broker_2fa_verified ? 'OTP VERIFIED' : 'ENTER DAILY OTP'}
+          </span>
+        </div>
+      )}
 
       {statusMsg && (
         <div
@@ -393,7 +446,7 @@ export const BrokersPage: React.FC<BrokersPageProps> = ({ paperCapital, onRefres
                   type="text"
                   value={zApiKey}
                   onChange={(e) => setZApiKey(e.target.value)}
-                  placeholder={zBroker?.api_key_masked || 'Kite API Key'}
+                  placeholder={zBroker?.has_api_key ? `${zBroker.api_key_masked} (Saved)` : 'Kite API Key'}
                   className="glass-input w-full rounded-lg px-3 py-2 font-mono text-xs text-slate-900 placeholder:text-slate-400 dark:text-white dark:placeholder:text-slate-500"
                 />
               </div>
@@ -402,16 +455,18 @@ export const BrokersPage: React.FC<BrokersPageProps> = ({ paperCapital, onRefres
                   <label className="mb-1 block text-[11px] text-slate-600 dark:text-slate-400">API Secret</label>
                   <input
                     type="password"
+                    autoComplete="off"
                     value={zApiSecret}
                     onChange={(e) => setZApiSecret(e.target.value)}
-                    placeholder="For token exchange"
+                    placeholder={zBroker?.has_api_secret ? '•••• (Saved)' : 'For token exchange'}
                     className="glass-input w-full rounded-lg px-3 py-2 font-mono text-xs text-slate-900 placeholder:text-slate-400 dark:text-white dark:placeholder:text-slate-500"
                   />
                 </div>
                 <div>
-                  <label className="mb-1 block text-[11px] text-slate-600 dark:text-slate-400">Request Token</label>
+                  <label className="mb-1 block text-[11px] text-slate-600 dark:text-slate-400">Request Token (2FA)</label>
                   <input
                     type="text"
+                    autoComplete="off"
                     value={zRequestToken}
                     onChange={(e) => setZRequestToken(e.target.value)}
                     placeholder="Optional if Access Token set"
@@ -423,6 +478,7 @@ export const BrokersPage: React.FC<BrokersPageProps> = ({ paperCapital, onRefres
                 <label className="mb-1 block text-[11px] text-slate-600 dark:text-slate-400">Access Token (Direct)</label>
                 <input
                   type="password"
+                  autoComplete="off"
                   value={zAccessToken}
                   onChange={(e) => setZAccessToken(e.target.value)}
                   placeholder="Active Kite access_token"
@@ -514,12 +570,14 @@ export const BrokersPage: React.FC<BrokersPageProps> = ({ paperCapital, onRefres
 
             <div className="space-y-2.5">
               <div>
-                <label className="mb-1 block text-[11px] text-slate-600 dark:text-slate-400">Dhan Client ID</label>
+                <label className="mb-1 block text-[11px] text-slate-600 dark:text-slate-400">
+                  Dhan Client ID {dBroker?.client_id && <span className="text-emerald-600 dark:text-emerald-300">· Saved</span>}
+                </label>
                 <input
                   type="text"
                   value={dClientId}
                   onChange={(e) => setDClientId(e.target.value)}
-                  placeholder={dBroker?.client_id || 'e.g. 1100458921'}
+                  placeholder={dBroker?.client_id ? `${dBroker.client_id} (Saved)` : 'e.g. 1100458921'}
                   className="glass-input w-full rounded-lg px-3 py-2 font-mono text-xs text-slate-900 placeholder:text-slate-400 dark:text-white dark:placeholder:text-slate-500"
                 />
               </div>
@@ -572,7 +630,7 @@ export const BrokersPage: React.FC<BrokersPageProps> = ({ paperCapital, onRefres
         {/* ANGEL ONE SMARTAPI */}
         <div className="glass-panel flex flex-col justify-between rounded-xl p-4">
           <div>
-            {renderStatusHeader(aBroker, 'Angel One SmartAPI', 'apiconnect.angelone.in · Auto TOTP')}
+            {renderStatusHeader(aBroker, 'Angel One SmartAPI', 'apiconnect.angelone.in · Daily 2-Step Auth')}
             {aBroker?.status === 'CONNECTED' && (
               <div className="mb-4 rounded-lg border border-emerald-500/30 bg-emerald-500/10 p-3 font-mono text-xs tabular-nums dark:border-emerald-400/25 dark:bg-emerald-400/10">
                 <div className="flex justify-between text-slate-700 dark:text-slate-200">
@@ -585,16 +643,16 @@ export const BrokersPage: React.FC<BrokersPageProps> = ({ paperCapital, onRefres
                 </div>
                 {aBroker.last_verified_at && (
                   <div className="mt-1 text-[10px] text-slate-500 dark:text-slate-400">
-                    Last login: {formatVerifiedIst(aBroker.last_verified_at)}
+                    2-Step verified: {formatVerifiedIst(aBroker.last_verified_at)}
                   </div>
                 )}
               </div>
             )}
             {aBroker?.status === 'EXPIRED' && (
               <div className="mb-3 rounded border border-amber-500/35 bg-amber-50 px-2.5 py-1.5 text-[11px] text-amber-800 dark:border-amber-400/30 dark:bg-amber-400/10 dark:text-amber-200">
-                {aBroker.can_auto_daily_login
-                  ? 'Daily session expired (06:00 IST). Click 1-Click Daily Login below using your saved TOTP credentials.'
-                  : 'Daily Angel One session expired (06:00 IST reset). Re-authenticate below for today.'}
+                {aBroker.has_api_key && aBroker.client_id && aBroker.has_pin
+                  ? 'Daily session reset (06:00 IST). Saved API Key, Client Code & PIN are ready — enter today’s 6-digit Authenticator OTP below.'
+                  : 'Daily session expired (06:00 IST reset). Saved credentials reuse automatically once filled; enter your Authenticator OTP below.'}
               </div>
             )}
             {aBroker?.last_error && aBroker?.status !== 'EXPIRED' && (
@@ -606,45 +664,58 @@ export const BrokersPage: React.FC<BrokersPageProps> = ({ paperCapital, onRefres
             <div className="space-y-2.5">
               <div className="grid grid-cols-2 gap-2">
                 <div>
-                  <label className="mb-1 block text-[11px] text-slate-600 dark:text-slate-400">SmartAPI Key</label>
+                  <label className="mb-1 block text-[11px] text-slate-600 dark:text-slate-400">
+                    SmartAPI Key {aBroker?.has_api_key && <span className="text-emerald-600 dark:text-emerald-300">· Saved</span>}
+                  </label>
                   <input
                     type="text"
+                    autoComplete="off"
                     value={aApiKey}
                     onChange={(e) => setAApiKey(e.target.value)}
-                    placeholder={aBroker?.api_key_masked || 'X-PrivateKey'}
+                    placeholder={aBroker?.has_api_key ? `${aBroker.api_key_masked} (Saved)` : 'X-PrivateKey'}
                     className="glass-input w-full rounded-lg px-3 py-2 font-mono text-xs text-slate-900 placeholder:text-slate-400 dark:text-white dark:placeholder:text-slate-500"
                   />
                 </div>
                 <div>
-                  <label className="mb-1 block text-[11px] text-slate-600 dark:text-slate-400">Client Code</label>
+                  <label className="mb-1 block text-[11px] text-slate-600 dark:text-slate-400">
+                    Client Code {aBroker?.client_id && <span className="text-emerald-600 dark:text-emerald-300">· Saved</span>}
+                  </label>
                   <input
                     type="text"
+                    autoComplete="off"
                     value={aClientCode}
                     onChange={(e) => setAClientCode(e.target.value)}
-                    placeholder="e.g. A123456"
+                    placeholder={aBroker?.client_id ? `${aBroker.client_id} (Saved)` : 'e.g. S61805135'}
                     className="glass-input w-full rounded-lg px-3 py-2 font-mono text-xs text-slate-900 placeholder:text-slate-400 dark:text-white dark:placeholder:text-slate-500"
                   />
                 </div>
               </div>
               <div className="grid grid-cols-2 gap-2">
                 <div>
-                  <label className="mb-1 block text-[11px] text-slate-600 dark:text-slate-400">Trading PIN</label>
+                  <label className="mb-1 block text-[11px] text-slate-600 dark:text-slate-400">
+                    Trading PIN {aBroker?.has_pin && <span className="text-emerald-600 dark:text-emerald-300">· Saved</span>}
+                  </label>
                   <input
                     type="password"
+                    autoComplete="off"
                     value={aPin}
                     onChange={(e) => setAPin(e.target.value)}
-                    placeholder="4-digit PIN"
+                    placeholder={aBroker?.has_pin ? '•••• (Saved)' : '4-digit PIN (saves)'}
                     className="glass-input w-full rounded-lg px-3 py-2 font-mono text-xs text-slate-900 placeholder:text-slate-400 dark:text-white dark:placeholder:text-slate-500"
                   />
                 </div>
                 <div>
-                  <label className="mb-1 block text-[11px] text-slate-600 dark:text-slate-400">TOTP Secret / 6-digit</label>
+                  <label className="mb-1 block text-[11px] font-semibold text-amber-700 dark:text-amber-300">
+                    Authenticator OTP (Daily)
+                  </label>
                   <input
-                    type="password"
+                    type="text"
+                    inputMode="numeric"
+                    autoComplete="one-time-code"
                     value={aTotpSecret}
                     onChange={(e) => setATotpSecret(e.target.value)}
-                    placeholder="Base32 TOTP key"
-                    className="glass-input w-full rounded-lg px-3 py-2 font-mono text-xs text-slate-900 placeholder:text-slate-400 dark:text-white dark:placeholder:text-slate-500"
+                    placeholder="6-digit OTP from app"
+                    className="glass-input w-full rounded-lg border-amber-500/40 px-3 py-2 font-mono text-xs text-slate-900 placeholder:text-slate-400 dark:text-white dark:placeholder:text-slate-500"
                   />
                 </div>
               </div>
@@ -652,9 +723,10 @@ export const BrokersPage: React.FC<BrokersPageProps> = ({ paperCapital, onRefres
                 <label className="mb-1 block text-[11px] text-slate-600 dark:text-slate-400">Or Direct JWT Token</label>
                 <input
                   type="password"
+                  autoComplete="off"
                   value={aJwtToken}
                   onChange={(e) => setAJwtToken(e.target.value)}
-                  placeholder="Optional if PIN + TOTP provided"
+                  placeholder="Optional if PIN + Authenticator OTP provided"
                   className="glass-input w-full rounded-lg px-3 py-2 font-mono text-xs text-slate-900 placeholder:text-slate-400 dark:text-white dark:placeholder:text-slate-500"
                 />
               </div>
@@ -676,11 +748,7 @@ export const BrokersPage: React.FC<BrokersPageProps> = ({ paperCapital, onRefres
               disabled={busyBroker === 'angelone'}
               className="mint-gloss-btn flex-1 rounded-lg px-3 py-2 text-xs font-semibold disabled:opacity-50"
             >
-              {busyBroker === 'angelone'
-                ? 'Verifying…'
-                : aBroker?.can_auto_daily_login && angelHasEmptyInputs
-                ? '1-Click Daily Login'
-                : 'Connect Angel One'}
+              {busyBroker === 'angelone' ? 'Verifying OTP…' : 'Verify OTP & Connect'}
             </button>
             {(aBroker?.status === 'CONNECTED' || aBroker?.status === 'EXPIRED') && (
               <>

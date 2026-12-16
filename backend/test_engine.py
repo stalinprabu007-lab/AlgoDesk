@@ -180,14 +180,14 @@ class TestGammaDeskPythonEngine(unittest.TestCase):
                 self.assertEqual(by_slug["nifty_breakout_bot"]["max_daily_loss"], 1000.0)
                 self.assertEqual(by_slug["nifty_breakout_bot"]["force_exit_time"], "15:10")
 
-                # ORB_30M: 1st 30m high (09:15-09:45), 5m breakout close -> next candle, SL=-20 pts, Trail @+26, TGT=+30
+                # ORB_30M: 1st 30m high (09:15-09:45), clean-body 5m breakout close -> next candle, SL=Low or -10 pts, Trail @+26, TGT=+30
                 self.assertEqual(by_slug["orb_30m"]["name"], "ORB_30M")
                 self.assertEqual(by_slug["orb_30m"]["timeframe"], "5m")
                 self.assertEqual(by_slug["orb_30m"]["apply_on"], "BOTH")
                 self.assertEqual(by_slug["orb_30m"]["strike_mode"], "ITM1_915")
                 self.assertEqual(by_slug["orb_30m"]["lots"], 1)
                 self.assertEqual(by_slug["orb_30m"]["target_pts"], 30.0)
-                self.assertEqual(by_slug["orb_30m"]["sl_pts"], 20.0)
+                self.assertEqual(by_slug["orb_30m"]["sl_pts"], 10.0)
                 self.assertEqual(by_slug["orb_30m"]["max_daily_loss"], 1000.0)
                 self.assertEqual(by_slug["orb_30m"]["max_trades_per_day"], 2)
                 self.assertEqual(by_slug["orb_30m"]["force_exit_time"], "15:10")
@@ -884,6 +884,22 @@ def evaluate_signal(option_candles, indicators, params):
             self.assertEqual(r["user"]["email"], "stalin@gammadesk.in")
             auth_ok = db.authenticate_user("stalin@gammadesk.in", "NewPass456!")
             self.assertEqual(auth_ok["user"]["email"], "stalin@gammadesk.in")
+            user_sess = db.get_user_by_token(auth_ok["token"])
+            self.assertIsNotNone(user_sess)
+            self.assertIsNotNone(user_sess.get("session_expires_at"))
+
+            # Past-due daily session (prior to latest 06:00 IST reset) is rejected
+            past_exp = (db.now_ist() - db.timedelta(minutes=5)).isoformat()
+            conn = db.get_conn()
+            try:
+                conn.execute(
+                    "UPDATE sessions SET expires_at = ? WHERE token_hash = ?",
+                    (past_exp, db.hash_token(auth_ok["token"])),
+                )
+                conn.commit()
+            finally:
+                conn.close()
+            self.assertIsNone(db.get_user_by_token(auth_ok["token"]))
 
     def test_order_side_guard_and_scrip_fallback(self):
         import engine
@@ -1122,33 +1138,39 @@ def evaluate_signal(option_candles, indicators, params):
                 conn.commit()
                 engine._DAILY_REFRESH_ATTEMPTS.clear()
 
-                with mock.patch.object(
-                    brokers.AngelOneClient,
-                    "login",
-                    return_value={"jwt_token": "fresh_ang_jwt", "feed_token": "fresh_feed"},
-                ), mock.patch.object(
-                    brokers.AngelOneClient,
-                    "verify_and_margins",
-                    return_value={"margin_available": 250000.0, "margin_used": 0.0, "latency_ms": 18},
-                ):
-                    summary = engine._ensure_daily_broker_sessions(conn, uid, now_dt=cutoff_ref)
+                summary = engine._ensure_daily_broker_sessions(conn, uid, now_dt=cutoff_ref)
 
-                self.assertIn("angelone", summary["refreshed"])
+                # Daily 06:00 IST reset expires BOTH brokers and wipes stored OTP (totp_secret) while preserving static PIN
+                self.assertEqual(summary["refreshed"], [])
                 self.assertIn("zerodha", summary["expired"])
+                self.assertIn("angelone", summary["expired"])
 
                 z_row = conn.execute(
                     "SELECT status, access_token FROM broker_connections WHERE user_id = ? AND broker_code = 'zerodha'",
                     (uid,),
                 ).fetchone()
                 a_row = conn.execute(
-                    "SELECT status, access_token, last_verified_at FROM broker_connections WHERE user_id = ? AND broker_code = 'angelone'",
+                    "SELECT status, access_token, password_pin, totp_secret FROM broker_connections WHERE user_id = ? AND broker_code = 'angelone'",
                     (uid,),
                 ).fetchone()
                 self.assertEqual(z_row["status"], "EXPIRED")
                 self.assertEqual(z_row["access_token"], "")
-                self.assertEqual(a_row["status"], "CONNECTED")
-                self.assertEqual(a_row["access_token"], "fresh_ang_jwt")
-                self.assertFalse(engine.is_broker_session_stale(a_row["last_verified_at"]))
+                self.assertEqual(a_row["status"], "EXPIRED")
+                self.assertEqual(a_row["access_token"], "")
+                self.assertEqual(a_row["password_pin"], "1234")
+                self.assertEqual(a_row["totp_secret"], "")
+
+                # Reconnect Angel One manually and verify OTP is never stored on disk
+                conn.execute(
+                    """
+                    UPDATE broker_connections
+                    SET status = 'CONNECTED', access_token = 'manual_ang_jwt', totp_secret = '',
+                        last_verified_at = ?
+                    WHERE user_id = ? AND broker_code = 'angelone'
+                    """,
+                    (db.now_ist_iso(), uid),
+                )
+                conn.commit()
 
                 # Verify Dhan auth error during live sync immediately marks Dhan EXPIRED
                 today_iso = db.now_ist_iso()
@@ -1898,15 +1920,17 @@ def evaluate_signal(option_candles, indicators, params):
         for idx_check in range(2, 7):
             self.assertIsNone(market_data.evaluate_option_strategy("orb_30m", bars, idx_check, inds))
 
-        # At 09:50 (idx 7), prev=09:45 closed 209.5 > 204.5 -> triggers BUY next candle with SL = breakout low (198.25)
+        # At 09:50 (idx 7), prev=09:45 closed 209.5 > 204.5 with low=198.25 (11.75 pts > 10) -> SL capped at 210 - 10 = 200.0
         sig = market_data.evaluate_option_strategy("orb_30m", bars, 7, inds)
         self.assertIsNotNone(sig)
         self.assertEqual(sig["side"], "BUY")
         self.assertEqual(sig["entry_at"], "open")
-        self.assertEqual(sig["sl_price"], 198.25)
+        self.assertEqual(sig["sl_price"], 200.0)
+        self.assertEqual(sig["sl_candle_low"], 198.25)
+        self.assertEqual(sig["sl_mode"], "CANDLE_LOW_OR_PTS")
         self.assertIn("30m High (204.50)", sig["reason"])
 
-        # Backtest verifies entry=next bar open (+slippage), TGT=entry+30, SL=breakout candle low
+        # Backtest verifies entry=next bar open (+slippage), TGT=entry+30, SL=min(candle low risk, 10 pts) = 200.5
         spot_bars = [
             {"ts": b["ts"], "time": f"{today_str} {b['hhmm']}", "hhmm": b["hhmm"], "date": today_str, "open": 25000.0 + i * 20.0, "high": 25040.0 + i * 20.0, "low": 24990.0 + i * 20.0, "close": 25020.0 + i * 20.0, "volume": 1000}
             for i, b in enumerate(bars)
@@ -1928,7 +1952,7 @@ def evaluate_signal(option_candles, indicators, params):
                 index_symbol="NIFTY",
                 period="1M",
                 target_pts=30.0,
-                sl_pts=0.0,
+                sl_pts=10.0,
                 lots=2,
                 slippage_pts=0.5,
                 apply_on="CE",
@@ -1938,7 +1962,7 @@ def evaluate_signal(option_candles, indicators, params):
         self.assertEqual(tr["entry_time"], "09:50")
         self.assertEqual(tr["entry"], 210.5)
         self.assertEqual(tr["target"], 240.5)
-        self.assertEqual(tr["sl"], 198.25)
+        self.assertEqual(tr["sl"], 200.5)
         self.assertEqual(tr["reason"], "TARGET")
 
         # Live auto-engine cycle passes sl_price=198.25 & target=+30 to _place_order_core and keeps SL pinned at 198.25
@@ -2003,7 +2027,7 @@ def evaluate_signal(option_candles, indicators, params):
                 ).fetchone()
                 self.assertEqual(pos["entry_price"], 210.0)
                 self.assertEqual(pos["target_price"], 240.0)
-                self.assertEqual(pos["sl_price"], 190.0)
+                self.assertEqual(pos["sl_price"], 200.0)
             finally:
                 conn.close()
                 db.DB_PATH = orig_db
@@ -2767,6 +2791,14 @@ def evaluate_signal(option_candles, indicators, params):
                         with urllib.request.urlopen(req, timeout=5) as resp:
                             return resp.status, json.loads(resp.read().decode("utf-8"))
 
+                    # 0. Quick-access bypass is disabled with 403 and sessions expire at daily 06:00 IST reset
+                    with self.assertRaises(urllib.error.HTTPError) as qa_err:
+                        api_call("POST", "/api/auth/quick-access", {})
+                    self.assertEqual(qa_err.exception.code, 403)
+                    me_st, me_res = api_call("GET", "/api/auth/me")
+                    self.assertEqual(me_st, 200)
+                    self.assertIsNotNone(me_res["user"].get("session_expires_at"))
+
                     # 1. Validation rejects bad time or empty weekdays
                     with self.assertRaises(urllib.error.HTTPError) as ctx_err:
                         api_call("POST", "/api/schedules", {
@@ -2777,11 +2809,14 @@ def evaluate_signal(option_candles, indicators, params):
                         })
                     self.assertEqual(ctx_err.exception.code, 400)
 
-                    # 2. Create PAPER morning schedule via POST /api/schedules
+                    # 2. Create PAPER morning schedule via POST /api/schedules (time <= now so 2FA unlocks it)
+                    cur_ist = db.now_ist()
+                    due_hhmm = "00:00"
+                    sched_day = engine.SCHEDULE_WEEKDAYS[cur_ist.weekday()]
                     st_post, post_res = api_call("POST", "/api/schedules", {
                         "name": "Morning Paper",
-                        "time_hhmm": "09:10",
-                        "weekdays": ["MON", "TUE", "WED", "THU", "FRI"],
+                        "time_hhmm": due_hhmm,
+                        "weekdays": [sched_day],
                         "enabled": True,
                         "auto_daily_login": True,
                         "deploy_mode": "PAPER",
@@ -2791,18 +2826,69 @@ def evaluate_signal(option_candles, indicators, params):
                     self.assertEqual(st_post, 201)
                     paper_id = post_res["schedule"]["id"]
                     self.assertEqual(post_res["summary"]["switched_on"], 1)
+                    self.assertFalse(post_res["security_status"]["broker_2fa_verified"])
 
-                    # 3. Automatic due runner fires once on matching Friday 09:12 IST, never twice on same day
-                    fri_0912 = datetime(2026, 12, 4, 9, 12, tzinfo=db.IST)
+                    # 3. Before manual broker 2-step verification, even PAPER schedules refuse to deploy
+                    st_pre_run, pre_run_res = api_call("POST", f"/api/schedules/{paper_id}/run", {})
+                    self.assertEqual(st_pre_run, 200)
+                    self.assertEqual(pre_run_res["run_status"], "REFUSED")
+                    self.assertIn("2-step", pre_run_res["run_reason"].lower())
+
+                    # 4. LIVE schedule without verified broker also records REFUSED
+                    _, live_created = api_call("POST", "/api/schedules", {
+                        "name": "Morning Live",
+                        "time_hhmm": "23:55",
+                        "weekdays": [sched_day],
+                        "enabled": True,
+                        "auto_daily_login": True,
+                        "deploy_mode": "LIVE",
+                        "strategy_slugs": [],
+                        "enable_auto_engine": True,
+                    })
+                    live_id = live_created["schedule"]["id"]
+                    st_run, run_res = api_call("POST", f"/api/schedules/{live_id}/run", {})
+                    self.assertEqual(st_run, 200)
+                    self.assertEqual(run_res["run_status"], "REFUSED")
+                    self.assertTrue(len(run_res["schedule"]["last_reason"]) > 10)
+                    self.assertEqual(run_res["summary"]["refused_last_time"], 2)
+
+                    # 5. Complete manual 2-step broker verification -> clears secrets and auto-deploys due schedule
+                    with mock.patch.object(
+                        brokers.AngelOneClient,
+                        "login",
+                        return_value={"jwt_token": "today_ang_jwt", "feed_token": "today_feed"},
+                    ), mock.patch.object(
+                        brokers.AngelOneClient,
+                        "verify_and_margins",
+                        return_value={"margin_available": 350000.0, "margin_used": 0.0, "latency_ms": 14},
+                    ), mock.patch.object(engine, "_warm_option_subscriptions", return_value=None), mock.patch.object(
+                        engine, "_prewarm_live_broker_sockets", return_value=None
+                    ):
+                        st_conn, conn_res = api_call("POST", "/api/brokers/angelone/connect", {
+                            "api_key": "smart_k",
+                            "client_id": "S61805135",
+                            "password_pin": "1234",
+                            "totp_secret": "123456",
+                        })
+                    self.assertEqual(st_conn, 200)
+                    self.assertIn("Morning Paper", conn_res["deployed_schedules"])
+                    self.assertTrue(conn_res["security_status"]["broker_2fa_verified"])
+
                     conn = db.get_conn()
                     try:
-                        with mock.patch.object(engine, "_ensure_daily_broker_sessions", return_value=None):
-                            ran_1 = engine._process_due_schedules(conn, uid, now_dt=fri_0912)
-                            ran_2 = engine._process_due_schedules(conn, uid, now_dt=datetime(2026, 12, 4, 9, 13, tzinfo=db.IST))
-                        self.assertEqual(ran_1, 1)
-                        self.assertEqual(ran_2, 0)
+                        # Static credentials (PIN, Client Code, API Key) save for reuse; Authenticator OTP MUST remain blank on disk
+                        b_row = conn.execute(
+                            "SELECT client_id, api_key, password_pin, totp_secret FROM broker_connections WHERE user_id = ? AND broker_code = 'angelone'",
+                            (uid,),
+                        ).fetchone()
+                        self.assertEqual(b_row["client_id"], "S61805135")
+                        self.assertTrue(str(b_row["api_key"]).startswith("enc:v1:"))
+                        self.assertTrue(str(b_row["password_pin"]).startswith("enc:v1:"))
+                        self.assertEqual(db.decrypt_secret(b_row["api_key"]), "smart_k")
+                        self.assertEqual(db.decrypt_secret(b_row["password_pin"]), "1234")
+                        self.assertEqual(b_row["totp_secret"], "")
 
-                        # Strategies updated to PAPER and Auto-Engine turned ON
+                        # Strategies updated to PAPER and Auto-Engine turned ON by post-2FA schedule deployment
                         s_rows = {
                             r["slug"]: r["mode"]
                             for r in conn.execute("SELECT slug, mode FROM strategies WHERE user_id = ?", (uid,)).fetchall()
@@ -2811,30 +2897,34 @@ def evaluate_signal(option_candles, indicators, params):
                         self.assertEqual(s_rows["nifty_breakout_bot"], "PAPER")
                         u_row = conn.execute("SELECT auto_engine_enabled FROM users WHERE id = ?", (uid,)).fetchone()
                         self.assertEqual(u_row["auto_engine_enabled"], 1)
+
+                        # Same schedule will not fire a second time on the same day
+                        ran_again = engine._process_due_schedules(conn, uid, now_dt=cur_ist)
+                        self.assertEqual(ran_again, 0)
                     finally:
                         conn.close()
 
-                    # 4. LIVE schedule without connected broker records REFUSED + explicit reason
-                    _, live_created = api_call("POST", "/api/schedules", {
-                        "name": "Morning Live",
-                        "time_hhmm": "09:15",
-                        "weekdays": ["MON", "FRI"],
-                        "enabled": True,
-                        "auto_daily_login": True,
-                        "deploy_mode": "LIVE",
-                        "strategy_slugs": [],
-                        "enable_auto_engine": True,
-                    })
-                    live_id = live_created["schedule"]["id"]
-                    with mock.patch.object(engine, "_ensure_daily_broker_sessions", return_value=None):
-                        st_run, run_res = api_call("POST", f"/api/schedules/{live_id}/run", {})
-                    self.assertEqual(st_run, 200)
-                    self.assertEqual(run_res["run_status"], "REFUSED")
-                    self.assertEqual(run_res["schedule"]["last_status"], "REFUSED")
-                    self.assertTrue(len(run_res["schedule"]["last_reason"]) > 10)
-                    self.assertEqual(run_res["summary"]["refused_last_time"], 1)
+                    # 5b. Re-verify using ONLY daily Authenticator OTP (saved Client ID, API Key & PIN reused automatically)
+                    with self.assertRaises(urllib.error.HTTPError) as missing_otp:
+                        api_call("POST", "/api/brokers/angelone/connect", {})
+                    self.assertEqual(missing_otp.exception.code, 400)
 
-                    # 5. Toggle OFF via PATCH and DELETE
+                    with mock.patch.object(
+                        brokers.AngelOneClient,
+                        "login",
+                        return_value={"jwt_token": "otp_only_jwt", "feed_token": "otp_feed"},
+                    ) as mock_login, mock.patch.object(
+                        brokers.AngelOneClient,
+                        "verify_and_margins",
+                        return_value={"margin_available": 360000.0, "margin_used": 0.0, "latency_ms": 11},
+                    ), mock.patch.object(engine, "_warm_option_subscriptions", return_value=None), mock.patch.object(
+                        engine, "_prewarm_live_broker_sockets", return_value=None
+                    ):
+                        st_otp, _ = api_call("POST", "/api/brokers/angelone/connect", {"totp_secret": "654321"})
+                    self.assertEqual(st_otp, 200)
+                    mock_login.assert_called_once_with("smart_k", "S61805135", "1234", "654321")
+
+                    # 6. Toggle OFF via PATCH and DELETE
                     _, patch_res = api_call("PATCH", f"/api/schedules/{paper_id}", {"enabled": False})
                     self.assertEqual(patch_res["schedule"]["enabled"], False)
                     self.assertEqual(patch_res["summary"]["switched_on"], 1)
@@ -4986,7 +5076,7 @@ def evaluate_signal(option_candles, indicators, params):
                     self.assertEqual(rows["spot_orb_30m_adx"]["target_pts"], 24.0)
                     self.assertEqual(rows["spot_orb_30m_adx"]["sl_pts"], 10.0)
                     self.assertEqual(rows["orb_30m_adx"]["target_pts"], 30.0)
-                    self.assertEqual(rows["orb_30m_adx"]["sl_pts"], 20.0)
+                    self.assertEqual(rows["orb_30m_adx"]["sl_pts"], 10.0)
                     self.assertEqual(rows["nifty_breakout_bot_adx"]["target_pts"], 20.0)
                     self.assertEqual(rows["nifty_breakout_bot_adx"]["strike_mode"], "ITM1_930")
                 finally:
@@ -5058,6 +5148,485 @@ def evaluate_signal(option_candles, indicators, params):
         custom_sig = market_data.run_custom_code_signal(dflt["code_text"], opt_bars, 15, inds, {})
         self.assertIsNotNone(custom_sig)
         self.assertEqual(custom_sig["entry_at"], "open")
+
+    def test_auth_token_candidate_fallback(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            old_db = db.DB_PATH
+            db.DB_PATH = os.path.join(td, "auth_fallback.db")
+            try:
+                db.init_db()
+                created = db.create_user("authfb@gammadesk.in", "Auth User", "Secret123!")
+                valid_tok = created["token"]
+                headers = {
+                    "Authorization": "Bearer stale-invalid-token",
+                    "Cookie": f"other=1; gammadesk_session={valid_tok}",
+                }
+                cands = engine._get_token_candidates(headers)
+                self.assertEqual(cands, ["stale-invalid-token", valid_tok])
+                resolved = engine._resolve_user_from_headers(headers)
+                self.assertIsNotNone(resolved)
+                self.assertEqual(resolved["email"], "authfb@gammadesk.in")
+                self.assertIsNone(engine._resolve_user_from_headers({"Authorization": "Bearer dead", "Cookie": "gammadesk_session=dead2"}))
+            finally:
+                db.DB_PATH = old_db
+
+    def test_quick_access_prefers_active_profile_with_data(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            old_db = db.DB_PATH
+            db.DB_PATH = os.path.join(td, "quick_rich.db")
+            try:
+                db.init_db()
+                u_main = db.create_user("maintrader@gammadesk.in", "Main Trader", "Secret123!")
+                uid_main = u_main["user"]["id"]
+                conn = db.get_conn()
+                try:
+                    conn.execute(
+                        """
+                        INSERT INTO positions
+                        (user_id, strategy_slug, broker_code, mode, contract_symbol, index_symbol, strike, option_type,
+                         side, qty, entry_price, target_price, sl_price, peak_ltp, ltp, entry_time, status,
+                         exit_price, exit_time, exit_reason, realized_pnl, charges, session_date, created_at)
+                        VALUES (?, 'orb_30m', 'paper', 'PAPER', 'NIFTY 25950 CE', 'NIFTY', 25950, 'CE',
+                                'BUY', 65, 140.0, 170.0, 120.0, 170.0, 170.0, '09:50:00', 'CLOSED',
+                                170.0, '10:25:00', 'TARGET_HIT', 1880.0, 70.0, '2026-12-15', '2026-12-15T10:25:00+05:30')
+                        """,
+                        (uid_main,),
+                    )
+                    conn.execute(
+                        "UPDATE broker_connections SET client_id = 'S61805135', status = 'CONNECTED' WHERE user_id = ? AND broker_code = 'angelone'",
+                        (uid_main,),
+                    )
+                    conn.commit()
+                finally:
+                    conn.close()
+
+                # Even if a newer empty profile or default fallback exists, quick_access resumes the active profile
+                db.create_user("trader@gammadesk.in", "Trader Desk", "Secret123!")
+                db.create_user("empty_new@gammadesk.in", "Empty User", "Secret123!")
+                res_empty = db.quick_access_user("")
+                self.assertEqual(res_empty["user"]["email"], "maintrader@gammadesk.in")
+                res_fallback = db.quick_access_user("trader@gammadesk.in")
+                self.assertEqual(res_fallback["user"]["email"], "maintrader@gammadesk.in")
+            finally:
+                db.DB_PATH = old_db
+
+    def test_adopt_legacy_trader_desk_history_migration(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            old_db = db.DB_PATH
+            db.DB_PATH = os.path.join(td, "adopt_hist.db")
+            try:
+                db.init_db()
+                legacy = db.quick_access_user("")
+                old_uid = legacy["user"]["id"]
+                personal = db.create_user("stalin@gammadesk.in", "Stalin", "Secret123!")
+                new_uid = personal["user"]["id"]
+
+                conn = db.get_conn()
+                try:
+                    conn.execute(
+                        """
+                        INSERT INTO positions
+                        (user_id, strategy_slug, broker_code, mode, contract_symbol, index_symbol, strike, option_type,
+                         side, qty, entry_price, target_price, sl_price, peak_ltp, ltp, entry_time, status,
+                         exit_price, exit_time, exit_reason, realized_pnl, charges, session_date, created_at)
+                        VALUES (?, 'orb_30m', 'paper', 'PAPER', 'NIFTY 25950 CE', 'NIFTY', 25950, 'CE',
+                                'BUY', 65, 140.0, 170.0, 120.0, 170.0, 170.0, '09:50:00', 'CLOSED',
+                                170.0, '10:25:00', 'TARGET_HIT', 1880.0, 70.0, '2026-12-10', '2026-12-10T10:25:00+05:30')
+                        """,
+                        (old_uid,),
+                    )
+                    conn.execute("DELETE FROM schema_migrations WHERE name = 'adopt_legacy_trader_desk_history_v1'")
+                    conn.commit()
+                finally:
+                    conn.close()
+
+                db.init_db()
+                conn = db.get_conn()
+                try:
+                    restored = conn.execute(
+                        "SELECT COUNT(*) FROM positions WHERE user_id = ? AND session_date = '2026-12-10'",
+                        (new_uid,),
+                    ).fetchone()[0]
+                    self.assertEqual(restored, 1)
+                finally:
+                    conn.close()
+            finally:
+                db.DB_PATH = old_db
+
+    def test_cookie_csrf_strategy_manual_edit_and_proxy_headers(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            old_db = db.DB_PATH
+            db.DB_PATH = os.path.join(td, "csrf_edit.db")
+            srv = None
+            try:
+                db.init_db()
+                created = db.create_user("edit_tester@gammadesk.in", "Edit Tester", "Secret123!")
+                token = created["token"]
+
+                srv = engine.ThreadingHTTPServer(("127.0.0.1", 0), engine.RequestHandler)
+                port = srv.server_address[1]
+                t = threading.Thread(target=srv.serve_forever, daemon=True)
+                t.start()
+
+                def _req(method: str, path: str, body: dict | None = None, hdrs: dict | None = None):
+                    raw = json.dumps(body).encode("utf-8") if body is not None else None
+                    r = urllib.request.Request(f"http://127.0.0.1:{port}{path}", data=raw, method=method)
+                    r.add_header("Content-Type", "application/json")
+                    for k, v in (hdrs or {}).items():
+                        r.add_header(k, v)
+                    try:
+                        with urllib.request.urlopen(r, timeout=5) as resp:
+                            return resp.status, json.loads(resp.read().decode("utf-8"))
+                    except urllib.error.HTTPError as e:
+                        return e.code, json.loads(e.read().decode("utf-8"))
+
+                # Cookie-only PATCH with cross-site Origin and NO X-Requested-With -> 403
+                st_reject, res_reject = _req(
+                    "PATCH",
+                    "/api/strategies/orb_30m",
+                    {"lots": 2},
+                    {"Cookie": f"gammadesk_session={token}", "Origin": "https://evil.example"},
+                )
+                self.assertEqual(st_reject, 403)
+                self.assertIn("Cross-site", res_reject["error"])
+
+                # Cookie PATCH with SPA header X-Requested-With + proxy Origin -> 200 & persists manual edits
+                st_ok, res_ok = _req(
+                    "PATCH",
+                    "/api/strategies/orb_30m",
+                    {
+                        "name": "ORB_30M Custom",
+                        "lots": 3,
+                        "target_pts": 35,
+                        "sl_pts": 15,
+                        "apply_on": "CE",
+                        "strike_mode": "ITM2_915",
+                        "timeframe": "15m",
+                        "force_exit_time": "15:05",
+                        "max_trades_per_day": 1,
+                        "no_trade_start": "",
+                        "no_trade_end": "",
+                        "max_daily_loss": 2500,
+                    },
+                    {
+                        "Cookie": f"gammadesk_session={token}",
+                        "Origin": "http://34.47.142.168",
+                        "X-Forwarded-Host": "34.47.142.168",
+                        "X-Requested-With": "AlgoDeskSPA",
+                    },
+                )
+                self.assertEqual(st_ok, 200)
+                updated = res_ok["strategy"]
+                self.assertEqual(updated["name"], "ORB_30M Custom")
+                self.assertEqual(updated["lots"], 3)
+                self.assertEqual(updated["target_pts"], 35.0)
+                self.assertEqual(updated["sl_pts"], 15.0)
+                self.assertEqual(updated["apply_on"], "CE")
+                self.assertEqual(updated["strike_mode"], "ITM2_915")
+                self.assertEqual(updated["timeframe"], "15m")
+                self.assertEqual(updated["force_exit_time"], "15:05")
+                self.assertEqual(updated["max_trades_per_day"], 1)
+                self.assertEqual(updated["no_trade_start"], "")
+                self.assertEqual(updated["no_trade_end"], "")
+                self.assertEqual(updated["max_daily_loss"], 2500.0)
+            finally:
+                if srv is not None:
+                    srv.shutdown()
+                    srv.server_close()
+                db.DB_PATH = old_db
+
+    def test_broker_secrets_encrypted_at_rest_and_prune_storage(self) -> None:
+        import time as _time
+        from datetime import timedelta
+
+        with tempfile.TemporaryDirectory() as td:
+            old_db = db.DB_PATH
+            db.DB_PATH = os.path.join(td, "sec_prune.db")
+            try:
+                db.init_db()
+                user = db.create_user("vault@gammadesk.in", "Vault Trader", "Secret123!")
+                uid = user["user"]["id"]
+
+                # Encrypt secret helper round-trip & DB migration encryption
+                cipher = db.encrypt_secret("MY_SECRET_PIN_4321")
+                self.assertTrue(cipher.startswith("enc:v1:"))
+                self.assertNotIn("4321", cipher)
+                self.assertEqual(db.decrypt_secret(cipher), "MY_SECRET_PIN_4321")
+
+                conn = db.get_conn()
+                try:
+                    # Simulate legacy plaintext row, then run migration again
+                    conn.execute(
+                        "UPDATE broker_connections SET api_key = 'PLAIN_KEY_99', password_pin = '9876' WHERE user_id = ? AND broker_code = 'angelone'",
+                        (uid,),
+                    )
+                    conn.execute("DELETE FROM schema_migrations WHERE name = 'encrypt_broker_secrets_at_rest_v1'")
+                    conn.commit()
+                finally:
+                    conn.close()
+
+                db.init_db()
+                conn = db.get_conn()
+                try:
+                    raw_row = conn.execute(
+                        "SELECT * FROM broker_connections WHERE user_id = ? AND broker_code = 'angelone'",
+                        (uid,),
+                    ).fetchone()
+                    self.assertTrue(str(raw_row["api_key"]).startswith("enc:v1:"))
+                    self.assertTrue(str(raw_row["password_pin"]).startswith("enc:v1:"))
+                    dec_row = db.decrypt_broker_row(raw_row)
+                    self.assertEqual(dec_row["api_key"], "PLAIN_KEY_99")
+                    self.assertEqual(dec_row["password_pin"], "9876")
+
+                    # Seed expired session, stale candle cache (>3 days), old logs (>14 days), and a real closed position
+                    old_ts = _time.time() - 5 * 86400
+                    conn.execute(
+                        "INSERT INTO historical_candles_cache (cache_key, updated_ts, payload_json) VALUES (?, ?, ?)",
+                        ("stale_key", old_ts, '{"candles":[]}'),
+                    )
+                    conn.execute(
+                        "INSERT INTO historical_candles_cache (cache_key, updated_ts, payload_json) VALUES (?, ?, ?)",
+                        ("fresh_key", _time.time(), '{"candles":[]}'),
+                    )
+                    old_iso = (db.now_ist() - timedelta(days=20)).isoformat()
+                    conn.execute(
+                        "INSERT INTO logs (user_id, timestamp_ist, level, source, message, created_at) VALUES (?, '09:15:00', 'INFO', 'system', 'aged log', ?)",
+                        (uid, old_iso),
+                    )
+                    conn.execute(
+                        "INSERT INTO sessions (token_hash, user_id, expires_at, created_at) VALUES ('expiredhash', ?, ?, ?)",
+                        (uid, old_iso, old_iso),
+                    )
+                    conn.execute(
+                        """
+                        INSERT INTO positions
+                        (user_id, strategy_slug, broker_code, mode, contract_symbol, index_symbol, strike, option_type,
+                         side, qty, entry_price, target_price, sl_price, peak_ltp, ltp, entry_time, status,
+                         exit_price, exit_time, exit_reason, realized_pnl, charges, session_date, created_at)
+                        VALUES (?, 'orb_30m', 'paper', 'PAPER', 'NIFTY 25950 CE', 'NIFTY', 25950, 'CE',
+                                'BUY', 65, 140.0, 170.0, 120.0, 170.0, 170.0, '09:50:00', 'CLOSED',
+                                170.0, '10:25:00', 'TARGET_HIT', 1880.0, 70.0, '2026-12-01', '2026-12-01T10:25:00+05:30')
+                        """,
+                        (uid,),
+                    )
+                    conn.commit()
+
+                    stats = db.prune_storage(conn)
+                    self.assertGreaterEqual(stats["cache_pruned"], 1)
+                    self.assertGreaterEqual(stats["sessions_pruned"], 1)
+                    self.assertGreaterEqual(stats["logs_pruned"], 1)
+
+                    # Fresh cache & historical positions remain untouched
+                    self.assertEqual(
+                        conn.execute("SELECT COUNT(*) FROM historical_candles_cache WHERE cache_key = 'fresh_key'").fetchone()[0],
+                        1,
+                    )
+                    self.assertEqual(
+                        conn.execute("SELECT COUNT(*) FROM historical_candles_cache WHERE cache_key = 'stale_key'").fetchone()[0],
+                        0,
+                    )
+                    self.assertEqual(
+                        conn.execute("SELECT COUNT(*) FROM positions WHERE user_id = ? AND session_date = '2026-12-01'", (uid,)).fetchone()[0],
+                        1,
+                    )
+                finally:
+                    conn.close()
+            finally:
+                db.DB_PATH = old_db
+
+    def test_orb30_wick_filter_low_or_10_sl_and_full_qa_settings(self) -> None:
+        from datetime import datetime
+        from http.server import ThreadingHTTPServer
+        import threading
+        import urllib.error
+        import urllib.request
+        from unittest import mock
+        import engine
+
+        today_str = "2026-12-08"
+
+        def mk_bar(i: int, hh: int, mm: int, o: float, h: float, l: float, c: float, vol: int = 1200) -> dict:
+            hm = f"{hh:02d}:{mm:02d}"
+            return {
+                "ts": int(datetime(2026, 12, 8, hh, mm, tzinfo=market_data.IST).timestamp()),
+                "time": f"{today_str} {hm}",
+                "hhmm": hm,
+                "date": today_str,
+                "open": o,
+                "high": h,
+                "low": l,
+                "close": c,
+                "volume": vol,
+            }
+
+        # 1. Breakout candle with BIG WICK vs body MUST be rejected for both orb_30m and orb_30m_adx
+        base_prefix = [
+            mk_bar(0, 9, 15, 180.0, 190.0, 175.0, 185.0, 1000),
+            mk_bar(1, 9, 20, 185.0, 194.0, 182.0, 191.0, 1000),
+            mk_bar(2, 9, 25, 191.0, 200.0, 189.0, 196.0, 1000),
+            mk_bar(3, 9, 30, 196.0, 199.0, 192.0, 195.0, 1000),
+            mk_bar(4, 9, 35, 195.0, 198.0, 192.0, 196.0, 1000),
+            mk_bar(5, 9, 40, 196.0, 204.0, 194.0, 200.0, 1000),  # 30m High = 204.0
+        ]
+        # Bar 6 (09:45): close=206 > 204, open=203 (body=3), high=220, low=200 (wick=17 > 3) -> BIG WICK -> REJECTED!
+        # Bar 7 (09:50): close=210 > 204, open=204 (body=6), high=211, low=203 (wick=2 <= 6) -> CLEAN BODY -> ACCEPTED!
+        # Bar 8 (09:55): open=210.0 -> risk to candle low 203.0 is 7.0 pts (< 10 pts cap) -> SL MUST BE 203.0!
+        bars_wick_then_clean = base_prefix + [
+            mk_bar(6, 9, 45, 203.0, 220.0, 200.0, 206.0, 2000),
+            mk_bar(7, 9, 50, 204.0, 211.0, 203.0, 210.0, 2000),
+            mk_bar(8, 9, 55, 210.0, 218.0, 208.0, 215.0, 1500),
+        ]
+        ind_wick = market_data.compute_option_indicators(bars_wick_then_clean, None)
+        ind_wick["adx"] = [28.0] * len(bars_wick_then_clean)
+        ind_wick["plus_di"] = [35.0] * len(bars_wick_then_clean)
+        ind_wick["minus_di"] = [12.0] * len(bars_wick_then_clean)
+
+        dflt_map = {d["slug"]: d for d in db.DEFAULT_STRATEGIES}
+        for slug in ("orb_30m", "orb_30m_adx"):
+            # Rejected on bar 7 when evaluating big-wick bar 6
+            self.assertIsNone(market_data.evaluate_option_strategy(slug, bars_wick_then_clean, 7, ind_wick, params={"sl_pts": 10.0}))
+            self.assertIsNone(market_data.run_custom_code_signal(dflt_map[slug]["code_text"], bars_wick_then_clean, 7, ind_wick, {"sl_pts": 10.0}))
+
+            # Accepted on bar 8 when evaluating clean-body bar 7; low=203.0 is 7 pts below open=210.0 (<10) -> SL = 203.0!
+            sig_clean = market_data.evaluate_option_strategy(slug, bars_wick_then_clean, 8, ind_wick, params={"sl_pts": 10.0})
+            self.assertIsNotNone(sig_clean)
+            self.assertEqual(sig_clean["sl_price"], 203.0)
+            self.assertEqual(sig_clean["sl_mode"], "CANDLE_LOW_OR_PTS")
+            custom_clean = market_data.run_custom_code_signal(dflt_map[slug]["code_text"], bars_wick_then_clean, 8, ind_wick, {"sl_pts": 10.0})
+            self.assertIsNotNone(custom_clean)
+            self.assertEqual(custom_clean["sl_price"], 203.0)
+
+        # Wide breakout candle low (>10 pts below entry) caps SL at entry - 10
+        bars_wide_low = base_prefix + [
+            mk_bar(6, 9, 45, 198.0, 212.0, 195.0, 210.0, 2000),  # body=12, wick=5 <= 12, low=195 (16 pts below 211)
+            mk_bar(7, 9, 50, 211.0, 220.0, 209.0, 216.0, 1500),
+        ]
+        ind_wide = market_data.compute_option_indicators(bars_wide_low, None)
+        sig_wide = market_data.evaluate_option_strategy("orb_30m", bars_wide_low, 7, ind_wide, params={"sl_pts": 10.0})
+        self.assertIsNotNone(sig_wide)
+        self.assertEqual(sig_wide["sl_price"], 201.0)  # 211.0 - 10.0 = 201.0 (not 195.0)
+
+        # Red breakout candle is also rejected even if close > 30m high
+        bars_red = base_prefix + [
+            mk_bar(6, 9, 45, 212.0, 214.0, 205.0, 207.0, 2000),
+            mk_bar(7, 9, 50, 207.0, 212.0, 205.0, 209.0, 1500),
+        ]
+        ind_red = market_data.compute_option_indicators(bars_red, None)
+        self.assertIsNone(market_data.evaluate_option_strategy("orb_30m", bars_red, 7, ind_red, params={"sl_pts": 10.0}))
+
+        # 2. Full backend QA sweep across settings endpoints (all editable fields, negative validation, custom hyphen scan)
+        old_db = db.DB_PATH
+        with tempfile.TemporaryDirectory() as td:
+            db.DB_PATH = os.path.join(td, "qa_full.db")
+            try:
+                db.init_db()
+                server = engine.ThreadingHTTPServer(("127.0.0.1", 0), engine.RequestHandler)
+                port = server.server_address[1]
+                t = threading.Thread(target=server.serve_forever, daemon=True)
+                t.start()
+                base = f"http://127.0.0.1:{port}"
+                try:
+                    def req(method: str, path: str, body: dict | None = None, cookie: str | None = None) -> tuple[int, dict]:
+                        headers = {"X-Requested-With": "AlgoDeskSPA"}
+                        data = None
+                        if body is not None:
+                            headers["Content-Type"] = "application/json"
+                            data = json.dumps(body).encode("utf-8")
+                        if cookie:
+                            headers["Cookie"] = cookie
+                        r = urllib.request.Request(f"{base}{path}", data=data, method=method, headers=headers)
+                        try:
+                            with urllib.request.urlopen(r, timeout=5) as resp:
+                                return resp.status, json.loads(resp.read().decode("utf-8"))
+                        except urllib.error.HTTPError as he:
+                            return he.code, json.loads(he.read().decode("utf-8"))
+
+                    st, reg = req("POST", "/api/auth/register", {
+                        "email": "qa@algodesk.in",
+                        "full_name": "QA Engineer",
+                        "password": "QaPassword1!",
+                    })
+                    self.assertEqual(st, 201)
+                    cookie = f"gammadesk_session={reg['token']}"
+
+                    # Verify dashboard, strategies, schedules, brokers, pnl, logs GET routes return 200
+                    for g_path in ("/api/dashboard", "/api/strategies", "/api/schedules", "/api/brokers", "/api/analytics/pnl", "/api/logs"):
+                        gst, gbody = req("GET", g_path, cookie=cookie)
+                        self.assertEqual(gst, 200, msg=f"GET {g_path} failed: {gbody}")
+
+                    # Negative validation: invalid skip hours, half skip window, bad Python syntax
+                    st_bad_ntz, _ = req("PATCH", "/api/strategies/orb_30m", {"no_trade_start": "badtime"}, cookie=cookie)
+                    self.assertEqual(st_bad_ntz, 400)
+                    st_half_ntz, _ = req("PATCH", "/api/strategies/orb_30m", {"no_trade_start": "11:00", "no_trade_end": ""}, cookie=cookie)
+                    self.assertEqual(st_half_ntz, 400)
+                    st_bad_py, _ = req("PATCH", "/api/strategies/orb_30m", {"code_text": "def evaluate_signal(:\n  pass\n"}, cookie=cookie)
+                    self.assertEqual(st_bad_py, 400)
+
+                    # Positive full-settings PATCH on orb_30m + verify persisted everywhere
+                    st_ok, patch_out = req("PATCH", "/api/strategies/orb_30m", {
+                        "name": "ORB_30M QA Edited",
+                        "mode": "PAPER",
+                        "index_symbol": "SENSEX",
+                        "apply_on": "CE",
+                        "timeframe": "15m",
+                        "strike_mode": "ATM_915",
+                        "lots": 3,
+                        "target_pts": 36,
+                        "sl_pts": 12,
+                        "max_trades_per_day": 1,
+                        "no_trade_start": "11.15",
+                        "no_trade_end": "12.45",
+                        "force_exit_time": "15.05",
+                        "max_daily_loss": 1800,
+                    }, cookie=cookie)
+                    self.assertEqual(st_ok, 200)
+                    strat = patch_out["strategy"]
+                    self.assertEqual(strat["name"], "ORB_30M QA Edited")
+                    self.assertEqual(strat["index_symbol"], "SENSEX")
+                    self.assertEqual(strat["apply_on"], "CE")
+                    self.assertEqual(strat["timeframe"], "15m")
+                    self.assertEqual(strat["strike_mode"], "ATM_915")
+                    self.assertEqual(strat["lots"], 3)
+                    self.assertEqual(strat["target_pts"], 36.0)
+                    self.assertEqual(strat["sl_pts"], 12.0)
+                    self.assertEqual(strat["max_trades_per_day"], 1)
+                    self.assertEqual(strat["no_trade_start"], "11:15")
+                    self.assertEqual(strat["no_trade_end"], "12:45")
+                    self.assertEqual(strat["force_exit_time"], "15:05")
+                    self.assertEqual(strat["max_daily_loss"], 1800.0)
+
+                    # Import custom strategy with hyphen & syntax check, then scan & delete cleanly
+                    st_imp_bad, _ = req("POST", "/api/strategies/import", {
+                        "filename": "bad-qa.py",
+                        "code_text": "def broken(:\n  pass\n",
+                    }, cookie=cookie)
+                    self.assertEqual(st_imp_bad, 400)
+
+                    st_imp, imp_out = req("POST", "/api/strategies/import", {
+                        "filename": "qa-custom.py",
+                        "name": "QA Custom Hyphen",
+                        "lots": 2,
+                        "apply_on": "CE",
+                        "code_text": "def evaluate_signal(c, i, p):\n    return None\n",
+                    }, cookie=cookie)
+                    self.assertEqual(st_imp, 201)
+                    # Scan hyphenated slug (testing fixed regex even with DB inserted hyphen slug)
+                    c2 = db.get_conn()
+                    try:
+                        c2.execute("UPDATE strategies SET slug = 'qa-custom' WHERE user_id = ? AND slug = ?", (reg["user"]["id"], imp_out["slug"]))
+                        c2.commit()
+                    finally:
+                        c2.close()
+                    with mock.patch.object(market_data, "is_indian_market_open", return_value=(False, "Closed")):
+                        st_scan, _ = req("POST", "/api/strategies/qa-custom/scan", {}, cookie=cookie)
+                    self.assertEqual(st_scan, 200)
+                    st_del, _ = req("DELETE", "/api/strategies/qa-custom", cookie=cookie)
+                    self.assertEqual(st_del, 200)
+                finally:
+                    server.shutdown()
+                    server.server_close()
+            finally:
+                db.DB_PATH = old_db
 
 
 if __name__ == "__main__":

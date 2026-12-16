@@ -88,8 +88,13 @@ async function main() {
     if (req.headers.authorization) headers['authorization'] = String(req.headers.authorization);
     if (req.headers['content-type']) headers['content-type'] = String(req.headers['content-type']);
     if (req.headers.cookie) headers['cookie'] = String(req.headers.cookie);
+    if (req.headers['x-requested-with']) headers['x-requested-with'] = String(req.headers['x-requested-with']);
     if (req.headers['x-forwarded-proto']) headers['x-forwarded-proto'] = String(req.headers['x-forwarded-proto']);
+    const fwdHost = req.headers['x-forwarded-host'] || req.headers.host;
+    if (fwdHost) headers['x-forwarded-host'] = String(fwdHost);
     if (req.headers.origin) headers['origin'] = String(req.headers.origin);
+    if (req.headers.referer) headers['referer'] = String(req.headers.referer);
+    if (req.headers['sec-fetch-site']) headers['sec-fetch-site'] = String(req.headers['sec-fetch-site']);
 
     const controller = new AbortController();
     res.on('close', () => {

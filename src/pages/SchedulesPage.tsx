@@ -6,6 +6,7 @@ import {
   Pencil,
   Play,
   Plus,
+  ShieldCheck,
   Trash2,
 } from 'lucide-react';
 import { apiRequest } from '../api/client';
@@ -13,6 +14,7 @@ import {
   ScheduleRecord,
   SchedulesResponse,
   SchedulesSummary,
+  SecurityStatus,
   StrategyRecord,
 } from '../types/trading';
 import { ScheduleFormPayload, ScheduleModal } from '../components/ScheduleModal';
@@ -21,6 +23,7 @@ import { SCHEDULE_WEEKDAYS, formatScheduleScope } from '../utils/scheduleHelpers
 interface SchedulesPageProps {
   strategies: StrategyRecord[];
   onNavigateStrategies: () => void;
+  onNavigateBrokers: () => void;
   onRefreshParent: () => Promise<void>;
 }
 
@@ -34,10 +37,12 @@ const EMPTY_SUMMARY: SchedulesSummary = {
 export const SchedulesPage: React.FC<SchedulesPageProps> = ({
   strategies,
   onNavigateStrategies,
+  onNavigateBrokers,
   onRefreshParent,
 }) => {
   const [schedules, setSchedules] = useState<ScheduleRecord[]>([]);
   const [summary, setSummary] = useState<SchedulesSummary>(EMPTY_SUMMARY);
+  const [securityStatus, setSecurityStatus] = useState<SecurityStatus | null>(null);
   const [loading, setLoading] = useState(true);
   const [modalOpen, setModalOpen] = useState(false);
   const [editing, setEditing] = useState<ScheduleRecord | null>(null);
@@ -51,6 +56,7 @@ export const SchedulesPage: React.FC<SchedulesPageProps> = ({
       const res = await apiRequest<SchedulesResponse>('/api/schedules');
       setSchedules(res.schedules);
       setSummary(res.summary);
+      setSecurityStatus(res.security_status ?? null);
     } catch (err) {
       setBanner({
         tone: 'err',
@@ -229,7 +235,7 @@ export const SchedulesPage: React.FC<SchedulesPageProps> = ({
             Schedules
           </h1>
           <p className="mt-1 max-w-2xl text-xs leading-relaxed text-slate-500 dark:text-slate-400">
-            Starts your daily broker login check and deploys chosen strategies automatically at the time you set (IST), once a day at most. If refused, the reason stays on its card.
+            Deploys your chosen strategies automatically at the set IST time (once a day at most), strictly after today&apos;s manual 2-Step Broker Verification is complete.
           </p>
         </div>
 
@@ -256,6 +262,44 @@ export const SchedulesPage: React.FC<SchedulesPageProps> = ({
           </button>
         </div>
       </div>
+
+      {securityStatus && (
+        <div
+          role="status"
+          className={`flex flex-wrap items-center justify-between gap-3 rounded-xl border px-4 py-3 text-xs ${
+            securityStatus.broker_2fa_verified
+              ? 'border-emerald-500/35 bg-emerald-50/90 text-emerald-800 dark:border-emerald-400/30 dark:bg-emerald-400/10 dark:text-emerald-200'
+              : 'border-amber-500/35 bg-amber-50/90 text-amber-800 dark:border-amber-400/30 dark:bg-amber-400/10 dark:text-amber-200'
+          }`}
+        >
+          <div className="flex items-center gap-2.5">
+            {securityStatus.broker_2fa_verified ? (
+              <ShieldCheck className="h-4 w-4 shrink-0 text-emerald-600 dark:text-emerald-300" />
+            ) : (
+              <AlertTriangle className="h-4 w-4 shrink-0 text-amber-600 dark:text-amber-300" />
+            )}
+            <span>
+              <span className="font-semibold">
+                {securityStatus.broker_2fa_verified
+                  ? `Daily 2-Step Gate Open (${securityStatus.verified_broker})`
+                  : 'Daily 2-Step Broker Verification Gate Locked'}
+              </span>{' '}
+              {securityStatus.broker_2fa_verified
+                ? '· Scheduled strategies will deploy automatically at their configured IST times.'
+                : '· Schedules remain locked until you manually complete today’s 2-step broker verification.'}
+            </span>
+          </div>
+          {!securityStatus.broker_2fa_verified && (
+            <button
+              type="button"
+              onClick={onNavigateBrokers}
+              className="rounded-lg bg-amber-600 px-3 py-1.5 text-[11px] font-semibold text-white hover:bg-amber-500 whitespace-nowrap shrink-0"
+            >
+              Complete 2-Step Verification →
+            </button>
+          )}
+        </div>
+      )}
 
       {/* Summary KPIs */}
       <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
@@ -323,7 +367,7 @@ export const SchedulesPage: React.FC<SchedulesPageProps> = ({
             No daily auto-launch schedules configured
           </h2>
           <p className="mx-auto mt-1.5 max-w-md text-xs leading-relaxed text-slate-500 dark:text-slate-400">
-            Eliminate manual morning logins. Create a schedule to verify your Angel One session and deploy PAPER or LIVE strategies automatically before market open.
+            Create a schedule to automatically deploy your PAPER or LIVE strategies as soon as your daily manual 2-Step Broker Verification is completed.
           </p>
           <div className="mt-5 flex flex-wrap items-center justify-center gap-3">
             <button

@@ -9,6 +9,15 @@ export interface UserProfile {
   created_at: string;
 }
 
+export interface SecurityStatus {
+  daily_login_verified: boolean;
+  session_expires_at?: string;
+  broker_2fa_verified: boolean;
+  verified_broker: string;
+  verified_broker_code: string;
+  verified_at: string;
+}
+
 export interface TickerQuote {
   label: string;
   price: number;
@@ -210,6 +219,8 @@ export interface BrokerConnection {
   client_id: string;
   api_key_masked: string;
   has_api_key: boolean;
+  has_api_secret?: boolean;
+  has_pin?: boolean;
   has_access_token: boolean;
   can_auto_daily_login?: boolean;
   session_stale?: boolean;
@@ -263,6 +274,7 @@ export interface DashboardResponse {
   } | null;
   feed_status?: FeedStatus;
   instrument_status?: InstrumentStatus;
+  security_status?: SecurityStatus;
 }
 
 export interface BacktestResult {
@@ -458,4 +470,5 @@ export interface SchedulesResponse {
   schedules: ScheduleRecord[];
   summary: SchedulesSummary;
   today_ist?: string;
+  security_status?: SecurityStatus;
 }

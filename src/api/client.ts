@@ -1,48 +1,28 @@
-const TOKEN_KEY = 'gammadesk_session_token';
-const EMAIL_KEY = 'gammadesk_last_email';
+let memoryToken = '';
 
 export function getStoredToken(): string {
-  try {
-    return localStorage.getItem(TOKEN_KEY) || '';
-  } catch {
-    return '';
-  }
+  return memoryToken;
 }
 
 export function setStoredToken(token: string): void {
-  try {
-    if (token) {
-      localStorage.setItem(TOKEN_KEY, token);
-    } else {
-      localStorage.removeItem(TOKEN_KEY);
-    }
-  } catch {
-    // ignore storage failures
-  }
+  memoryToken = token ? String(token) : '';
 }
 
-export function getRememberedEmail(): string {
-  try {
-    return localStorage.getItem(EMAIL_KEY) || '';
-  } catch {
-    return '';
-  }
-}
+type UnauthorizedListener = () => void;
+const unauthorizedListeners = new Set<UnauthorizedListener>();
 
-export function setRememberedEmail(email: string): void {
-  try {
-    if (email.trim()) {
-      localStorage.setItem(EMAIL_KEY, email.trim().toLowerCase());
-    }
-  } catch {
-    // ignore storage failures
-  }
+export function onUnauthorized(listener: UnauthorizedListener): () => void {
+  unauthorizedListeners.add(listener);
+  return () => {
+    unauthorizedListeners.delete(listener);
+  };
 }
 
 export async function apiRequest<T>(path: string, options: RequestInit = {}): Promise<T> {
   const token = getStoredToken();
   const headers: Record<string, string> = {
     'Content-Type': 'application/json',
+    'X-Requested-With': 'AlgoDeskSPA',
     ...((options.headers as Record<string, string>) || {}),
   };
   if (token) {
@@ -64,6 +44,10 @@ export async function apiRequest<T>(path: string, options: RequestInit = {}): Pr
   }
 
   if (!res.ok) {
+    if (res.status === 401 && !path.startsWith('/api/auth/')) {
+      setStoredToken('');
+      unauthorizedListeners.forEach((cb) => cb());
+    }
     const errMsg =
       typeof data === 'object' && data !== null && 'error' in data
         ? String((data as { error: unknown }).error)

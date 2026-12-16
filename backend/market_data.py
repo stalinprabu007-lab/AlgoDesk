@@ -2022,6 +2022,47 @@ PLAYBOOK_5M_SLUGS = (
 TRAILING_SL_SLUGS = ("orb_30m", "orb_30m_adx", "spot_orb_30m", "spot_orb_30m_adx", "orb_1hr", "vwap_ema_pullback") + PLAYBOOK_5M_SLUGS
 
 
+def is_clean_orb30_breakout_candle(bar: dict) -> bool:
+    """
+    ORB_30 breakout candle filter: requires a green body (close > open) and
+    rejects candles whose wicks are larger than the candle body (total_wick > body).
+    """
+    try:
+        o_px = float(bar["open"])
+        h_px = float(bar["high"])
+        l_px = float(bar["low"])
+        c_px = float(bar["close"])
+    except (KeyError, TypeError, ValueError):
+        return False
+    body = c_px - o_px
+    if body <= 0.0:
+        return False
+    upper_wick = max(0.0, h_px - max(o_px, c_px))
+    lower_wick = max(0.0, min(o_px, c_px) - l_px)
+    total_wick = upper_wick + lower_wick
+    return total_wick <= (body + 1e-6)
+
+
+def resolve_orb30_sl_price(
+    entry_price: float,
+    candle_low: float,
+    max_sl_pts: float = 10.0,
+) -> tuple[float, float]:
+    """
+    ORB_30 stop-loss rule: breakout candle low OR max_sl_pts (default 10 pts),
+    whichever gives the smaller SL risk from entry_price.
+    """
+    cap = float(max_sl_pts) if (max_sl_pts is not None and float(max_sl_pts) > 0) else 10.0
+    low_px = round(max(0.05, float(candle_low)), 2)
+    cap_sl_px = round(max(0.05, float(entry_price) - cap), 2)
+    if 0.0 < (float(entry_price) - low_px) <= cap:
+        sl_px = low_px
+    else:
+        sl_px = cap_sl_px
+    eff_pts = round(max(0.05, float(entry_price) - sl_px), 2)
+    return sl_px, eff_pts
+
+
 def playbook_r_multiple(slug: str) -> float:
     return 2.0 if str(slug or "").strip() == "option_pdh_pdl_pullback" else 1.5
 
@@ -2440,6 +2481,12 @@ def evaluate_option_strategy(
         # Wait until the 1st 30m candle (09:15–09:45) has completely closed before checking breakout close
         if prev_hhmm < "09:45":
             return None
+        cand_now = prev["close"] > orb_30m_high and is_clean_orb30_breakout_candle(prev)
+        cand_prev = (
+            before_hhmm >= "09:45"
+            and before_prev["close"] > orb_30m_high
+            and is_clean_orb30_breakout_candle(before_prev)
+        )
         if slug == "orb_30m_adx":
             min_adx = float((params or {}).get("min_adx") or 20.0)
             pref_adx = float((params or {}).get("preferred_adx") or 25.0)
@@ -2450,32 +2497,32 @@ def evaluate_option_strategy(
             ok_prev, *_ = _adx_vol_gate_at(
                 indicators, option_candles, idx_bar - 2, min_adx, pref_adx, min_vol_mult
             )
-            price_now = prev["close"] > orb_30m_high
-            price_prev = before_hhmm >= "09:45" and before_prev["close"] > orb_30m_high
-            triggered = price_now and ok_now and not (price_prev and ok_prev)
+            triggered = cand_now and ok_now and not (cand_prev and ok_prev)
             suffix = f" · {adx_tag}"
         else:
-            triggered = prev["close"] > orb_30m_high and (before_hhmm < "09:45" or before_prev["close"] <= orb_30m_high)
+            triggered = cand_now and not cand_prev
             adx_bonus = 0.0
             suffix = ""
         if triggered:
             sl_low = round(max(0.05, float(prev["low"])), 2)
             tf_label = str((params or {}).get("timeframe") or "5m")
-            param_sl_pts = float((params or {}).get("sl_pts") or 0.0)
+            raw_param_sl = float((params or {}).get("sl_pts") or 0.0)
+            sl_cap_pts = raw_param_sl if raw_param_sl > 0 else 10.0
             param_tgt_pts = float((params or {}).get("target_pts") or 30.0)
             eff_trig = max(14.0, round(param_tgt_pts * (26.0 / 30.0), 1))
-            if param_sl_pts > 0:
-                return {
-                    "side": "BUY",
-                    "entry_at": "open",
-                    "reason": f"{tf_label} close ({prev['close']:.2f}) > 30m High ({orb_30m_high:.2f}){suffix} -> enter next candle · SL -{param_sl_pts:.0f} pts · Trail @+{eff_trig:.0f} -> +{param_tgt_pts:.0f} TGT",
-                    "strength": (prev["close"] - orb_30m_high) + adx_bonus,
-                }
+            ref_entry = float(cur.get("open") or prev["close"])
+            eff_sl_px, eff_sl_pts = resolve_orb30_sl_price(ref_entry, sl_low, sl_cap_pts)
+            sl_src = "Low" if abs(eff_sl_px - sl_low) < 0.01 else f"-{sl_cap_pts:.0f} cap"
             return {
                 "side": "BUY",
                 "entry_at": "open",
-                "sl_price": sl_low,
-                "reason": f"{tf_label} close ({prev['close']:.2f}) > 30m High ({orb_30m_high:.2f}){suffix} -> enter next candle · SL Low {sl_low:.2f} · Trail @+{eff_trig:.0f} -> +{param_tgt_pts:.0f} TGT",
+                "sl_price": eff_sl_px,
+                "sl_candle_low": sl_low,
+                "sl_mode": "CANDLE_LOW_OR_PTS",
+                "reason": (
+                    f"{tf_label} close ({prev['close']:.2f}) > 30m High ({orb_30m_high:.2f}) · clean body{suffix} -> "
+                    f"enter next candle · SL {eff_sl_px:.2f} (-{eff_sl_pts:.1f} pts, {sl_src}) · Trail @+{eff_trig:.0f} -> +{param_tgt_pts:.0f} TGT"
+                ),
                 "strength": (prev["close"] - orb_30m_high) + adx_bonus,
             }
         return None
@@ -3439,6 +3486,8 @@ def scan_live_option_signals(
                     "strength": sig["strength"],
                     "ltp": eval_bars[-1]["close"],
                     "sl_price": sig.get("sl_price"),
+                    "sl_candle_low": sig.get("sl_candle_low"),
+                    "sl_mode": sig.get("sl_mode"),
                     "target_price": sig.get("target_price"),
                     "risk_pts": sig.get("risk_pts"),
                 }
@@ -4428,7 +4477,13 @@ def run_backtest(
                         tgt_price = round(float(chosen_sig["target_price"]), 2)
                     else:
                         tgt_price = 0.0
-                    if sl_pts > 0:
+                    if chosen_sig.get("sl_mode") == "CANDLE_LOW_OR_PTS" and chosen_sig.get("sl_candle_low") is not None:
+                        sl_price, _ = resolve_orb30_sl_price(
+                            entry_opt,
+                            float(chosen_sig["sl_candle_low"]),
+                            sl_pts if sl_pts > 0 else 10.0,
+                        )
+                    elif sl_pts > 0:
                         sl_price = round(max(0.05, entry_opt - sl_pts), 2)
                     elif chosen_sig.get("sl_price") is not None and float(chosen_sig.get("sl_price") or 0.0) > 0:
                         sl_price = round(max(0.05, float(chosen_sig["sl_price"])), 2)

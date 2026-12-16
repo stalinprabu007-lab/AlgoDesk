@@ -108,7 +108,7 @@ test('formatScheduleScope produces concise terminal scope summary', () => {
       },
       SAMPLE_STRATEGIES
     ),
-    'Auto Broker Login · Deploy PAPER · All Strategies · Auto-Engine ON'
+    '2-Step Gate Required · Deploy PAPER · All Strategies · Auto-Engine ON'
   );
   assert.equal(
     formatScheduleScope(
@@ -120,7 +120,7 @@ test('formatScheduleScope produces concise terminal scope summary', () => {
       },
       SAMPLE_STRATEGIES
     ),
-    'Auto Broker Login · Deploy LIVE · ORB_30M · Auto-Engine ON'
+    '2-Step Gate Required · Deploy LIVE · ORB_30M · Auto-Engine ON'
   );
   assert.equal(
     formatScheduleScope(
@@ -132,7 +132,7 @@ test('formatScheduleScope produces concise terminal scope summary', () => {
       },
       SAMPLE_STRATEGIES
     ),
-    'Auto Broker Login · Deploy LIVE + PAPER · ORB_30M · Auto-Engine ON'
+    '2-Step Gate Required · Deploy LIVE + PAPER · ORB_30M · Auto-Engine ON'
   );
   assert.equal(
     formatScheduleScope(
@@ -144,6 +144,6 @@ test('formatScheduleScope produces concise terminal scope summary', () => {
       },
       SAMPLE_STRATEGIES
     ),
-    'Auto Broker Login · Login Only'
+    '2-Step Gate Required · Login Only'
   );
 });

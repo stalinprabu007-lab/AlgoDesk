@@ -112,7 +112,7 @@ export function buildStrategyDetailsSummary(input: StrategyDetailsInput): Strate
     bracketRule = `Target ${tStr} | SL ${sStr} | ${trailStr} Breakeven & Trail`;
   } else if (meta.isOrb30m) {
     const tVal = tgt > 0 ? tgt : 30;
-    const sStr = sl > 0 ? `-${sl} pts` : 'Breakout Candle Low';
+    const sStr = sl > 0 ? `Low or -${sl} pts` : 'Low or -10 pts';
     bracketRule = `Target +${tVal} pts | SL ${sStr} | ${meta.trailingSlLabel}`;
   } else if (meta.isSpotOrb30m || meta.isOrb1hr) {
     const tVal = tgt > 0 ? tgt : 24;

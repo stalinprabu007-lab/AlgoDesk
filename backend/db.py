@@ -1,3 +1,4 @@
+import base64
 import os
 import sqlite3
 import hashlib
@@ -232,13 +233,13 @@ def evaluate_signal(option_candles, indicators, params):
         "name": "ORB_30M",
         "index_symbol": "NIFTY",
         "filename": "orb_30m.py",
-        "description": "5m Nifty ITM1 CE/PE (09:15 close). Marks 1st 30m candle high (09:15–09:45); 5m candle close above enters next candle. SL: -20 pts · Trailing SL @ +26 (Peak-12, min BE+2) · +30 pts Target · 1 lot · ₹1,000 cap.",
+        "description": "5m Nifty ITM1 CE/PE (09:15 close). Marks 1st 30m candle high (09:15–09:45); green 5m close above with small wick (total wick <= body) enters next candle. SL: Breakout Candle Low or -10 pts (whichever is lower) · Trailing SL @ +26 (Peak-12, min BE+2) · +30 pts Target · 1 lot · ₹1,000 cap.",
         "mode": "PAPER",
         "lots": 1,
         "target_pct": 30.0,
         "sl_pct": 0.0,
         "target_pts": 30.0,
-        "sl_pts": 20.0,
+        "sl_pts": 10.0,
         "apply_on": "BOTH",
         "strike_mode": "ITM1_915",
         "force_exit_time": "15:10",
@@ -247,38 +248,46 @@ def evaluate_signal(option_candles, indicators, params):
         "no_trade_end": "12:30",
         "max_daily_loss": 1000.0,
         "timeframe": "5m",
-        "code_text": '''# orb_30m.py — ORB_30M (1st 30m High 09:15–09:45 -> 5m Breakout Close -> Next Candle Entry + SL 20 + Trailing SL @+26) · 1 Lot
+        "code_text": '''# orb_30m.py — ORB_30M (1st 30m High 09:15–09:45 -> 5m Clean-Body Breakout -> SL Low or 10 pts + Trail @+26) · 1 Lot
 def evaluate_signal(option_candles, indicators, params):
     """
     Underlying: Nifty 50 | Timeframe: 5m | Strike: ITM1 from 09:15 close (CE & PE)
     Reference: 1st 30-min candle high (09:15–09:45 IST) on option chart
-    Trigger: Completed 5m candle (>= 09:45) breaks & closes strictly above 30m high -> enter next candle open
-    Stop Loss: -20 pts (or Breakout 5m low if sl_pts=0) | Trailing SL: at +26 pts moves SL to max(Entry+2, Peak-12) | Target: +30 pts
+    Trigger: Completed green 5m candle (>= 09:45) with total wick <= body breaks & closes strictly above 30m high -> enter next candle open
+    Stop Loss: Breakout 5m Candle Low or -10 pts (whichever is lower) | Trailing SL: at +26 pts moves SL to max(Entry+2, Peak-12) | Target: +30 pts
     Risk: 1 lot (65 units) · Max 2 trades/day (1st TGT stops) · 11:00–12:30 NTZ · ₹1,000 Max Daily Loss · 15:10 Exit
     """
     orb_30m_high = indicators.get("orb_30m_high")
     if not orb_30m_high or len(option_candles) < 3:
         return None
+    def _clean_body(bar):
+        body = float(bar["close"]) - float(bar["open"])
+        if body <= 0.0:
+            return False
+        upper_wick = max(0.0, float(bar["high"]) - max(float(bar["open"]), float(bar["close"])))
+        lower_wick = max(0.0, min(float(bar["open"]), float(bar["close"])) - float(bar["low"]))
+        return (upper_wick + lower_wick) <= (body + 1e-6)
     prev = option_candles[-2]
     before_prev = option_candles[-3]
     prev_hhmm = str(prev.get("hhmm") or str(prev.get("time", "")).split(" ")[-1])
     before_hhmm = str(before_prev.get("hhmm") or str(before_prev.get("time", "")).split(" ")[-1])
     if prev_hhmm < "09:45":
         return None
-    if prev["close"] > orb_30m_high and (before_hhmm < "09:45" or before_prev["close"] <= orb_30m_high):
+    cand_now = prev["close"] > orb_30m_high and _clean_body(prev)
+    cand_prev = before_hhmm >= "09:45" and before_prev["close"] > orb_30m_high and _clean_body(before_prev)
+    if cand_now and not cand_prev:
         sl_low = round(max(0.05, float(prev["low"])), 2)
-        param_sl_pts = float((params or {}).get("sl_pts") or 0.0)
-        if param_sl_pts > 0:
-            return {
-                "side": "BUY",
-                "entry_at": "open",
-                "reason": f"5m close ({prev['close']:.2f}) > 30m High ({orb_30m_high:.2f}) -> enter next candle · SL -{param_sl_pts:.0f} pts · Trail @+26 -> +30 TGT",
-            }
+        raw_cap = float((params or {}).get("sl_pts") or 0.0)
+        sl_cap = raw_cap if raw_cap > 0 else 10.0
+        ref_entry = float(option_candles[-1].get("open") or prev["close"])
+        sl_px = sl_low if 0.0 < (ref_entry - sl_low) <= sl_cap else round(max(0.05, ref_entry - sl_cap), 2)
         return {
             "side": "BUY",
             "entry_at": "open",
-            "sl_price": sl_low,
-            "reason": f"5m close ({prev['close']:.2f}) > 30m High ({orb_30m_high:.2f}) -> enter next candle · SL Low {sl_low:.2f} · Trail @+26 -> +30 TGT",
+            "sl_price": sl_px,
+            "sl_candle_low": sl_low,
+            "sl_mode": "CANDLE_LOW_OR_PTS",
+            "reason": f"5m close ({prev['close']:.2f}) > 30m High ({orb_30m_high:.2f}) · clean body -> enter next candle · SL {sl_px:.2f} (Low/{sl_cap:.0f}pt) · Trail @+26 -> +30 TGT",
         }
     return None
 ''',
@@ -288,13 +297,13 @@ def evaluate_signal(option_candles, indicators, params):
         "name": "ORB_30M + ADX",
         "index_symbol": "NIFTY",
         "filename": "orb_30m_adx.py",
-        "description": "Clone of ORB_30M with ADX(4,14) + Volume filter: Minimum ADX >= 20, Preferred ADX >= 25, +DI > -DI, and breakout candle Volume >= 1.2x SMA(20). 5m Nifty ITM1 CE/PE (09:15 close). SL: -20 pts · Trailing SL @ +26 (Peak-12, min BE+2) · +30 pts Target · 1 lot · ₹1,000 cap.",
+        "description": "Clone of ORB_30M with ADX(4,14) + Volume + Wick filter: Minimum ADX >= 20, Preferred ADX >= 25, +DI > -DI, Volume >= 1.2x SMA(20), total wick <= body. 5m Nifty ITM1 CE/PE (09:15 close). SL: Breakout Candle Low or -10 pts (whichever is lower) · Trailing SL @ +26 (Peak-12, min BE+2) · +30 pts Target · 1 lot · ₹1,000 cap.",
         "mode": "PAPER",
         "lots": 1,
         "target_pct": 30.0,
         "sl_pct": 0.0,
         "target_pts": 30.0,
-        "sl_pts": 20.0,
+        "sl_pts": 10.0,
         "apply_on": "BOTH",
         "strike_mode": "ITM1_915",
         "force_exit_time": "15:10",
@@ -303,17 +312,24 @@ def evaluate_signal(option_candles, indicators, params):
         "no_trade_end": "12:30",
         "max_daily_loss": 1000.0,
         "timeframe": "5m",
-        "code_text": '''# orb_30m_adx.py — ORB_30M + ADX (Period 4, Smoothing 14, Min ADX 20, Pref 25, +DI > -DI, Vol >= 1.2x SMA20) · 1 Lot
+        "code_text": '''# orb_30m_adx.py — ORB_30M + ADX (Period 4, Smoothing 14, Min ADX 20, Pref 25, +DI > -DI, Vol >= 1.2x SMA20, Clean Body) · 1 Lot
 def evaluate_signal(option_candles, indicators, params):
     """
     Underlying: Nifty 50 | Timeframe: 5m | Strike: ITM1 from 09:15 close (CE & PE)
     Reference: 1st 30-min candle high (09:15–09:45 IST) on option chart
-    Filters: ADX(period=4, smoothing=14) >= 20 (Preferred >= 25), +DI > -DI, and Volume >= 1.2x Vol SMA(20)
-    Stop Loss: -20 pts | Trailing SL: at +26 pts moves SL to max(Entry+2, Peak-12) | Target: +30 pts
+    Filters: Green breakout candle with total wick <= body, ADX(4,14) >= 20 (Preferred >= 25), +DI > -DI, and Volume >= 1.2x Vol SMA(20)
+    Stop Loss: Breakout 5m Candle Low or -10 pts (whichever is lower) | Trailing SL: at +26 pts moves SL to max(Entry+2, Peak-12) | Target: +30 pts
     """
     orb_30m_high = indicators.get("orb_30m_high")
     if not orb_30m_high or len(option_candles) < 3:
         return None
+    def _clean_body(bar):
+        body = float(bar["close"]) - float(bar["open"])
+        if body <= 0.0:
+            return False
+        upper_wick = max(0.0, float(bar["high"]) - max(float(bar["open"]), float(bar["close"])))
+        lower_wick = max(0.0, min(float(bar["open"]), float(bar["close"])) - float(bar["low"]))
+        return (upper_wick + lower_wick) <= (body + 1e-6)
     p_idx = len(option_candles) - 2
     b_idx = len(option_candles) - 3
     prev = option_candles[p_idx]
@@ -339,15 +355,23 @@ def evaluate_signal(option_candles, indicators, params):
         return adx_s[k] >= min_adx and pdi_s[k] > mdi_s[k] and vs > 0.0 and vv >= min_vol_mult * vs
     ok_now = _ok(p_idx)
     ok_prev = _ok(b_idx)
-    price_now = prev["close"] > orb_30m_high
-    price_prev = before_hhmm >= "09:45" and before_prev["close"] > orb_30m_high
-    if price_now and ok_now and not (price_prev and ok_prev):
+    cand_now = prev["close"] > orb_30m_high and _clean_body(prev)
+    cand_prev = before_hhmm >= "09:45" and before_prev["close"] > orb_30m_high and _clean_body(before_prev)
+    if cand_now and ok_now and not (cand_prev and ok_prev):
         tag = "Pref >=25" if adx_s[p_idx] >= pref_adx else "Min >=20"
         v_ratio = float(prev.get("volume") or 0.0) / max(1.0, float(vsma_s[p_idx]))
+        sl_low = round(max(0.05, float(prev["low"])), 2)
+        raw_cap = float((params or {}).get("sl_pts") or 0.0)
+        sl_cap = raw_cap if raw_cap > 0 else 10.0
+        ref_entry = float(option_candles[-1].get("open") or prev["close"])
+        sl_px = sl_low if 0.0 < (ref_entry - sl_low) <= sl_cap else round(max(0.05, ref_entry - sl_cap), 2)
         return {
             "side": "BUY",
             "entry_at": "open",
-            "reason": f"5m close ({prev['close']:.2f}) > 30m High ({orb_30m_high:.2f}) · ADX {adx_s[p_idx]:.1f} [{tag}] (+DI {pdi_s[p_idx]:.1f} > -DI {mdi_s[p_idx]:.1f}) · Vol {v_ratio:.1f}x · SL -20 -> +30 TGT",
+            "sl_price": sl_px,
+            "sl_candle_low": sl_low,
+            "sl_mode": "CANDLE_LOW_OR_PTS",
+            "reason": f"5m close ({prev['close']:.2f}) > 30m High ({orb_30m_high:.2f}) · clean body · ADX {adx_s[p_idx]:.1f} [{tag}] (+DI {pdi_s[p_idx]:.1f} > -DI {mdi_s[p_idx]:.1f}) · Vol {v_ratio:.1f}x · SL {sl_px:.2f} -> +30 TGT",
         }
     return None
 ''',
@@ -833,6 +857,14 @@ def now_ist_time() -> str:
     return now_ist().strftime("%H:%M:%S")
 
 
+def next_daily_reset_ist(now_dt: datetime | None = None) -> datetime:
+    cur = now_dt or now_ist()
+    reset = cur.replace(hour=6, minute=0, second=0, microsecond=0)
+    if cur >= reset:
+        reset = reset + timedelta(days=1)
+    return reset
+
+
 _DB_LOCK = threading.RLock()
 _LAST_RECOVER_TS = 0.0
 
@@ -880,7 +912,7 @@ def get_conn() -> sqlite3.Connection:
         raise
 
 
-def recover_if_corrupt(exc: Exception) -> bool:
+def recover_if_corrupt(exc: Exception, force: bool = False) -> bool:
     global _LAST_RECOVER_TS
     if not is_corrupt_db_error(exc):
         return False
@@ -906,7 +938,7 @@ def recover_if_corrupt(exc: Exception) -> bool:
         except sqlite3.DatabaseError:
             pass
 
-        if (now_ts - _LAST_RECOVER_TS) < 2.0:
+        if not force and (now_ts - _LAST_RECOVER_TS) < 2.0:
             return True
         _LAST_RECOVER_TS = now_ts
 
@@ -915,9 +947,13 @@ def recover_if_corrupt(exc: Exception) -> bool:
         try:
             old_conn = sqlite3.connect(DB_PATH, timeout=5.0, check_same_thread=False)
             old_conn.row_factory = sqlite3.Row
-            for tbl in ("users", "broker_connections", "strategies", "positions", "orders", "schedules"):
+            for tbl in ("users", "broker_connections", "strategies", "positions", "orders", "schedules", "deleted_strategies", "logs"):
                 try:
-                    salvaged[tbl] = [dict(r) for r in old_conn.execute(f"SELECT * FROM {tbl}").fetchall()]
+                    q = f"SELECT * FROM {tbl}" + (" ORDER BY id DESC LIMIT 5000" if tbl == "logs" else "")
+                    rows = [dict(r) for r in old_conn.execute(q).fetchall()]
+                    if tbl == "logs":
+                        rows.reverse()
+                    salvaged[tbl] = rows
                 except Exception:
                     pass
             old_conn.close()
@@ -930,7 +966,7 @@ def recover_if_corrupt(exc: Exception) -> bool:
         if salvaged.get("users"):
             new_conn = _open_conn()
             try:
-                for tbl in ("users", "broker_connections", "strategies", "positions", "orders", "schedules"):
+                for tbl in ("users", "broker_connections", "strategies", "positions", "orders", "schedules", "deleted_strategies", "logs"):
                     rows = salvaged.get(tbl) or []
                     if not rows:
                         continue
@@ -1139,6 +1175,7 @@ def _init_db_once() -> None:
                 """
             )
             _migrate_strategies_schema_and_defaults(conn)
+            prune_storage(conn)
             conn.commit()
         finally:
             conn.close()
@@ -1150,8 +1187,9 @@ def init_db() -> None:
             _init_db_once()
         except sqlite3.DatabaseError as exc:
             if is_corrupt_db_error(exc):
-                _quarantine_corrupt_db()
-                _init_db_once()
+                if not recover_if_corrupt(exc, force=True):
+                    _quarantine_corrupt_db()
+                    _init_db_once()
             else:
                 raise
 
@@ -1512,6 +1550,178 @@ def _migrate_strategies_schema_and_defaults(conn: sqlite3.Connection) -> None:
             (ts,),
         )
 
+    sec_mig = conn.execute(
+        "SELECT 1 FROM schema_migrations WHERE name = 'daily_manual_login_and_broker_2fa_v1'"
+    ).fetchone()
+    if not sec_mig:
+        next_reset_iso = next_daily_reset_ist().isoformat()
+        conn.execute(
+            "UPDATE broker_connections SET totp_secret = ''",
+        )
+        conn.execute(
+            "UPDATE sessions SET expires_at = ? WHERE expires_at > ?",
+            (next_reset_iso, next_reset_iso),
+        )
+        conn.execute(
+            "INSERT OR IGNORE INTO schema_migrations (name, applied_at) VALUES ('daily_manual_login_and_broker_2fa_v1', ?)",
+            (ts,),
+        )
+
+    # Restore orphaned history from auto-created 1-click profile (trader@gammadesk.in)
+    # when user transitions to a personal Email + Password account.
+    adopt_mig = conn.execute(
+        "SELECT 1 FROM schema_migrations WHERE name = 'adopt_legacy_trader_desk_history_v1'"
+    ).fetchone()
+    if not adopt_mig:
+        legacy_u = conn.execute(
+            "SELECT id FROM users WHERE email = 'trader@gammadesk.in' AND full_name = 'Trader Desk'"
+        ).fetchone()
+        real_users = conn.execute(
+            """
+            SELECT id, email FROM users
+            WHERE email != 'trader@gammadesk.in'
+              AND email NOT LIKE '%verify%'
+              AND email NOT LIKE '%diag_%'
+              AND email NOT LIKE '%@example.com'
+            ORDER BY id ASC
+            """
+        ).fetchall()
+        if legacy_u and len(real_users) == 1:
+            old_uid = int(legacy_u["id"])
+            new_uid = int(real_users[0]["id"])
+            today_ymd = now_ist().strftime("%Y-%m-%d")
+            old_hist_cnt = int(
+                conn.execute(
+                    "SELECT COUNT(*) FROM positions WHERE user_id = ? AND session_date < ?",
+                    (old_uid, today_ymd),
+                ).fetchone()[0]
+                or 0
+            )
+            new_hist_cnt = int(
+                conn.execute(
+                    "SELECT COUNT(*) FROM positions WHERE user_id = ? AND session_date < ?",
+                    (new_uid, today_ymd),
+                ).fetchone()[0]
+                or 0
+            )
+            if old_hist_cnt > 0 and new_hist_cnt == 0:
+                existing_keys = {
+                    (
+                        str(r["session_date"] or ""),
+                        str(r["strategy_slug"] or ""),
+                        str(r["mode"] or ""),
+                        str(r["contract_symbol"] or ""),
+                        str(r["entry_time"] or ""),
+                    )
+                    for r in conn.execute(
+                        "SELECT session_date, strategy_slug, mode, contract_symbol, entry_time FROM positions WHERE user_id = ?",
+                        (new_uid,),
+                    ).fetchall()
+                }
+                for p in conn.execute("SELECT * FROM positions WHERE user_id = ?", (old_uid,)).fetchall():
+                    key = (
+                        str(p["session_date"] or ""),
+                        str(p["strategy_slug"] or ""),
+                        str(p["mode"] or ""),
+                        str(p["contract_symbol"] or ""),
+                        str(p["entry_time"] or ""),
+                    )
+                    if key in existing_keys:
+                        continue
+                    conn.execute(
+                        """
+                        INSERT INTO positions
+                        (user_id, strategy_slug, broker_code, mode, contract_symbol, index_symbol, strike,
+                         option_type, side, spread_group, qty, entry_price, target_price, sl_price, peak_ltp,
+                         ltp, entry_time, status, exit_price, exit_time, exit_reason, realized_pnl, charges,
+                         session_date, created_at)
+                        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                        """,
+                        (
+                            new_uid, p["strategy_slug"], p["broker_code"], p["mode"], p["contract_symbol"],
+                            p["index_symbol"], p["strike"], p["option_type"], p["side"], p["spread_group"],
+                            p["qty"], p["entry_price"], p["target_price"], p["sl_price"], p["peak_ltp"],
+                            p["ltp"], p["entry_time"], p["status"], p["exit_price"], p["exit_time"],
+                            p["exit_reason"], p["realized_pnl"], p["charges"], p["session_date"], p["created_at"],
+                        ),
+                    )
+                for o in conn.execute("SELECT * FROM orders WHERE user_id = ?", (old_uid,)).fetchall():
+                    conn.execute(
+                        """
+                        INSERT INTO orders
+                        (user_id, strategy_slug, broker_code, mode, contract_symbol, index_symbol, strike,
+                         option_type, side, order_type, qty, price, trigger_price, target_price, sl_price,
+                         status, broker_order_id, rejection_reason, created_at)
+                        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                        """,
+                        (
+                            new_uid, o["strategy_slug"], o["broker_code"], o["mode"], o["contract_symbol"],
+                            o["index_symbol"], o["strike"], o["option_type"], o["side"], o["order_type"],
+                            o["qty"], o["price"], o["trigger_price"], o["target_price"], o["sl_price"],
+                            o["status"], o["broker_order_id"], o["rejection_reason"], o["created_at"],
+                        ),
+                    )
+                for ob in conn.execute("SELECT * FROM broker_connections WHERE user_id = ?", (old_uid,)).fetchall():
+                    conn.execute(
+                        """
+                        UPDATE broker_connections
+                        SET client_id = CASE WHEN client_id = '' THEN ? ELSE client_id END,
+                            api_key = CASE WHEN api_key = '' THEN ? ELSE api_key END,
+                            api_secret = CASE WHEN api_secret = '' THEN ? ELSE api_secret END,
+                            password_pin = CASE WHEN password_pin = '' THEN ? ELSE password_pin END
+                        WHERE user_id = ? AND broker_code = ?
+                        """,
+                        (ob["client_id"], ob["api_key"], ob["api_secret"], ob["password_pin"], new_uid, ob["broker_code"]),
+                    )
+                add_log(conn, new_uid, "INFO", "system", f"Restored {old_hist_cnt} historical positions from legacy desk profile")
+        conn.execute(
+            "INSERT OR IGNORE INTO schema_migrations (name, applied_at) VALUES ('adopt_legacy_trader_desk_history_v1', ?)",
+            (ts,),
+        )
+
+    enc_mig = conn.execute(
+        "SELECT 1 FROM schema_migrations WHERE name = 'encrypt_broker_secrets_at_rest_v1'"
+    ).fetchone()
+    if not enc_mig:
+        for b_row in conn.execute("SELECT * FROM broker_connections").fetchall():
+            updates = {}
+            for col in BROKER_SECRET_FIELDS:
+                raw_val = str(b_row[col] or "")
+                if raw_val and not raw_val.startswith(_ENC_PREFIX):
+                    updates[col] = encrypt_secret(raw_val)
+            if updates:
+                set_clause = ", ".join(f"{c} = ?" for c in updates)
+                conn.execute(
+                    f"UPDATE broker_connections SET {set_clause} WHERE id = ?",
+                    (*updates.values(), b_row["id"]),
+                )
+        conn.execute(
+            "INSERT OR IGNORE INTO schema_migrations (name, applied_at) VALUES ('encrypt_broker_secrets_at_rest_v1', ?)",
+            (ts,),
+        )
+
+    orb30_sl_mig = conn.execute(
+        "SELECT 1 FROM schema_migrations WHERE name = 'orb30_candle_low_or_10_wick_filter_v1'"
+    ).fetchone()
+    if not orb30_sl_mig:
+        dflt_orb30 = {st["slug"]: st for st in DEFAULT_STRATEGIES if st["slug"] in ("orb_30m", "orb_30m_adx")}
+        for slug, dflt in dflt_orb30.items():
+            conn.execute(
+                """
+                UPDATE strategies
+                SET sl_pts = CASE WHEN sl_pts = 20.0 OR sl_pts <= 0 THEN 10.0 ELSE sl_pts END,
+                    description = ?,
+                    code_text = ?,
+                    updated_at = ?
+                WHERE slug = ?
+                """,
+                (dflt["description"], dflt["code_text"], ts, slug),
+            )
+        conn.execute(
+            "INSERT OR IGNORE INTO schema_migrations (name, applied_at) VALUES ('orb30_candle_low_or_10_wick_filter_v1', ?)",
+            (ts,),
+        )
+
 
 def _calc_roundtrip_charges_1lot(
     buy_price: float,
@@ -1656,6 +1866,109 @@ def _recalculate_previous_performance_1lot_1000cap(conn: sqlite3.Connection, ts:
             )
 
 
+_ENC_PREFIX = "enc:v1:"
+BROKER_SECRET_FIELDS = ("api_key", "api_secret", "password_pin", "access_token", "feed_token")
+
+
+def _get_secret_cipher_key() -> bytes:
+    env_key = str(os.environ.get("ALGODESK_MASTER_KEY") or "").strip()
+    if env_key:
+        return hashlib.sha256(env_key.encode("utf-8")).digest()
+    db_dir = os.path.dirname(os.path.abspath(DB_PATH))
+    os.makedirs(db_dir, exist_ok=True)
+    key_path = os.path.join(db_dir, ".algodesk_key")
+    if os.path.exists(key_path):
+        try:
+            with open(key_path, "r", encoding="utf-8") as fh:
+                raw = fh.read().strip()
+            if len(raw) == 64:
+                return bytes.fromhex(raw)
+            if raw:
+                return hashlib.sha256(raw.encode("utf-8")).digest()
+        except OSError:
+            pass
+    key_hex = secrets.token_hex(32)
+    try:
+        fd = os.open(key_path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+        with os.fdopen(fd, "w", encoding="utf-8") as fh:
+            fh.write(key_hex)
+        return bytes.fromhex(key_hex)
+    except FileExistsError:
+        try:
+            with open(key_path, "r", encoding="utf-8") as fh:
+                raw = fh.read().strip()
+            if len(raw) == 64:
+                return bytes.fromhex(raw)
+        except OSError:
+            pass
+    except OSError:
+        pass
+    return hashlib.sha256(key_hex.encode("utf-8")).digest()
+
+
+def _ctr_xor(key: bytes, nonce: bytes, data: bytes) -> bytes:
+    out = bytearray(len(data))
+    counter = 0
+    pos = 0
+    while pos < len(data):
+        block = hmac.new(key, nonce + counter.to_bytes(4, "big"), hashlib.sha256).digest()
+        chunk = data[pos : pos + len(block)]
+        for i, b in enumerate(chunk):
+            out[pos + i] = b ^ block[i]
+        pos += len(block)
+        counter += 1
+    return bytes(out)
+
+
+def encrypt_secret(plaintext: str | None) -> str:
+    txt = str(plaintext or "")
+    if not txt:
+        return ""
+    if txt.startswith(_ENC_PREFIX):
+        return txt
+    master = _get_secret_cipher_key()
+    k_enc = hmac.new(master, b"algodesk:enc:v1", hashlib.sha256).digest()
+    k_mac = hmac.new(master, b"algodesk:mac:v1", hashlib.sha256).digest()
+    nonce = secrets.token_bytes(16)
+    ct = _ctr_xor(k_enc, nonce, txt.encode("utf-8"))
+    tag = hmac.new(k_mac, b"v1" + nonce + ct, hashlib.sha256).digest()[:16]
+    return _ENC_PREFIX + base64.urlsafe_b64encode(nonce + tag + ct).decode("ascii")
+
+
+def decrypt_secret(value: str | None) -> str:
+    txt = str(value or "")
+    if not txt:
+        return ""
+    if not txt.startswith(_ENC_PREFIX):
+        return txt
+    try:
+        blob = base64.urlsafe_b64decode(txt[len(_ENC_PREFIX) :].encode("ascii"))
+        if len(blob) < 32:
+            return ""
+        nonce = blob[:16]
+        tag = blob[16:32]
+        ct = blob[32:]
+        master = _get_secret_cipher_key()
+        k_enc = hmac.new(master, b"algodesk:enc:v1", hashlib.sha256).digest()
+        k_mac = hmac.new(master, b"algodesk:mac:v1", hashlib.sha256).digest()
+        expected = hmac.new(k_mac, b"v1" + nonce + ct, hashlib.sha256).digest()[:16]
+        if not hmac.compare_digest(expected, tag):
+            return ""
+        return _ctr_xor(k_enc, nonce, ct).decode("utf-8")
+    except Exception:
+        return ""
+
+
+def decrypt_broker_row(row: sqlite3.Row | dict | None) -> dict | None:
+    if row is None:
+        return None
+    d = dict(row)
+    for col in BROKER_SECRET_FIELDS:
+        if col in d and d[col]:
+            d[col] = decrypt_secret(d[col])
+    return d
+
+
 def hash_password(password: str, salt_hex: str | None = None) -> tuple[str, str]:
     if salt_hex is None:
         salt_hex = secrets.token_hex(16)
@@ -1670,6 +1983,60 @@ def verify_password(password: str, expected_hash: str, salt_hex: str) -> bool:
 
 def hash_token(token: str) -> str:
     return hashlib.sha256(token.encode("utf-8")).hexdigest()
+
+
+def prune_storage(conn: sqlite3.Connection, *, force_vacuum: bool = False) -> dict:
+    """
+    Prevents unbounded day-by-day SQLite file growth by removing expired sessions,
+    stale candle caches, and aged operational logs while keeping all positions,
+    orders, users, strategies, schedules, and broker configs intact.
+    """
+    now_ts = time.time()
+    now_iso = now_ist_iso()
+    cur_cache = conn.execute(
+        "DELETE FROM historical_candles_cache WHERE updated_ts < ?",
+        (now_ts - 3 * 86400,),
+    )
+    cache_excess = conn.execute(
+        """
+        DELETE FROM historical_candles_cache
+        WHERE cache_key NOT IN (
+            SELECT cache_key FROM historical_candles_cache ORDER BY updated_ts DESC LIMIT 30
+        )
+        """
+    )
+    cur_sess = conn.execute("DELETE FROM sessions WHERE expires_at <= ?", (now_iso,))
+    log_cutoff = (now_ist() - timedelta(days=14)).isoformat()
+    cur_logs_age = conn.execute("DELETE FROM logs WHERE created_at < ?", (log_cutoff,))
+    cur_logs_cap = conn.execute(
+        """
+        DELETE FROM logs
+        WHERE id IN (
+            SELECT l.id FROM logs l
+            WHERE (
+                SELECT COUNT(*) FROM logs l2
+                WHERE l2.user_id = l.user_id AND l2.id > l.id
+            ) >= 1500
+        )
+        """
+    )
+    conn.commit()
+    try:
+        conn.execute("PRAGMA wal_checkpoint(TRUNCATE);")
+        if force_vacuum:
+            conn.execute("VACUUM;")
+        else:
+            fc = int((conn.execute("PRAGMA freelist_count;").fetchone() or [0])[0] or 0)
+            ps = int((conn.execute("PRAGMA page_size;").fetchone() or [4096])[0] or 4096)
+            if fc * ps >= 512 * 1024:
+                conn.execute("VACUUM;")
+    except Exception:
+        pass
+    return {
+        "cache_pruned": int((cur_cache.rowcount or 0) + (cache_excess.rowcount or 0)),
+        "sessions_pruned": int(cur_sess.rowcount or 0),
+        "logs_pruned": int((cur_logs_age.rowcount or 0) + (cur_logs_cap.rowcount or 0)),
+    }
 
 
 def add_log(conn: sqlite3.Connection, user_id: int, level: str, source: str, message: str) -> None:
@@ -1776,7 +2143,7 @@ def create_user(email: str, full_name: str, password: str) -> dict:
 def create_session_for_user(conn: sqlite3.Connection, user_id: int) -> str:
     token = secrets.token_urlsafe(32)
     t_hash = hash_token(token)
-    expires = (now_ist() + timedelta(days=30)).isoformat()
+    expires = next_daily_reset_ist().isoformat()
     conn.execute(
         "INSERT INTO sessions (token_hash, user_id, expires_at, created_at) VALUES (?, ?, ?, ?)",
         (t_hash, user_id, expires, now_ist_iso()),
@@ -1811,6 +2178,27 @@ def authenticate_user(email: str, password: str) -> dict:
         conn.close()
 
 
+def _user_activity_score(conn: sqlite3.Connection, u: sqlite3.Row) -> tuple[int, int, int]:
+    uid = int(u["id"])
+    pos_cnt = int(conn.execute("SELECT COUNT(*) FROM positions WHERE user_id = ?", (uid,)).fetchone()[0] or 0)
+    ord_cnt = int(conn.execute("SELECT COUNT(*) FROM orders WHERE user_id = ?", (uid,)).fetchone()[0] or 0)
+    sched_cnt = int(conn.execute("SELECT COUNT(*) FROM schedules WHERE user_id = ?", (uid,)).fetchone()[0] or 0)
+    brk_cnt = int(
+        conn.execute(
+            """
+            SELECT COUNT(*) FROM broker_connections
+            WHERE user_id = ?
+              AND (status = 'CONNECTED' OR client_id != '' OR api_key != '' OR access_token != '')
+            """,
+            (uid,),
+        ).fetchone()[0]
+        or 0
+    )
+    score = pos_cnt * 100 + ord_cnt * 50 + brk_cnt * 200 + sched_cnt * 20
+    is_non_default = 1 if str(u["email"] or "").lower() != "trader@gammadesk.in" else 0
+    return (score, is_non_default, uid)
+
+
 def quick_access_user(preferred_email: str = "") -> dict:
     """
     One-click resume for the active local desk profile so the trader does not have
@@ -1821,7 +2209,13 @@ def quick_access_user(preferred_email: str = "") -> dict:
     try:
         row = None
         if pref:
-            row = conn.execute("SELECT * FROM users WHERE email = ?", (pref,)).fetchone()
+            cand = conn.execute("SELECT * FROM users WHERE email = ?", (pref,)).fetchone()
+            if cand is not None:
+                # If the remembered email is only the empty fallback profile while another
+                # real profile holds actual trades or broker credentials, prefer the active profile.
+                cand_score = _user_activity_score(conn, cand)
+                if pref != "trader@gammadesk.in" or cand_score[0] > 0:
+                    row = cand
         if row is None:
             all_users = conn.execute("SELECT * FROM users ORDER BY id ASC").fetchall()
             # Prefer a real trader profile over automated verify/diag test accounts
@@ -1830,8 +2224,7 @@ def quick_access_user(preferred_email: str = "") -> dict:
                 if not any(tag in u["email"] for tag in ("verify", "diag_", "trader_v", "@example.com"))
             ]
             if real_users:
-                # Pick latest real user with non-default or most recent activity, preferring id > 1 if seeded
-                row = real_users[-1]
+                row = max(real_users, key=lambda u: _user_activity_score(conn, u))
             elif all_users:
                 row = all_users[0]
 
@@ -1934,7 +2327,14 @@ def get_user_by_token(token: str) -> dict | None:
         ).fetchone()
         if not row:
             return None
-        if row["expires_at"] < now_ist_iso():
+        try:
+            exp_dt = datetime.fromisoformat(str(row["expires_at"]))
+            if exp_dt.tzinfo is None:
+                exp_dt = exp_dt.replace(tzinfo=IST)
+            expired = exp_dt <= now_ist()
+        except Exception:
+            expired = str(row["expires_at"]) <= now_ist_iso()
+        if expired:
             conn.execute("DELETE FROM sessions WHERE token_hash = ?", (t_hash,))
             conn.commit()
             return None
@@ -1945,6 +2345,7 @@ def get_user_by_token(token: str) -> dict | None:
             "paper_capital": row["paper_capital"],
             "auto_engine_enabled": bool(row["auto_engine_enabled"]),
             "created_at": row["created_at"],
+            "session_expires_at": row["expires_at"],
         }
     finally:
         conn.close()

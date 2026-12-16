@@ -79,16 +79,29 @@ test('strike depth (ATM=0, ITM1..3) helpers map values correctly', () => {
   assert.equal(withItmDepth(undefined, 'nifty_breakout_bot', 3), 'ITM3_930');
 });
 
-test('patchStrategyList updates targeted strategy strike_mode and mode immutably without reordering', () => {
+test('patchStrategyList updates targeted strategy fields immutably without reordering', () => {
   const sample = [
-    { slug: 'orb_30m', name: 'ORB 30M', mode: 'PAPER', strike_mode: 'ATM_915' },
-    { slug: 'pdh_pdl_retest_5m', name: 'PDH/PDL Retest', mode: 'PAUSED', strike_mode: 'ATM_915' },
+    { slug: 'orb_30m', name: 'ORB 30M', mode: 'PAPER', strike_mode: 'ATM_915', lots: 1, target_pts: 30, sl_pts: 20 },
+    { slug: 'pdh_pdl_retest_5m', name: 'PDH/PDL Retest', mode: 'PAUSED', strike_mode: 'ATM_915', lots: 1 },
   ] as StrategyRecord[];
 
-  const updated = patchStrategyList(sample, 'pdh_pdl_retest_5m', { strike_mode: 'ITM2_915' });
+  const updated = patchStrategyList(sample, 'pdh_pdl_retest_5m', {
+    strike_mode: 'ITM2_915',
+    lots: 3,
+    target_pts: 40,
+    sl_pts: 12,
+    force_exit_time: '15:05',
+    no_trade_start: '',
+    no_trade_end: '',
+    max_daily_loss: 2000,
+  });
   assert.equal(updated.length, 2);
   assert.equal(updated[0].strike_mode, 'ATM_915');
   assert.equal(updated[1].strike_mode, 'ITM2_915');
+  assert.equal(updated[1].lots, 3);
+  assert.equal(updated[1].target_pts, 40);
+  assert.equal(updated[1].force_exit_time, '15:05');
+  assert.equal(updated[1].max_daily_loss, 2000);
   assert.equal(sample[1].strike_mode, 'ATM_915');
 });
 

@@ -3,6 +3,10 @@ dist
 .git
 .gitignore
 .playwright-cli
+__pycache__
+backend/__pycache__
+.pytest_cache
+public/assets/aistudio
 data/*.db*
 backend/*.db*
 *.log

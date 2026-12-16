@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
-import { apiRequest, getStoredToken, setStoredToken } from './api/client';
+import { apiRequest, getStoredToken, onUnauthorized, setStoredToken } from './api/client';
 import { BrokerConnection, DashboardResponse, FeedStatus, MarketSnapshot, NavRoute, UserProfile } from './types/trading';
 import { AuthScreen } from './components/AuthScreen';
 import { Sidebar } from './components/Sidebar';
@@ -43,6 +43,7 @@ export default function App() {
   const [killModalOpen, setKillModalOpen] = useState(false);
   const [killing, setKilling] = useState(false);
   const [killWarning, setKillWarning] = useState('');
+  const [sessionNotice, setSessionNotice] = useState('');
   const openPosSigRef = useRef<string | null>(null);
 
   const loadWorkspace = useCallback(async () => {
@@ -88,6 +89,15 @@ export default function App() {
         setUser(null);
       })
       .finally(() => setAuthChecking(false));
+  }, []);
+
+  useEffect(() => {
+    return onUnauthorized(() => {
+      setUser(null);
+      setDashboard(null);
+      setBrokers([]);
+      setSessionNotice('Your daily session expired or was signed out. Enter your Email ID and Password manually to continue.');
+    });
   }, []);
 
   useEffect(() => {
@@ -209,7 +219,9 @@ export default function App() {
   if (!user) {
     return (
       <AuthScreen
+        notice={sessionNotice}
         onAuthenticated={(u) => {
+          setSessionNotice('');
           setUser(u);
         }}
       />
@@ -305,6 +317,7 @@ export default function App() {
                 <SchedulesPage
                   strategies={dashboard.strategies}
                   onNavigateStrategies={() => setRoute('strategies')}
+                  onNavigateBrokers={() => setRoute('brokers')}
                   onRefreshParent={loadWorkspace}
                 />
               )}

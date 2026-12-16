@@ -62,7 +62,7 @@ export function formatScheduleScope(
   strategies: StrategyRecord[]
 ): string {
   const parts: string[] = [];
-  parts.push(schedule.auto_daily_login ? 'Auto Broker Login' : 'No Login Refresh');
+  parts.push(schedule.auto_daily_login ? '2-Step Gate Required' : 'Manual 2-Step Check');
 
   if (schedule.deploy_mode === 'LOGIN_ONLY') {
     parts.push('Login Only');

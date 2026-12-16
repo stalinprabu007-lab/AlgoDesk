@@ -90,12 +90,12 @@ export const BacktestPage: React.FC<BacktestPageProps> = ({ strategies, initialS
     const reqSeq = ++requestSeqRef.current;
     setRunning(true);
     setError('');
-    const tPts = overrideTarget ?? activeStrategy?.target_pts ?? targetPts;
-    const sPts = overrideSl ?? activeStrategy?.sl_pts ?? slPts;
-    const lts = overrideLots ?? activeStrategy?.lots ?? lots;
+    const tPts = overrideTarget ?? targetPts;
+    const sPts = overrideSl ?? slPts;
+    const lts = overrideLots ?? lots;
     const depth = overrideItm ?? itmDepth;
     const activePeriod = overridePeriod ?? period;
-    const activeTf = overrideTimeframe ?? activeStrategy?.timeframe ?? timeframe;
+    const activeTf = overrideTimeframe ?? timeframe;
     try {
       const res = await apiRequest<BacktestResult>('/api/backtest', {
         method: 'POST',
@@ -359,30 +359,29 @@ export const BacktestPage: React.FC<BacktestPageProps> = ({ strategies, initialS
             />
           </div>
 
-          {!isOrb30m || slPts > 0 ? (
-            <div>
-              <div className="mb-1 flex items-center justify-between font-mono text-[11px]">
-                <span className="font-sans uppercase tracking-wider text-slate-500 dark:text-slate-400">Stop-Loss</span>
-                <span className="font-semibold text-rose-600 dark:text-rose-400">
-                  {isPlaybook5m && slPts <= 0 ? `Swing Low + ${getPlaybookTrailBadge(selectedSlug)}` : `-${slPts} pts`}
-                </span>
-              </div>
-              <input
-                type="range"
-                min={isPlaybook5m ? 0 : 4}
-                max={40}
-                step={1}
-                value={slPts}
-                onChange={(e) => setSlPts(Number(e.target.value))}
-                className="w-full accent-violet-500 dark:accent-violet-400"
-              />
+          <div>
+            <div className="mb-1 flex items-center justify-between font-mono text-[11px]">
+              <span className="font-sans uppercase tracking-wider text-slate-500 dark:text-slate-400">
+                {isOrb30m ? 'Max Stop-Loss Cap' : 'Stop-Loss'}
+              </span>
+              <span className="font-semibold text-rose-600 dark:text-rose-400">
+                {isPlaybook5m && slPts <= 0
+                  ? `Swing Low + ${getPlaybookTrailBadge(selectedSlug)}`
+                  : isOrb30m
+                  ? `Low or -${slPts > 0 ? slPts : 10} pts`
+                  : `-${slPts} pts`}
+              </span>
             </div>
-          ) : (
-            <div className="flex items-center justify-between rounded-lg border border-violet-500/15 bg-slate-100/85 dark:border-violet-300/15 dark:bg-[#100D1B]/70 px-2.5 py-2 font-mono text-[11px]">
-              <span className="font-sans uppercase tracking-wider text-slate-500 dark:text-slate-400">Stop-Loss</span>
-              <span className="font-semibold text-rose-600 dark:text-rose-400">Breakout Low + Trail</span>
-            </div>
-          )}
+            <input
+              type="range"
+              min={isPlaybook5m ? 0 : 4}
+              max={40}
+              step={1}
+              value={isOrb30m && slPts <= 0 ? 10 : slPts}
+              onChange={(e) => setSlPts(Number(e.target.value))}
+              className="w-full accent-violet-500 dark:accent-violet-400"
+            />
+          </div>
 
           {activeStrategy && (
             <div className="rounded-lg border border-violet-500/15 bg-slate-100/85 dark:border-violet-300/15 dark:bg-[#100D1B]/70 p-2.5">
@@ -395,8 +394,8 @@ export const BacktestPage: React.FC<BacktestPageProps> = ({ strategies, initialS
                 <span>
                   {isPlaybook5m
                     ? `${targetPts > 0 ? `TGT +${targetPts}` : getPlaybookRLabel(selectedSlug)} / ${slPts > 0 ? `SL -${slPts}` : 'Swing'} · ${getPlaybookTrailBadge(selectedSlug)}`
-                    : isOrb30m && slPts <= 0
-                    ? `TGT +${targetPts} / B/O Low · Trail`
+                    : isOrb30m
+                    ? `TGT +${targetPts} / Low|-${slPts > 0 ? slPts : 10} · Trail`
                     : trailingSlLabel
                     ? `TGT +${targetPts} / SL -${slPts} · Trail`
                     : `TGT +${targetPts} / SL -${slPts} pts`}{' '}
@@ -419,11 +418,11 @@ export const BacktestPage: React.FC<BacktestPageProps> = ({ strategies, initialS
                   {isOrb30m && (
                     <div className="rounded border border-violet-500/25 bg-violet-500/10 p-2 text-slate-700 dark:border-violet-400/20 dark:text-slate-300 leading-relaxed">
                       <span className="font-semibold text-violet-700 dark:text-violet-300">
-                        ORB_30M{isAdxFiltered ? ' + ADX' : ''} + Trailing SL:
+                        ORB_30M{isAdxFiltered ? ' + ADX' : ''} + Clean-Body + Trailing SL:
                       </span>{' '}
-                      Marks 1st 30m high (09:15–09:45). On {timeframe || '5m'} close above (&gt;= 09:45)
-                      {isAdxFiltered ? ' with ADX(4,14) ≥ 20 (Preferred ≥ 25), +DI > -DI & Vol ≥ 1.2x SMA(20)' : ''}, enters next open with{' '}
-                      {slPts > 0 ? `-${slPts} pts SL` : 'initial SL at breakout low'}, +{targetPts} pts Target, and Trailing SL (+
+                      Marks 1st 30m high (09:15–09:45). On green {timeframe || '5m'} close above (&gt;= 09:45) with small wick (total wick &le; body)
+                      {isAdxFiltered ? ', ADX(4,14) ≥ 20 (Preferred ≥ 25), +DI > -DI & Vol ≥ 1.2x SMA(20)' : ''}, enters next open with initial SL at{' '}
+                      breakout candle low or -{slPts > 0 ? slPts : 10} pts (whichever is lower), +{targetPts} pts Target, and Trailing SL (+
                       {Math.max(14, Number((targetPts * (26 / 30)).toFixed(1)))} pts gain locks max(Entry+2, Peak-
                       {Math.max(8, Number((targetPts * 0.4).toFixed(1)))})).
                     </div>

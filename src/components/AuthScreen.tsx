@@ -1,45 +1,27 @@
 import React, { useState } from 'react';
 import { Zap, Lock, Mail, User, ArrowRight, ShieldCheck, Eye, EyeOff, KeyRound } from 'lucide-react';
-import { apiRequest, getRememberedEmail, setRememberedEmail, setStoredToken } from '../api/client';
+import { apiRequest, setStoredToken } from '../api/client';
 import { UserProfile } from '../types/trading';
 import { ThemeToggle } from './ThemeToggle';
 
 interface AuthScreenProps {
+  notice?: string;
   onAuthenticated: (user: UserProfile) => void;
 }
 
-export const AuthScreen: React.FC<AuthScreenProps> = ({ onAuthenticated }) => {
+export const AuthScreen: React.FC<AuthScreenProps> = ({ notice, onAuthenticated }) => {
   const [mode, setMode] = useState<'login' | 'register' | 'reset'>('login');
-  const [email, setEmail] = useState(() => getRememberedEmail());
+  const [email, setEmail] = useState('');
   const [fullName, setFullName] = useState('');
   const [password, setPassword] = useState('');
   const [showPassword, setShowPassword] = useState(false);
   const [error, setError] = useState('');
   const [loading, setLoading] = useState(false);
-  const [quickLoading, setQuickLoading] = useState(false);
 
   const completeAuth = (res: { user: UserProfile; token: string }) => {
     setStoredToken(res.token);
-    if (res.user?.email) {
-      setRememberedEmail(res.user.email);
-    }
+    setPassword('');
     onAuthenticated(res.user);
-  };
-
-  const handleQuickEnter = async () => {
-    setError('');
-    setQuickLoading(true);
-    try {
-      const res = await apiRequest<{ user: UserProfile; token: string }>('/api/auth/quick-access', {
-        method: 'POST',
-        body: JSON.stringify({ email: email.trim() }),
-      });
-      completeAuth(res);
-    } catch (err) {
-      setError(err instanceof Error ? err.message : 'Unable to resume trading desk');
-    } finally {
-      setQuickLoading(false);
-    }
   };
 
   const handleSubmit = async (e: React.FormEvent) => {
@@ -90,7 +72,7 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({ onAuthenticated }) => {
       </div>
 
       <div className="glass-panel w-full max-w-md rounded-2xl p-8">
-        <div className="mb-6 flex items-center gap-3.5">
+        <div className="mb-5 flex items-center gap-3.5">
           <div className="mint-gloss-btn flex h-10 w-10 items-center justify-center rounded-xl">
             <Zap className="h-5 w-5 fill-current" />
           </div>
@@ -100,22 +82,21 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({ onAuthenticated }) => {
           </div>
         </div>
 
-        {/* 1-Click Quick Enter Desk */}
-        <button
-          type="button"
-          onClick={handleQuickEnter}
-          disabled={quickLoading || loading}
-          className="mb-5 flex w-full items-center justify-center gap-2 rounded-xl border border-violet-500/40 dark:border-violet-400/40 bg-gradient-to-r from-violet-500/15 via-fuchsia-500/12 to-pink-500/12 dark:from-violet-500/20 dark:via-fuchsia-500/14 dark:to-pink-500/14 px-4 py-2.5 text-xs font-semibold text-violet-700 dark:text-violet-200 shadow-[inset_0_1px_0_rgba(255,255,255,0.65)] dark:shadow-[inset_0_1px_0_rgba(255,255,255,0.12)] transition-all hover:from-violet-500/24 hover:to-pink-500/20 disabled:opacity-50"
-        >
-          <Zap className="h-3.5 w-3.5 text-violet-600 dark:text-violet-300" />
-          <span>{quickLoading ? 'Opening Desk…' : '1-Click Open Trading Desk'}</span>
-        </button>
-
-        <div className="mb-5 flex items-center gap-3 text-[11px] text-slate-500 dark:text-slate-400">
-          <div className="h-px flex-1 bg-slate-300 dark:bg-violet-300/15" />
-          <span>or sign in with email</span>
-          <div className="h-px flex-1 bg-slate-300 dark:bg-violet-300/15" />
+        <div className="mb-5 rounded-xl border border-violet-500/30 bg-violet-500/10 px-3.5 py-2.5 text-xs text-violet-800 dark:border-violet-400/30 dark:bg-violet-400/10 dark:text-violet-200">
+          <div className="font-semibold">Step 1 of 2 · Daily Manual Security Sign-In</div>
+          <p className="mt-0.5 text-[11px] opacity-90">
+            Enter your Email ID &amp; Password manually each trading day (resets daily at 06:00 IST). Broker 2-step verification unlocks scheduled strategy deployment.
+          </p>
         </div>
+
+        {notice && (
+          <div
+            role="status"
+            className="mb-4 rounded-xl border border-amber-500/40 bg-amber-50 px-3 py-2 text-xs text-amber-800 dark:border-amber-400/35 dark:bg-amber-400/10 dark:text-amber-200"
+          >
+            {notice}
+          </div>
+        )}
 
         <div className="mb-5 grid grid-cols-2 gap-1 rounded-xl border border-violet-500/15 dark:border-violet-300/15 bg-slate-100/90 dark:bg-[#100D1B]/80 p-1">
           <button
@@ -148,7 +129,7 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({ onAuthenticated }) => {
           </button>
         </div>
 
-        <form onSubmit={handleSubmit} className="space-y-4" noValidate>
+        <form onSubmit={handleSubmit} className="space-y-4" noValidate autoComplete="off">
           {mode === 'register' && (
             <div>
               <label htmlFor="auth-fullname" className="mb-1.5 block text-xs font-medium text-slate-700 dark:text-slate-200">
@@ -159,9 +140,10 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({ onAuthenticated }) => {
                 <input
                   id="auth-fullname"
                   type="text"
+                  autoComplete="off"
                   value={fullName}
                   onChange={(e) => setFullName(e.target.value)}
-                  placeholder="Arjun Mehta"
+                  placeholder="Enter your name"
                   className="glass-input w-full rounded-xl py-2.5 pl-9 pr-3 text-sm text-slate-900 dark:text-white placeholder:text-slate-400 dark:placeholder:text-slate-500"
                 />
               </div>
@@ -170,17 +152,17 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({ onAuthenticated }) => {
 
           <div>
             <label htmlFor="auth-email" className="mb-1.5 block text-xs font-medium text-slate-700 dark:text-slate-200">
-              Email Address
+              Email ID
             </label>
             <div className="relative">
               <Mail className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-slate-400" />
               <input
                 id="auth-email"
                 type="email"
-                autoComplete="email"
+                autoComplete="off"
                 value={email}
                 onChange={(e) => setEmail(e.target.value)}
-                placeholder="trader@algodesk.in"
+                placeholder="Enter your registered email"
                 className="glass-input w-full rounded-xl py-2.5 pl-9 pr-3 text-sm text-slate-900 dark:text-white placeholder:text-slate-400 dark:placeholder:text-slate-500"
               />
             </div>
@@ -221,10 +203,10 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({ onAuthenticated }) => {
               <input
                 id="auth-password"
                 type={showPassword ? 'text' : 'password'}
-                autoComplete={mode === 'login' ? 'current-password' : 'new-password'}
+                autoComplete={mode === 'login' ? 'off' : 'new-password'}
                 value={password}
                 onChange={(e) => setPassword(e.target.value)}
-                placeholder="Minimum 6 characters"
+                placeholder="Enter password (min 6 chars)"
                 className="glass-input w-full rounded-xl py-2.5 pl-9 pr-10 text-sm text-slate-900 dark:text-white placeholder:text-slate-400 dark:placeholder:text-slate-500"
               />
               <button
@@ -243,7 +225,7 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({ onAuthenticated }) => {
               <p>{error}</p>
               {mode === 'login' && (
                 <p className="mt-1 text-[11px] text-slate-700 dark:text-slate-200">
-                  Tip: Use <span className="font-semibold text-violet-700 dark:text-violet-300">1-Click Open Trading Desk</span> above or click{' '}
+                  Need to reset? Click{' '}
                   <button
                     type="button"
                     onClick={() => {
@@ -254,7 +236,7 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({ onAuthenticated }) => {
                   >
                     Forgot password?
                   </button>{' '}
-                  instead of creating a new account.
+                  to restore access to your existing account.
                 </p>
               )}
             </div>
@@ -262,7 +244,7 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({ onAuthenticated }) => {
 
           <button
             type="submit"
-            disabled={loading || quickLoading}
+            disabled={loading}
             className="mint-gloss-btn flex w-full items-center justify-center gap-2 rounded-xl px-4 py-2.5 text-sm font-semibold disabled:opacity-50"
           >
             {mode === 'reset' && <KeyRound className="h-4 w-4" />}
@@ -282,7 +264,7 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({ onAuthenticated }) => {
         <div className="mt-6 flex items-start gap-2.5 border-t border-violet-500/15 dark:border-violet-300/15 pt-4 text-xs text-slate-600 dark:text-slate-300">
           <ShieldCheck className="mt-0.5 h-4 w-4 shrink-0 text-violet-600 dark:text-violet-300" />
           <p>
-            Sessions stay active for 30 days via secure cookies &amp; local storage. Use <span className="text-slate-900 dark:text-white font-medium">1-Click Open Trading Desk</span> anytime to resume your existing workspace without creating a new account.
+            For daily security, sessions expire automatically at <span className="font-medium text-slate-900 dark:text-white">06:00 IST</span>. Complete manual Broker 2-Step Verification after login to enable scheduled strategy deployment.
           </p>
         </div>
       </div>

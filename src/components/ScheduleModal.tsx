@@ -137,7 +137,7 @@ export const ScheduleModal: React.FC<ScheduleModalProps> = ({
               {editing ? 'Edit Schedule' : 'New Schedule'}
             </h2>
             <p className="mt-0.5 text-xs text-slate-500 dark:text-slate-400">
-              Runs daily broker login and deploys chosen strategies automatically at the set IST time, once per day.
+              Deploys chosen strategies automatically at the set IST time once today&apos;s manual 2-Step Broker Verification is complete.
             </p>
           </div>
           <button
@@ -296,9 +296,9 @@ export const ScheduleModal: React.FC<ScheduleModalProps> = ({
                 className="mt-0.5 h-4 w-4 rounded border-slate-300 dark:border-violet-300/30 accent-violet-500 dark:accent-violet-400"
               />
               <div>
-                <div className="text-xs font-semibold text-slate-900 dark:text-white">Run Daily Broker Login (TOTP / session check)</div>
+                <div className="text-xs font-semibold text-slate-900 dark:text-white">Require Today&apos;s 2-Step Broker Verification</div>
                 <div className="text-[11px] text-slate-500 dark:text-slate-400">
-                  Verifies or refreshes Angel One TOTP session before starting strategies. If TOTP fails and LIVE is selected, the schedule records Refused.
+                  Blocks strategy deployment until you manually complete today&apos;s daily 2-step broker verification on the Brokers page.
                 </div>
               </div>
             </label>
