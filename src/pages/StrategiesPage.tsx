@@ -16,6 +16,7 @@ import { StrategyRecord } from '../types/trading';
 import { formatINR, formatSignedINR } from '../utils/formatting';
 import {
   formatStrikeLabel,
+  formatTrailShort,
   getItmDepth,
   getPlaybookRLabel,
   getPlaybookTrailBadge,
@@ -81,9 +82,19 @@ export const StrategiesPage: React.FC<StrategiesPageProps> = ({
     lots: string;
     target_pts: string;
     sl_pts: string;
+    trail_trigger_pts: string;
+    trail_dist_pts: string;
     max_trades_per_day: string;
     max_daily_loss: string;
-  }>({ lots: '1', target_pts: '20', sl_pts: '10', max_trades_per_day: '2', max_daily_loss: '1000' });
+  }>({
+    lots: '1',
+    target_pts: '20',
+    sl_pts: '10',
+    trail_trigger_pts: '0',
+    trail_dist_pts: '0',
+    max_trades_per_day: '2',
+    max_daily_loss: '1000',
+  });
   const [savingEdit, setSavingEdit] = useState(false);
   const [deletingTarget, setDeletingTarget] = useState<StrategyRecord | null>(null);
   const [deletingBusy, setDeletingBusy] = useState(false);
@@ -96,6 +107,8 @@ export const StrategiesPage: React.FC<StrategiesPageProps> = ({
       lots: String(st.lots ?? 1),
       target_pts: String(st.target_pts ?? 20),
       sl_pts: String(st.sl_pts ?? 10),
+      trail_trigger_pts: String(st.trail_trigger_pts ?? 0),
+      trail_dist_pts: String(st.trail_dist_pts ?? 0),
       max_trades_per_day: String(Math.min(2, Math.max(1, st.max_trades_per_day ?? 2))),
       max_daily_loss: String(st.max_daily_loss ?? 1000),
     });
@@ -110,6 +123,8 @@ export const StrategiesPage: React.FC<StrategiesPageProps> = ({
   const [impLots, setImpLots] = useState(1);
   const [impTargetPts, setImpTargetPts] = useState(20);
   const [impSlPts, setImpSlPts] = useState(10);
+  const [impTrailTrigger, setImpTrailTrigger] = useState(0);
+  const [impTrailDist, setImpTrailDist] = useState(0);
   const [impExitTime, setImpExitTime] = useState('15:10');
   const [impMaxTrades, setImpMaxTrades] = useState(2);
   const [impNtzStart, setImpNtzStart] = useState('11:00');
@@ -309,6 +324,10 @@ export const StrategiesPage: React.FC<StrategiesPageProps> = ({
     const lotsVal = Math.max(1, Math.min(100, Math.round(Number(editNums.lots) || 1)));
     const targetVal = editNums.target_pts.trim() === '' ? 0 : Math.max(0, Number(editNums.target_pts) || 0);
     const slVal = editNums.sl_pts.trim() === '' ? 0 : Math.max(0, Number(editNums.sl_pts) || 0);
+    const trailTrigVal =
+      editNums.trail_trigger_pts.trim() === '' ? 0 : Math.max(0, Math.min(500, Number(editNums.trail_trigger_pts) || 0));
+    const trailDistVal =
+      editNums.trail_dist_pts.trim() === '' ? 0 : Math.max(0, Math.min(500, Number(editNums.trail_dist_pts) || 0));
     const maxTradesVal = Math.min(2, Math.max(1, Math.round(Number(editNums.max_trades_per_day) || 2)));
     const maxLossVal = Math.max(100, Number(editNums.max_daily_loss) || 1000);
     const cleanName = editing.name.trim() || editing.slug;
@@ -338,6 +357,8 @@ export const StrategiesPage: React.FC<StrategiesPageProps> = ({
           lots: lotsVal,
           target_pts: targetVal,
           sl_pts: slVal,
+          trail_trigger_pts: trailTrigVal,
+          trail_dist_pts: trailDistVal,
           apply_on: editing.apply_on || 'BOTH',
           strike_mode: editing.strike_mode || withItmDepth(undefined, slugEditing, 1),
           timeframe: editing.timeframe || '5m',
@@ -403,6 +424,8 @@ export const StrategiesPage: React.FC<StrategiesPageProps> = ({
           lots: impLots,
           target_pts: impTargetPts,
           sl_pts: impSlPts,
+          trail_trigger_pts: impTrailTrigger,
+          trail_dist_pts: impTrailDist,
           force_exit_time: normalizeTimeInput(impExitTime, '15:10') || '15:10',
           max_trades_per_day: impMaxTrades,
           no_trade_start: normalizeTimeInput(impNtzStart, ''),
@@ -414,6 +437,8 @@ export const StrategiesPage: React.FC<StrategiesPageProps> = ({
       setImportOpen(false);
       setImpFilename('');
       setImpName('');
+      setImpTrailTrigger(0);
+      setImpTrailDist(0);
       setFeedback({ type: 'ok', text: `Added strategy ${impFilename} in Paper mode.` });
       await loadStrategies();
       onRefreshParent();
@@ -469,11 +494,11 @@ export const StrategiesPage: React.FC<StrategiesPageProps> = ({
     indexFilter !== 'ANY' || tfFilter !== 'ANY' || applyFilter !== 'ANY' || setupFilter !== 'ANY';
 
   return (
-    <div className="space-y-3.5">
+    <div className="space-y-5">
       {/* Top Command Toolbar (Segmented Mode + State + Action) */}
-      <div className="flex flex-wrap items-center justify-between gap-2.5">
-        <div className="flex flex-wrap items-center gap-2">
-          <h1 className="mr-1 text-lg font-bold tracking-tight text-slate-900 dark:text-white">Trading Strategies</h1>
+      <div className="flex flex-wrap items-center justify-between gap-3">
+        <div className="flex flex-wrap items-center gap-2.5">
+          <h1 className="mr-1 text-xl font-bold tracking-tight text-slate-900 dark:text-white">Trading Strategies</h1>
 
           <div className="flex items-center gap-0.5 rounded-lg border border-violet-500/18 bg-violet-50/75 dark:border-violet-300/15 dark:bg-[#100D1B]/75 p-0.5 font-mono">
             {([
@@ -710,7 +735,7 @@ export const StrategiesPage: React.FC<StrategiesPageProps> = ({
           </button>
         </div>
       ) : (
-        <div className="grid grid-cols-1 gap-2.5 md:grid-cols-2 xl:grid-cols-4">
+        <div className="grid grid-cols-1 gap-4 md:grid-cols-2 xl:grid-cols-4">
           {filteredStrategies.map((st) => {
             const net = st.net_pnl || 0;
             const booked = st.booked_pnl ?? net;
@@ -741,213 +766,227 @@ export const StrategiesPage: React.FC<StrategiesPageProps> = ({
                 ? `Skip ${st.no_trade_start}–${st.no_trade_end}`
                 : 'No Skip';
             const dailyCap = st.max_daily_loss ?? 1000;
+            const trailBadge = formatTrailShort(st);
 
             return (
               <div
                 key={st.slug}
-                className="glass-panel flex min-w-0 flex-col justify-between rounded-xl p-2.5 transition-colors hover:border-violet-500/45 dark:hover:border-violet-400/35"
+                className="glass-panel flex min-w-0 flex-col justify-between rounded-xl p-4 transition-colors hover:border-violet-500/45 dark:hover:border-violet-400/35"
               >
                 <div>
-                  {/* Row 1: Index + Status + Paper / Live+Paper / Live */}
-                  <div className="flex flex-wrap items-center justify-between gap-1">
-                    <div className="flex items-center gap-1 font-mono text-[10px]">
-                      <span className="text-[10.5px] font-bold text-slate-800 dark:text-slate-200">{st.index_symbol}</span>
-                      <span
-                        className={`rounded px-1.5 py-0.5 text-[9.5px] font-bold tracking-wider ${
-                          isPaused
-                            ? 'bg-slate-200/85 text-slate-600 dark:bg-violet-950/60 dark:text-slate-300'
-                            : st.mode === 'LIVE_PAPER'
-                            ? 'bg-teal-500/15 text-teal-800 border border-teal-500/35 dark:bg-teal-500/20 dark:text-teal-200 dark:border-teal-400/35'
-                            : st.mode === 'LIVE'
-                            ? 'bg-emerald-500/15 text-emerald-700 border border-emerald-500/35 dark:bg-emerald-500/20 dark:text-emerald-300 dark:border-emerald-400/35'
-                            : 'bg-violet-500/15 text-violet-700 border border-violet-500/35 dark:bg-violet-500/20 dark:text-violet-300 dark:border-violet-400/35'
-                        }`}
-                      >
-                        {isPaused ? 'STOPPED' : st.mode === 'LIVE_PAPER' ? 'LIVE+PAPER' : 'RUNNING'}
-                      </span>
-                    </div>
-
-                    <div className="flex items-center gap-0.5 shrink-0 font-mono text-[9.5px]">
-                      <button
-                        type="button"
-                        aria-label={`Activate Paper for ${st.name}`}
-                        aria-pressed={st.mode === 'PAPER'}
-                        onClick={() => handleModeChange(st, 'PAPER')}
-                        title="Activate Paper trading for this strategy"
-                        className={`inline-flex items-center gap-0.5 rounded px-1.5 py-0.5 font-semibold transition-colors whitespace-nowrap ${
-                          st.mode === 'PAPER'
-                            ? 'border border-violet-500/50 bg-violet-500/15 text-violet-700 dark:border-violet-400/50 dark:bg-violet-500/25 dark:text-violet-200'
-                            : 'border border-violet-300/70 bg-white/85 text-slate-600 hover:border-violet-500/50 hover:text-violet-700 dark:border-violet-300/20 dark:bg-[#141022]/75 dark:text-slate-400 dark:hover:border-violet-400/40 dark:hover:text-violet-200'
-                        }`}
-                      >
-                        <Play className="h-2.5 w-2.5" />
-                        <span>Paper</span>
-                      </button>
-
-                      <button
-                        type="button"
-                        aria-label={`Activate Live + Paper for ${st.name}`}
-                        aria-pressed={st.mode === 'LIVE_PAPER'}
-                        onClick={() => handleModeChange(st, 'LIVE_PAPER')}
-                        title="Run LIVE broker orders and mirrored PAPER book simultaneously"
-                        className={`inline-flex items-center gap-0.5 rounded px-1.5 py-0.5 font-semibold transition-colors whitespace-nowrap ${
-                          st.mode === 'LIVE_PAPER'
-                            ? 'border border-teal-500/50 bg-teal-500/15 text-teal-800 dark:border-teal-400/50 dark:bg-teal-500/25 dark:text-teal-200'
-                            : 'border border-violet-300/70 bg-white/85 text-slate-600 hover:border-teal-500/45 hover:text-teal-700 dark:border-violet-300/20 dark:bg-[#141022]/75 dark:text-slate-400 dark:hover:border-teal-400/40 dark:hover:text-teal-200'
-                        }`}
-                      >
-                        <Play className="h-2.5 w-2.5" />
-                        <span>Live+Paper</span>
-                      </button>
-
-                      <button
-                        type="button"
-                        aria-label={`Activate Live for ${st.name}`}
-                        aria-pressed={st.mode === 'LIVE'}
-                        onClick={() => handleModeChange(st, 'LIVE')}
-                        title="Activate Live broker trading for this strategy"
-                        className={`inline-flex items-center gap-0.5 rounded px-1.5 py-0.5 font-semibold transition-colors whitespace-nowrap ${
-                          st.mode === 'LIVE'
-                            ? 'border border-emerald-500/50 bg-emerald-500/15 text-emerald-700 dark:border-emerald-400/50 dark:bg-emerald-500/25 dark:text-emerald-200'
-                            : 'border border-violet-300/70 bg-white/85 text-slate-600 hover:border-emerald-500/45 hover:text-emerald-700 dark:border-violet-300/20 dark:bg-[#141022]/75 dark:text-slate-400 dark:hover:border-emerald-400/35 dark:hover:text-emerald-200'
-                        }`}
-                      >
-                        <Play className="h-2.5 w-2.5" />
-                        <span>Live</span>
-                      </button>
-                    </div>
+                  {/* Row 1: Index + Status on top + Paper / Live+Paper / Live below cleanly */}
+                  <div className="flex items-center gap-2 font-mono text-[11px]">
+                    <span className="font-bold text-slate-800 dark:text-slate-200">{st.index_symbol}</span>
+                    <span
+                      className={`rounded px-1.5 py-0.5 text-[10px] font-bold tracking-wider ${
+                        isPaused
+                          ? 'bg-slate-200/85 text-slate-600 dark:bg-violet-950/60 dark:text-slate-300'
+                          : st.mode === 'LIVE_PAPER'
+                          ? 'bg-teal-500/15 text-teal-800 border border-teal-500/35 dark:bg-teal-500/20 dark:text-teal-200 dark:border-teal-400/35'
+                          : st.mode === 'LIVE'
+                          ? 'bg-emerald-500/15 text-emerald-700 border border-emerald-500/35 dark:bg-emerald-500/20 dark:text-emerald-300 dark:border-emerald-400/35'
+                          : 'bg-violet-500/15 text-violet-700 border border-violet-500/35 dark:bg-violet-500/20 dark:text-violet-300 dark:border-violet-400/35'
+                      }`}
+                    >
+                      {isPaused ? 'STOPPED' : st.mode === 'LIVE_PAPER' ? 'LIVE+PAPER' : 'RUNNING'}
+                    </span>
                   </div>
 
-                  {/* Row 2: Title + Inline Strike Selector + Live Edited Spec Strip */}
-                  <div className="mt-1.5">
-                    <div className="flex items-center justify-between gap-1.5">
-                      <h2 className="truncate text-[13px] font-bold tracking-tight text-slate-900 dark:text-white" title={st.name}>
-                        {st.name}
-                      </h2>
+                  <div className="mt-2 flex flex-wrap items-center gap-1.5 font-mono text-[10.5px]">
+                    <button
+                      type="button"
+                      aria-label={`Activate Paper for ${st.name}`}
+                      aria-pressed={st.mode === 'PAPER'}
+                      onClick={() => handleModeChange(st, 'PAPER')}
+                      title="Activate Paper trading for this strategy"
+                      className={`inline-flex items-center gap-1 rounded px-2 py-1 font-semibold transition-colors whitespace-nowrap ${
+                        st.mode === 'PAPER'
+                          ? 'border border-violet-500/50 bg-violet-500/15 text-violet-700 dark:border-violet-400/50 dark:bg-violet-500/25 dark:text-violet-200'
+                          : 'border border-violet-300/70 bg-white/85 text-slate-600 hover:border-violet-500/50 hover:text-violet-700 dark:border-violet-300/20 dark:bg-[#141022]/75 dark:text-slate-400 dark:hover:border-violet-400/40 dark:hover:text-violet-200'
+                      }`}
+                    >
+                      <Play className="h-3 w-3" />
+                      <span>Paper</span>
+                    </button>
+
+                    <button
+                      type="button"
+                      aria-label={`Activate Live + Paper for ${st.name}`}
+                      aria-pressed={st.mode === 'LIVE_PAPER'}
+                      onClick={() => handleModeChange(st, 'LIVE_PAPER')}
+                      title="Run LIVE broker orders and mirrored PAPER book simultaneously"
+                      className={`inline-flex items-center gap-1 rounded px-2 py-1 font-semibold transition-colors whitespace-nowrap ${
+                        st.mode === 'LIVE_PAPER'
+                          ? 'border border-teal-500/50 bg-teal-500/15 text-teal-800 dark:border-teal-400/50 dark:bg-teal-500/25 dark:text-teal-200'
+                          : 'border border-violet-300/70 bg-white/85 text-slate-600 hover:border-teal-500/45 hover:text-teal-700 dark:border-violet-300/20 dark:bg-[#141022]/75 dark:text-slate-400 dark:hover:border-teal-400/40 dark:hover:text-teal-200'
+                      }`}
+                    >
+                      <Play className="h-3 w-3" />
+                      <span>Live+Paper</span>
+                    </button>
+
+                    <button
+                      type="button"
+                      aria-label={`Activate Live for ${st.name}`}
+                      aria-pressed={st.mode === 'LIVE'}
+                      onClick={() => handleModeChange(st, 'LIVE')}
+                      title="Activate Live broker trading for this strategy"
+                      className={`inline-flex items-center gap-1 rounded px-2 py-1 font-semibold transition-colors whitespace-nowrap ${
+                        st.mode === 'LIVE'
+                          ? 'border border-emerald-500/50 bg-emerald-500/15 text-emerald-700 dark:border-emerald-400/50 dark:bg-emerald-500/25 dark:text-emerald-200'
+                          : 'border border-violet-300/70 bg-white/85 text-slate-600 hover:border-emerald-500/45 hover:text-emerald-700 dark:border-violet-300/20 dark:bg-[#141022]/75 dark:text-slate-400 dark:hover:border-emerald-400/35 dark:hover:text-emerald-200'
+                      }`}
+                    >
+                      <Play className="h-3 w-3" />
+                      <span>Live</span>
+                    </button>
+                  </div>
+
+                  {/* Row 2: Title + Inline Strike Selector + Readable Live Specs */}
+                  <div className="mt-2.5">
+                    <h2 className="text-base font-bold tracking-tight text-slate-900 dark:text-white leading-snug" title={st.name}>
+                      {st.name}
+                    </h2>
+
+                    <div className="mt-1.5 flex flex-wrap items-center gap-1.5 font-mono text-xs text-slate-600 dark:text-slate-300 tabular-nums">
                       <select
                         aria-label={`Strike depth for ${st.name}`}
                         value={itmDepth}
                         onChange={(e) => handleStrikeDepthChange(st, Number(e.target.value) as ItmDepth)}
                         title="Select option strike depth (ATM, ITM1, ITM2, ITM3)"
-                        className="shrink-0 cursor-pointer rounded border border-violet-500/30 bg-violet-50/90 px-1 py-0.5 font-mono text-[9.5px] font-semibold text-violet-700 hover:border-violet-500/55 focus:border-violet-500/60 focus:outline-none dark:border-violet-300/20 dark:bg-[#141022]/75 dark:text-violet-300 dark:hover:border-violet-400/45 dark:focus:border-violet-400/50"
+                        className="cursor-pointer rounded border border-violet-500/30 bg-violet-50/90 px-1.5 py-0.5 font-mono text-[11px] font-semibold text-violet-700 hover:border-violet-500/55 focus:border-violet-500/60 focus:outline-none dark:border-violet-300/20 dark:bg-[#141022]/75 dark:text-violet-300 dark:hover:border-violet-400/45 dark:focus:border-violet-400/50"
                       >
                         <option value={0} className="bg-white text-[#18132B] dark:bg-[#141022] dark:text-white">ATM</option>
                         <option value={1} className="bg-white text-[#18132B] dark:bg-[#141022] dark:text-white">ITM1</option>
                         <option value={2} className="bg-white text-[#18132B] dark:bg-[#141022] dark:text-white">ITM2</option>
                         <option value={3} className="bg-white text-[#18132B] dark:bg-[#141022] dark:text-white">ITM3</option>
                       </select>
+
+                      <span>
+                        {(st.timeframe || '5m').toUpperCase()} · {formatApplyShort(st.apply_on)} · {lotsCount}L ({qty}q) ·{' '}
+                        {meta.isPlaybook5m ? (
+                          <>
+                            {(st.target_pts ?? 0) > 0 ? `+${st.target_pts}` : getPlaybookRLabel(st.slug)}/
+                            {(st.sl_pts ?? 0) > 0 ? `-${st.sl_pts}` : 'Swing'}
+                            {trailBadge && (
+                              <>
+                                {' '}· <span className="font-semibold text-violet-600 dark:text-violet-300">{trailBadge}</span>
+                              </>
+                            )}
+                          </>
+                        ) : meta.isOrb30m ? (
+                          <>
+                            +{st.target_pts ?? 30}/Low|-${(st.sl_pts ?? 10) > 0 ? st.sl_pts : 10}
+                            {trailBadge ? (
+                              <>
+                                {' '}· <span className="font-semibold text-violet-600 dark:text-violet-300">{trailBadge}</span>
+                              </>
+                            ) : (
+                              ' · Trail Off'
+                            )}
+                            {meta.isAdxFiltered ? ' · ADX(4,14)≥20 · Vol≥1.2x' : ''}
+                          </>
+                        ) : meta.isSpotOrb30m || meta.isOrb1hr ? (
+                          <>
+                            +{st.target_pts ?? 24}/-{st.sl_pts ?? 10}
+                            {trailBadge ? (
+                              <>
+                                {' '}· <span className="font-semibold text-violet-600 dark:text-violet-300">{trailBadge}</span>
+                              </>
+                            ) : (
+                              ' · Trail Off'
+                            )}
+                            {meta.isAdxFiltered ? ' · ADX(4,14)≥20 · Vol≥1.2x' : ''}
+                          </>
+                        ) : (
+                          <>
+                            +{st.target_pts ?? 20}/-{st.sl_pts ?? 10}
+                            {trailBadge && (
+                              <>
+                                {' '}· <span className="font-semibold text-violet-600 dark:text-violet-300">{trailBadge}</span>
+                              </>
+                            )}
+                            {meta.isAdxFiltered ? ' · ADX(4,14)≥20 · Vol≥1.2x' : ''}
+                          </>
+                        )}
+                      </span>
                     </div>
 
-                    <div className="mt-0.5 truncate font-mono text-[10px] text-slate-600 dark:text-slate-300 tabular-nums">
-                      {(st.timeframe || '5m').toUpperCase()} · {formatApplyShort(st.apply_on)} · {lotsCount}L({qty}q) ·{' '}
-                      {meta.isPlaybook5m ? (
-                        <>
-                          {(st.target_pts ?? 0) > 0 ? `+${st.target_pts}` : getPlaybookRLabel(st.slug)}/
-                          {(st.sl_pts ?? 0) > 0 ? `-${st.sl_pts}` : 'Swing'} ·{' '}
-                          <span className="font-semibold text-violet-600 dark:text-violet-300">{getPlaybookTrailBadge(st.slug)}</span>
-                        </>
-                      ) : meta.isOrb30m ? (
-                        <>
-                          +{st.target_pts ?? 30}/Low|-${(st.sl_pts ?? 10) > 0 ? st.sl_pts : 10} ·{' '}
-                          <span className="font-semibold text-violet-600 dark:text-violet-300">
-                            Trail +{Math.max(14, Number((((st.target_pts ?? 30) || 30) * (26 / 30)).toFixed(1)))}
-                          </span>
-                          {meta.isAdxFiltered ? ' · ADX(4,14)≥20 · Vol≥1.2x' : ''}
-                        </>
-                      ) : meta.isSpotOrb30m || meta.isOrb1hr ? (
-                        <>
-                          +{st.target_pts ?? 24}/-{st.sl_pts ?? 10} ·{' '}
-                          <span className="font-semibold text-violet-600 dark:text-violet-300">
-                            Trail +{Math.max(8, Number((((st.target_pts ?? 24) || 24) * (15 / 24)).toFixed(1)))}
-                          </span>
-                          {meta.isAdxFiltered ? ' · ADX(4,14)≥20 · Vol≥1.2x' : ''}
-                        </>
-                      ) : (
-                        <>
-                          +{st.target_pts ?? 20}/-{st.sl_pts ?? 10}
-                          {meta.isAdxFiltered ? ' · ADX(4,14)≥20 · Vol≥1.2x' : ''}
-                        </>
-                      )}
-                    </div>
-
-                    <div className="mt-0.5 truncate font-mono text-[9.5px] text-slate-500 dark:text-slate-400 tabular-nums">
-                      Exit {exitTime} · {maxTrades}/d · {skipWindow} · Cap {formatINR(dailyCap)}
+                    <div className="mt-1 font-mono text-[11px] text-slate-500 dark:text-slate-400 tabular-nums">
+                      Exit {exitTime} · {maxTrades}/d · {skipWindow} · {formatINR(dailyCap)} cap
                     </div>
                   </div>
 
-                  {/* Row 3: Compact Unified NET P&L + Booked/Open Split */}
-                  <div className="mt-1.5 flex items-center justify-between gap-2 border-t border-violet-500/12 dark:border-violet-300/12 pt-1.5 tabular-nums">
-                    <div className="min-w-0">
-                      <div className="flex items-baseline gap-1">
-                        <span
-                          className={`font-mono text-lg leading-tight font-bold tracking-tight ${
-                            net > 0
-                              ? 'text-emerald-600 dark:text-emerald-300'
-                              : net < 0
-                              ? 'text-rose-600 dark:text-rose-400'
-                              : 'text-slate-900 dark:text-white'
-                          }`}
-                        >
-                          {formatSignedINR(net)}
-                        </span>
-                        <span className="font-mono text-[9px] font-semibold uppercase tracking-wider text-slate-500">
-                          NET{st.mode === 'LIVE_PAPER' && (st.paper_trades_count ?? 0) > 0 ? ' (P)' : ''}
-                        </span>
-                      </div>
-                      {(st.mode === 'LIVE_PAPER' || ((st.live_trades_count ?? 0) > 0 && (st.paper_trades_count ?? 0) > 0)) && (
-                        <div className="font-mono text-[9px] text-slate-500 dark:text-slate-400 truncate">
-                          <span className="text-emerald-600 dark:text-emerald-300">L {formatSignedINR(st.live_net_pnl ?? 0)}</span>
-                          <span className="mx-1 text-slate-400 dark:text-slate-600">·</span>
-                          <span className="text-violet-600 dark:text-violet-300">P {formatSignedINR(st.paper_net_pnl ?? 0)}</span>
-                        </div>
-                      )}
+                  {/* Row 3: Prominent NET P&L + 2-Col Booked / Open */}
+                  <div className="mt-3 tabular-nums">
+                    <div className="flex items-baseline gap-1.5">
+                      <span
+                        className={`font-mono text-2xl font-bold tracking-tight ${
+                          net > 0
+                            ? 'text-emerald-600 dark:text-emerald-300'
+                            : net < 0
+                            ? 'text-rose-600 dark:text-rose-400'
+                            : 'text-slate-900 dark:text-white'
+                        }`}
+                      >
+                        {formatSignedINR(net)}
+                      </span>
+                      <span className="font-mono text-[11px] font-semibold uppercase tracking-wider text-slate-500">
+                        NET{st.mode === 'LIVE_PAPER' && (st.paper_trades_count ?? 0) > 0 ? ' (P)' : ''}
+                      </span>
                     </div>
+                    {(st.mode === 'LIVE_PAPER' || ((st.live_trades_count ?? 0) > 0 && (st.paper_trades_count ?? 0) > 0)) && (
+                      <div className="mt-0.5 font-mono text-[11px] text-slate-500 dark:text-slate-400">
+                        <span className="text-emerald-600 dark:text-emerald-300">Live {formatSignedINR(st.live_net_pnl ?? 0)}</span>
+                        <span className="mx-1.5 text-slate-400 dark:text-slate-600">·</span>
+                        <span className="text-violet-600 dark:text-violet-300">Paper {formatSignedINR(st.paper_net_pnl ?? 0)}</span>
+                      </div>
+                    )}
 
-                    <div className="shrink-0 text-right font-mono text-[9.5px] leading-tight">
-                      <div className="text-slate-500 dark:text-slate-400">
-                        Bkd{' '}
-                        <span
-                          className={`font-semibold ${
+                    <div className="mt-2.5 grid grid-cols-2 gap-3 border-t border-violet-500/12 dark:border-violet-300/12 pt-2.5 font-mono">
+                      <div>
+                        <div className="text-[10px] uppercase tracking-wider text-slate-500">BOOKED</div>
+                        <div
+                          className={`mt-0.5 text-xs font-semibold ${
                             booked > 0
                               ? 'text-emerald-600 dark:text-emerald-300'
                               : booked < 0
                               ? 'text-rose-600 dark:text-rose-400'
-                              : 'text-slate-700 dark:text-slate-200'
+                              : 'text-slate-800 dark:text-slate-200'
                           }`}
                         >
                           {formatSignedINR(booked)}
-                        </span>{' '}
-                        ({closedCount})
+                        </div>
+                        <div className="text-[11px] text-slate-500 dark:text-slate-400">{closedCount} closed</div>
                       </div>
-                      <div className="mt-0.5 text-slate-500 dark:text-slate-400">
-                        Opn{' '}
-                        <span
-                          className={`font-semibold ${
+                      <div>
+                        <div className="text-[10px] uppercase tracking-wider text-slate-500">OPEN</div>
+                        <div
+                          className={`mt-0.5 text-xs font-semibold ${
                             openPnl > 0
                               ? 'text-emerald-600 dark:text-emerald-300'
                               : openPnl < 0
                               ? 'text-rose-600 dark:text-rose-400'
-                              : 'text-slate-700 dark:text-slate-200'
+                              : 'text-slate-800 dark:text-slate-200'
                           }`}
                         >
                           {formatSignedINR(openPnl)}
-                        </span>{' '}
-                        ({openLegs > 0 ? `${openLegs}L` : 'flat'})
+                        </div>
+                        <div className="text-[11px] text-slate-500 dark:text-slate-400">
+                          {openLegs > 0 ? `${openLegs} open` : 'flat'}
+                        </div>
                       </div>
                     </div>
                   </div>
 
-                  {/* Row 4: Slim Peak / Win-Loss / Low Strip */}
-                  <div className="mt-1.5 space-y-1 border-t border-violet-500/12 dark:border-violet-300/12 pt-1.5 font-mono text-[9.5px] tabular-nums">
-                    <div className="flex items-center justify-between gap-1">
-                      <span className="font-medium text-emerald-600 dark:text-emerald-300">▲ {formatSignedINR(peak)}</span>
-                      <span className="text-slate-500 dark:text-slate-400">
-                        {wins}W/{losses}L · {winRate.toFixed(0)}%
-                      </span>
-                      <span className="font-medium text-rose-600 dark:text-rose-400">▼ {formatSignedINR(low)}</span>
+                  {/* Row 4: Peak / Low + Progress Bar + Win/Loss Summary */}
+                  <div className="mt-2.5 space-y-1.5 border-t border-violet-500/12 dark:border-violet-300/12 pt-2.5 font-mono text-[11px] tabular-nums">
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="font-medium text-emerald-600 dark:text-emerald-300">▲ peak {formatSignedINR(peak)}</span>
+                      <span className="font-medium text-rose-600 dark:text-rose-400">▼ low {formatSignedINR(low)}</span>
                     </div>
 
-                    <div className="flex h-1 w-full overflow-hidden rounded-full bg-violet-100 dark:bg-violet-950/60">
+                    <div className="flex h-1.5 w-full overflow-hidden rounded-full bg-violet-100 dark:bg-violet-950/60">
                       {totalWL > 0 && (
                         <>
                           <div className="h-full bg-emerald-500 dark:bg-emerald-400" style={{ width: `${winBarPct}%` }} />
@@ -955,63 +994,75 @@ export const StrategiesPage: React.FC<StrategiesPageProps> = ({
                         </>
                       )}
                     </div>
+
+                    <div className="flex items-center justify-between gap-2 text-slate-500 dark:text-slate-400">
+                      <span>
+                        {wins}W / {losses}L · {winRate.toFixed(0)}% win
+                      </span>
+                      <span>{totalWL} trades</span>
+                    </div>
                   </div>
 
-                  {/* Row 5: Compact 3-Col Today / Avg / Max DD */}
-                  <div className="mt-1.5 grid grid-cols-3 gap-1 border-t border-violet-500/12 dark:border-violet-300/12 pt-1.5 font-mono tabular-nums">
+                  {/* Row 5: 3-Col Today / Per Trade / Max DD */}
+                  <div className="mt-2.5 grid grid-cols-3 gap-2 border-t border-violet-500/12 dark:border-violet-300/12 pt-2.5 font-mono tabular-nums">
                     <div>
-                      <div className="text-[8.5px] uppercase tracking-wider text-slate-500">TODAY ({todayWins}W/{todayLosses}L)</div>
+                      <div className="text-[10px] uppercase tracking-wider text-slate-500">TODAY</div>
                       <div
-                        className={`text-[10.5px] font-semibold ${
+                        className={`mt-0.5 text-xs font-semibold ${
                           today > 0
                             ? 'text-emerald-600 dark:text-emerald-300'
                             : today < 0
                             ? 'text-rose-600 dark:text-rose-400'
-                            : 'text-slate-700 dark:text-slate-200'
+                            : 'text-slate-800 dark:text-slate-200'
                         }`}
                       >
                         {formatSignedINR(today)}
                       </div>
+                      <div className="text-[11px] text-slate-500 dark:text-slate-400">
+                        {todayWins}W/{todayLosses}L
+                      </div>
                     </div>
                     <div>
-                      <div className="text-[8.5px] uppercase tracking-wider text-slate-500">AVG/TR</div>
+                      <div className="text-[10px] uppercase tracking-wider text-slate-500">PER TRADE</div>
                       <div
-                        className={`text-[10.5px] font-semibold ${
+                        className={`mt-0.5 text-xs font-semibold ${
                           expectancy > 0
                             ? 'text-emerald-600 dark:text-emerald-300'
                             : expectancy < 0
                             ? 'text-rose-600 dark:text-rose-400'
-                            : 'text-slate-700 dark:text-slate-200'
+                            : 'text-slate-800 dark:text-slate-200'
                         }`}
                       >
                         {formatSignedINR(expectancy)}
                       </div>
+                      <div className="text-[11px] text-slate-500 dark:text-slate-400">booked avg</div>
                     </div>
-                    <div className="text-right">
-                      <div className="text-[8.5px] uppercase tracking-wider text-slate-500">MAX DD</div>
-                      <div className="text-[10.5px] font-semibold text-rose-600 dark:text-rose-400">
+                    <div>
+                      <div className="text-[10px] uppercase tracking-wider text-slate-500">MAX DD</div>
+                      <div className="mt-0.5 text-xs font-semibold text-rose-600 dark:text-rose-400">
                         {maxDd < 0 ? formatSignedINR(maxDd) : formatINR(0)}
                       </div>
+                      <div className="text-[11px] text-slate-500 dark:text-slate-400">{formatINR(dailyCap)} cap</div>
                     </div>
                   </div>
                 </div>
 
-                {/* Row 6: Compact Action Footer */}
-                <div className="mt-2 flex items-center justify-between gap-1 border-t border-violet-500/12 dark:border-violet-300/12 pt-1.5">
-                  <div className="flex items-center gap-1 shrink-0">
+                {/* Row 6: Spacious Action Footer */}
+                <div className="mt-3 flex flex-wrap items-center justify-between gap-1.5 border-t border-violet-500/12 dark:border-violet-300/12 pt-3">
+                  <div className="flex items-center gap-1.5 shrink-0">
                     {!isPaused ? (
                       <button
                         type="button"
                         onClick={() => handleModeChange(st, 'PAUSED')}
                         title="Pause strategy"
                         aria-label={`Pause ${st.name}`}
-                        className="inline-flex h-6 items-center gap-1 rounded border border-violet-300/70 bg-white/85 px-1.5 text-[10.5px] font-medium text-slate-700 shadow-xs hover:border-violet-500/45 hover:text-slate-900 dark:border-violet-300/15 dark:bg-[#141022]/75 dark:text-slate-200 dark:shadow-none dark:hover:border-violet-400/35 dark:hover:text-white whitespace-nowrap"
+                        className="inline-flex h-8 items-center gap-1.5 rounded-lg border border-violet-300/70 bg-white/85 px-2.5 text-xs font-medium text-slate-700 shadow-xs hover:border-violet-500/45 hover:text-slate-900 dark:border-violet-300/15 dark:bg-[#141022]/75 dark:text-slate-200 dark:shadow-none dark:hover:border-violet-400/35 dark:hover:text-white whitespace-nowrap"
                       >
-                        <Pause className="h-2.5 w-2.5 text-violet-600 dark:text-violet-300" />
+                        <Pause className="h-3.5 w-3.5 text-violet-600 dark:text-violet-300" />
                         <span>Pause</span>
                       </button>
                     ) : (
-                      <span className="inline-flex h-6 items-center rounded border border-violet-200/80 bg-violet-50/90 px-1.5 font-mono text-[9.5px] text-slate-500 dark:border-violet-300/12 dark:bg-[#100D1B]/60 dark:text-slate-400 whitespace-nowrap">
+                      <span className="inline-flex h-8 items-center rounded-lg border border-violet-200/80 bg-violet-50/90 px-2.5 font-mono text-[11px] text-slate-500 dark:border-violet-300/12 dark:bg-[#100D1B]/60 dark:text-slate-400 whitespace-nowrap">
                         Paused
                       </span>
                     )}
@@ -1022,21 +1073,21 @@ export const StrategiesPage: React.FC<StrategiesPageProps> = ({
                       disabled={!marketOpen}
                       title={!marketOpen ? marketStatus || 'Market is closed' : 'Check signal now'}
                       aria-label={`Check signal for ${st.name}`}
-                      className="inline-flex h-6 w-6 items-center justify-center rounded border border-violet-300/70 bg-white/85 text-slate-600 shadow-xs hover:border-violet-500/45 hover:text-slate-900 dark:border-violet-300/15 dark:bg-[#141022]/75 dark:text-slate-300 dark:shadow-none dark:hover:border-violet-400/35 dark:hover:text-white disabled:cursor-not-allowed disabled:opacity-40"
+                      className="inline-flex h-8 w-8 items-center justify-center rounded-lg border border-violet-300/70 bg-white/85 text-slate-600 shadow-xs hover:border-violet-500/45 hover:text-slate-900 dark:border-violet-300/15 dark:bg-[#141022]/75 dark:text-slate-300 dark:shadow-none dark:hover:border-violet-400/35 dark:hover:text-white disabled:cursor-not-allowed disabled:opacity-40"
                     >
-                      <RefreshCw className="h-2.5 w-2.5" />
+                      <RefreshCw className="h-3.5 w-3.5" />
                     </button>
                   </div>
 
-                  <div className="flex items-center gap-1 shrink-0">
+                  <div className="flex items-center gap-1.5 shrink-0">
                     <button
                       type="button"
                       onClick={() => onOpenBacktest(st.slug)}
                       title="Backtest"
                       aria-label={`Backtest ${st.name}`}
-                      className="inline-flex h-6 items-center gap-1 rounded border border-violet-300/70 bg-white/85 px-1.5 text-[10.5px] font-medium text-slate-700 shadow-xs hover:border-violet-500/45 hover:text-slate-900 dark:border-violet-300/15 dark:bg-[#141022]/75 dark:text-slate-200 dark:shadow-none dark:hover:border-violet-400/35 dark:hover:text-white whitespace-nowrap"
+                      className="inline-flex h-8 items-center gap-1 rounded-lg border border-violet-300/70 bg-white/85 px-2.5 text-xs font-medium text-slate-700 shadow-xs hover:border-violet-500/45 hover:text-slate-900 dark:border-violet-300/15 dark:bg-[#141022]/75 dark:text-slate-200 dark:shadow-none dark:hover:border-violet-400/35 dark:hover:text-white whitespace-nowrap"
                     >
-                      <History className="h-2.5 w-2.5 text-slate-500 dark:text-slate-400" />
+                      <History className="h-3.5 w-3.5 text-slate-500 dark:text-slate-400" />
                       <span>Test</span>
                     </button>
 
@@ -1045,21 +1096,20 @@ export const StrategiesPage: React.FC<StrategiesPageProps> = ({
                       onClick={() => onOpenReport(st.slug)}
                       title="Performance Report"
                       aria-label={`Report for ${st.name}`}
-                      className="inline-flex h-6 items-center gap-1 rounded border border-violet-500/35 bg-violet-500/12 px-1.5 text-[10.5px] font-semibold text-violet-700 hover:bg-violet-500/20 dark:border-violet-400/30 dark:bg-violet-400/14 dark:text-violet-200 whitespace-nowrap"
+                      className="inline-flex h-8 items-center gap-1 rounded-lg border border-violet-500/35 bg-violet-500/12 px-2.5 text-xs font-semibold text-violet-700 hover:bg-violet-500/20 dark:border-violet-400/30 dark:bg-violet-400/14 dark:text-violet-200 whitespace-nowrap"
                     >
-                      <BarChart3 className="h-2.5 w-2.5 text-violet-600 dark:text-violet-300" />
+                      <BarChart3 className="h-3.5 w-3.5 text-violet-600 dark:text-violet-300" />
                       <span>Report</span>
                     </button>
 
                     <button
                       type="button"
                       onClick={() => openEditModal(st)}
-                      title="Edit strategy settings manually"
+                      title="Edit strategy settings & Trailing SL"
                       aria-label={`Settings for ${st.name}`}
-                      className="inline-flex h-6 items-center gap-1 rounded border border-violet-300/70 bg-white/85 px-1.5 text-[10.5px] font-medium text-slate-700 shadow-xs hover:border-violet-500/55 hover:text-violet-700 dark:border-violet-300/15 dark:bg-[#141022]/75 dark:text-slate-200 dark:shadow-none dark:hover:border-violet-400/45 dark:hover:text-violet-200 whitespace-nowrap"
+                      className="inline-flex h-8 w-8 items-center justify-center rounded-lg border border-violet-300/70 bg-white/85 text-slate-700 shadow-xs hover:border-violet-500/55 hover:text-violet-700 dark:border-violet-300/15 dark:bg-[#141022]/75 dark:text-slate-200 dark:shadow-none dark:hover:border-violet-400/45 dark:hover:text-violet-200"
                     >
-                      <SlidersHorizontal className="h-2.5 w-2.5" />
-                      <span>Edit</span>
+                      <SlidersHorizontal className="h-3.5 w-3.5" />
                     </button>
 
                     <button
@@ -1067,9 +1117,9 @@ export const StrategiesPage: React.FC<StrategiesPageProps> = ({
                       onClick={() => setDeletingTarget(st)}
                       title="Delete Strategy"
                       aria-label={`Delete ${st.name}`}
-                      className="inline-flex h-6 w-6 items-center justify-center rounded border border-violet-300/70 bg-white/85 text-slate-500 shadow-xs hover:border-rose-500/45 hover:bg-rose-50 hover:text-rose-600 dark:border-violet-300/15 dark:bg-[#141022]/75 dark:text-slate-400 dark:shadow-none dark:hover:border-rose-400/45 dark:hover:bg-rose-500/10 dark:hover:text-rose-300"
+                      className="inline-flex h-8 w-8 items-center justify-center rounded-lg border border-violet-300/70 bg-white/85 text-slate-500 shadow-xs hover:border-rose-500/45 hover:bg-rose-50 hover:text-rose-600 dark:border-violet-300/15 dark:bg-[#141022]/75 dark:text-slate-400 dark:shadow-none dark:hover:border-rose-400/45 dark:hover:bg-rose-500/10 dark:hover:text-rose-300"
                     >
-                      <Trash2 className="h-2.5 w-2.5" />
+                      <Trash2 className="h-3.5 w-3.5" />
                     </button>
                   </div>
                 </div>
@@ -1081,11 +1131,11 @@ export const StrategiesPage: React.FC<StrategiesPageProps> = ({
           <button
             type="button"
             onClick={() => setImportOpen(true)}
-            className="glass-panel-subtle flex min-h-[195px] flex-col items-center justify-center rounded-xl border border-dashed border-violet-500/30 dark:border-violet-300/25 p-4 text-center transition-colors hover:border-violet-500/60 hover:bg-violet-500/5 dark:hover:border-violet-400/50"
+            className="glass-panel-subtle flex min-h-[260px] flex-col items-center justify-center rounded-xl border border-dashed border-violet-500/30 dark:border-violet-300/25 p-6 text-center transition-colors hover:border-violet-500/60 hover:bg-violet-500/5 dark:hover:border-violet-400/50"
           >
-            <Upload className="h-5 w-5 text-violet-600 dark:text-violet-300" />
-            <div className="mt-2 text-xs font-semibold text-slate-900 dark:text-white">Add Python Strategy</div>
-            <div className="mt-0.5 font-mono text-[10.5px] text-slate-500 dark:text-slate-400">Upload .py script</div>
+            <Upload className="h-6 w-6 text-violet-600 dark:text-violet-300" />
+            <div className="mt-2.5 text-sm font-semibold text-slate-900 dark:text-white">Add Python Strategy</div>
+            <div className="mt-1 font-mono text-xs text-slate-500 dark:text-slate-400">Upload .py script</div>
           </button>
         </div>
       )}
@@ -1220,6 +1270,36 @@ export const StrategiesPage: React.FC<StrategiesPageProps> = ({
                     value={editNums.sl_pts}
                     onChange={(e) => setEditNums((p) => ({ ...p, sl_pts: e.target.value }))}
                     className="glass-input w-full rounded-lg px-2.5 py-2 font-mono text-xs text-rose-600 dark:text-rose-400"
+                  />
+                </div>
+                <div>
+                  <label htmlFor="edit-trail-trigger" className="mb-1 block text-xs text-slate-500 dark:text-slate-400">
+                    {`Trail Trigger (+Pts${isPlaybook5mSlug(editing.slug) ? ', 0 = Auto R' : ', 0 = Off'})`}
+                  </label>
+                  <input
+                    id="edit-trail-trigger"
+                    type="number"
+                    min={0}
+                    max={500}
+                    step="0.5"
+                    value={editNums.trail_trigger_pts}
+                    onChange={(e) => setEditNums((p) => ({ ...p, trail_trigger_pts: e.target.value }))}
+                    className="glass-input w-full rounded-lg px-2.5 py-2 font-mono text-xs text-violet-600 dark:text-violet-300"
+                  />
+                </div>
+                <div>
+                  <label htmlFor="edit-trail-dist" className="mb-1 block text-xs text-slate-500 dark:text-slate-400">
+                    Trail Gap (Peak-N, 0 = BE+2)
+                  </label>
+                  <input
+                    id="edit-trail-dist"
+                    type="number"
+                    min={0}
+                    max={500}
+                    step="0.5"
+                    value={editNums.trail_dist_pts}
+                    onChange={(e) => setEditNums((p) => ({ ...p, trail_dist_pts: e.target.value }))}
+                    className="glass-input w-full rounded-lg px-2.5 py-2 font-mono text-xs text-violet-600 dark:text-violet-300"
                   />
                 </div>
                 <div>
@@ -1533,6 +1613,32 @@ export const StrategiesPage: React.FC<StrategiesPageProps> = ({
                     value={impMaxLoss}
                     onChange={(e) => setImpMaxLoss(Number(e.target.value) || 1000)}
                     className="glass-input w-full rounded-lg px-2.5 py-1.5 font-mono text-xs text-emerald-600 dark:text-emerald-300"
+                  />
+                </div>
+                <div className="col-span-1 sm:col-span-2">
+                  <label htmlFor="imp-trail-trigger" className="mb-1 block text-xs text-slate-500 dark:text-slate-400">Trail Trigger (+Pts, 0 = Off)</label>
+                  <input
+                    id="imp-trail-trigger"
+                    type="number"
+                    min={0}
+                    max={500}
+                    step="0.5"
+                    value={impTrailTrigger}
+                    onChange={(e) => setImpTrailTrigger(e.target.value === '' ? 0 : Math.max(0, Number(e.target.value)))}
+                    className="glass-input w-full rounded-lg px-2.5 py-1.5 font-mono text-xs text-violet-600 dark:text-violet-300"
+                  />
+                </div>
+                <div className="col-span-1 sm:col-span-2">
+                  <label htmlFor="imp-trail-dist" className="mb-1 block text-xs text-slate-500 dark:text-slate-400">Trail Gap (Peak-N, 0 = BE+2)</label>
+                  <input
+                    id="imp-trail-dist"
+                    type="number"
+                    min={0}
+                    max={500}
+                    step="0.5"
+                    value={impTrailDist}
+                    onChange={(e) => setImpTrailDist(e.target.value === '' ? 0 : Math.max(0, Number(e.target.value)))}
+                    className="glass-input w-full rounded-lg px-2.5 py-1.5 font-mono text-xs text-violet-600 dark:text-violet-300"
                   />
                 </div>
                 <div className="col-span-2 sm:col-span-4 rounded-lg border border-violet-500/18 bg-violet-50/75 dark:border-violet-300/12 dark:bg-[#100D1B]/72 px-3 py-2 text-[11px] text-slate-600 dark:text-slate-400">

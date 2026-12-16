@@ -240,6 +240,8 @@ def evaluate_signal(option_candles, indicators, params):
         "sl_pct": 0.0,
         "target_pts": 30.0,
         "sl_pts": 10.0,
+        "trail_trigger_pts": 26.0,
+        "trail_dist_pts": 12.0,
         "apply_on": "BOTH",
         "strike_mode": "ITM1_915",
         "force_exit_time": "15:10",
@@ -304,6 +306,8 @@ def evaluate_signal(option_candles, indicators, params):
         "sl_pct": 0.0,
         "target_pts": 30.0,
         "sl_pts": 10.0,
+        "trail_trigger_pts": 26.0,
+        "trail_dist_pts": 12.0,
         "apply_on": "BOTH",
         "strike_mode": "ITM1_915",
         "force_exit_time": "15:10",
@@ -388,6 +392,8 @@ def evaluate_signal(option_candles, indicators, params):
         "sl_pct": 10.0,
         "target_pts": 24.0,
         "sl_pts": 10.0,
+        "trail_trigger_pts": 15.0,
+        "trail_dist_pts": 10.0,
         "apply_on": "BOTH",
         "strike_mode": "ITM1_915",
         "force_exit_time": "15:10",
@@ -460,6 +466,8 @@ def evaluate_signal(option_candles, indicators, params):
         "sl_pct": 10.0,
         "target_pts": 24.0,
         "sl_pts": 10.0,
+        "trail_trigger_pts": 15.0,
+        "trail_dist_pts": 10.0,
         "apply_on": "BOTH",
         "strike_mode": "ITM1_915",
         "force_exit_time": "15:10",
@@ -549,6 +557,8 @@ def evaluate_signal(option_candles, indicators, params):
         "sl_pct": 10.0,
         "target_pts": 24.0,
         "sl_pts": 10.0,
+        "trail_trigger_pts": 15.0,
+        "trail_dist_pts": 10.0,
         "apply_on": "BOTH",
         "strike_mode": "ITM1_915",
         "force_exit_time": "15:10",
@@ -1055,6 +1065,8 @@ def _init_db_once() -> None:
                     sl_pct REAL NOT NULL DEFAULT 12.0,
                     target_pts REAL NOT NULL DEFAULT 24.0,
                     sl_pts REAL NOT NULL DEFAULT 12.0,
+                    trail_trigger_pts REAL NOT NULL DEFAULT 0.0,
+                    trail_dist_pts REAL NOT NULL DEFAULT 0.0,
                     apply_on TEXT NOT NULL DEFAULT 'BOTH',
                     strike_mode TEXT NOT NULL DEFAULT 'ITM1_915',
                     force_exit_time TEXT NOT NULL DEFAULT '15:10',
@@ -1209,6 +1221,8 @@ def _migrate_strategies_schema_and_defaults(conn: sqlite3.Connection) -> None:
     migrations = [
         ("target_pts", "REAL NOT NULL DEFAULT 24.0"),
         ("sl_pts", "REAL NOT NULL DEFAULT 12.0"),
+        ("trail_trigger_pts", "REAL NOT NULL DEFAULT 0.0"),
+        ("trail_dist_pts", "REAL NOT NULL DEFAULT 0.0"),
         ("apply_on", "TEXT NOT NULL DEFAULT 'BOTH'"),
         ("strike_mode", "TEXT NOT NULL DEFAULT 'ITM1_915'"),
         ("force_exit_time", "TEXT NOT NULL DEFAULT '15:10'"),
@@ -1405,15 +1419,16 @@ def _migrate_strategies_schema_and_defaults(conn: sqlite3.Connection) -> None:
                     """
                     INSERT INTO strategies
                     (user_id, slug, name, index_symbol, filename, description, mode, lots,
-                     target_pct, sl_pct, target_pts, sl_pts, apply_on, strike_mode,
+                     target_pct, sl_pct, target_pts, sl_pts, trail_trigger_pts, trail_dist_pts, apply_on, strike_mode,
                      force_exit_time, max_trades_per_day, no_trade_start, no_trade_end,
                      max_daily_loss, timeframe, code_text, created_at, updated_at)
-                    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                     """,
                     (
                         uid, st["slug"], st["name"], st["index_symbol"], st["filename"],
                         st["description"], st["mode"], st["lots"], st["target_pct"], st["sl_pct"],
-                        st["target_pts"], st["sl_pts"], st["apply_on"], st["strike_mode"],
+                        st["target_pts"], st["sl_pts"], float(st.get("trail_trigger_pts", 0.0)), float(st.get("trail_dist_pts", 0.0)),
+                        st["apply_on"], st["strike_mode"],
                         st["force_exit_time"], st["max_trades_per_day"], st["no_trade_start"],
                         st["no_trade_end"], st["max_daily_loss"], st["timeframe"], st["code_text"],
                         ts, ts,
@@ -1719,6 +1734,31 @@ def _migrate_strategies_schema_and_defaults(conn: sqlite3.Connection) -> None:
             )
         conn.execute(
             "INSERT OR IGNORE INTO schema_migrations (name, applied_at) VALUES ('orb30_candle_low_or_10_wick_filter_v1', ?)",
+            (ts,),
+        )
+
+    trail_mig = conn.execute(
+        "SELECT 1 FROM schema_migrations WHERE name = 'enable_manual_trail_sl_all_strategies_v1'"
+    ).fetchone()
+    if not trail_mig:
+        conn.execute(
+            """
+            UPDATE strategies
+            SET trail_trigger_pts = 26.0, trail_dist_pts = 12.0, updated_at = ?
+            WHERE slug IN ('orb_30m', 'orb_30m_adx') AND trail_trigger_pts <= 0.0
+            """,
+            (ts,),
+        )
+        conn.execute(
+            """
+            UPDATE strategies
+            SET trail_trigger_pts = 15.0, trail_dist_pts = 10.0, updated_at = ?
+            WHERE slug IN ('spot_orb_30m', 'spot_orb_30m_adx', 'orb_1hr') AND trail_trigger_pts <= 0.0
+            """,
+            (ts,),
+        )
+        conn.execute(
+            "INSERT OR IGNORE INTO schema_migrations (name, applied_at) VALUES ('enable_manual_trail_sl_all_strategies_v1', ?)",
             (ts,),
         )
 
@@ -2068,10 +2108,10 @@ def seed_user_workspace(conn: sqlite3.Connection, user_id: int) -> None:
             """
             INSERT OR IGNORE INTO strategies
             (user_id, slug, name, index_symbol, filename, description, mode, lots,
-             target_pct, sl_pct, target_pts, sl_pts, apply_on, strike_mode,
+             target_pct, sl_pct, target_pts, sl_pts, trail_trigger_pts, trail_dist_pts, apply_on, strike_mode,
              force_exit_time, max_trades_per_day, no_trade_start, no_trade_end,
              max_daily_loss, timeframe, code_text, created_at, updated_at)
-            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
             """,
             (
                 user_id,
@@ -2086,6 +2126,8 @@ def seed_user_workspace(conn: sqlite3.Connection, user_id: int) -> None:
                 st["sl_pct"],
                 st["target_pts"],
                 st["sl_pts"],
+                float(st.get("trail_trigger_pts", 0.0)),
+                float(st.get("trail_dist_pts", 0.0)),
                 st["apply_on"],
                 st["strike_mode"],
                 st["force_exit_time"],

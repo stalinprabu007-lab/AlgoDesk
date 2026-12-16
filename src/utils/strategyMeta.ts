@@ -68,8 +68,38 @@ export interface StrategyDisplayMeta {
   playbookBacktestDesc: string;
 }
 
+export function formatTrailShort(
+  st?: Pick<StrategyRecord, 'slug' | 'target_pts' | 'trail_trigger_pts' | 'trail_dist_pts'> | null
+): string {
+  const slug = st?.slug || '';
+  if (st && st.trail_trigger_pts !== undefined && st.trail_trigger_pts !== null) {
+    const trig = Math.max(0, Number(st.trail_trigger_pts));
+    const dist = Math.max(0, Number(st.trail_dist_pts ?? 0));
+    if (trig > 0) {
+      return dist > 0 ? `Trail +${trig} (Peak-${dist})` : `Trail +${trig} (BE+2)`;
+    }
+    return isPlaybook5mSlug(slug) ? getPlaybookTrailBadge(slug) : '';
+  }
+  if (slug === 'orb_30m' || slug === 'orb_30m_adx') {
+    const tgt = (st?.target_pts ?? 0) > 0 ? Number(st?.target_pts) : 30;
+    const trig = Math.max(14, Number((tgt * (26 / 30)).toFixed(1)));
+    const dist = Math.max(8, Number((tgt * 0.4).toFixed(1)));
+    return `Trail +${trig} (Peak-${dist})`;
+  }
+  if (slug === 'spot_orb_30m' || slug === 'spot_orb_30m_adx' || slug === 'orb_1hr') {
+    const tgt = (st?.target_pts ?? 0) > 0 ? Number(st?.target_pts) : 24;
+    const trig = Math.max(8, Number((tgt * (15 / 24)).toFixed(1)));
+    const dist = Math.max(4, Number((tgt * (10 / 24)).toFixed(1)));
+    return `Trail +${trig} (Peak-${dist})`;
+  }
+  return isPlaybook5mSlug(slug) ? getPlaybookTrailBadge(slug) : '';
+}
+
 export function getStrategyDisplayMeta(
-  st?: Pick<StrategyRecord, 'slug' | 'target_pts' | 'sl_pts' | 'index_symbol' | 'strike_mode'> | null,
+  st?: Pick<
+    StrategyRecord,
+    'slug' | 'target_pts' | 'sl_pts' | 'trail_trigger_pts' | 'trail_dist_pts' | 'index_symbol' | 'strike_mode'
+  > | null,
   fallbackSlug?: string
 ): StrategyDisplayMeta {
   const slug = st?.slug || fallbackSlug || '';
@@ -97,7 +127,17 @@ export function getStrategyDisplayMeta(
       (st ? (st.target_pts ?? 0) <= 0 && (st.sl_pts ?? 0) <= 0 : false));
 
   let trailingSlLabel = '';
-  if (slug === 'option_pdh_pdl_pullback') {
+  if (st && st.trail_trigger_pts !== undefined && st.trail_trigger_pts !== null) {
+    const trig = Math.max(0, Number(st.trail_trigger_pts));
+    const dist = Math.max(0, Number(st.trail_dist_pts ?? 0));
+    if (trig > 0) {
+      trailingSlLabel = dist > 0 ? `Trail @+${trig}->Peak-${dist} (min BE+2)` : `Trail @+${trig}->BE+2`;
+    } else if (slug === 'option_pdh_pdl_pullback') {
+      trailingSlLabel = '1:2R TGT · Tight Swing SL · Trail +0.80R BE';
+    } else if (isPlaybook5m) {
+      trailingSlLabel = '1.5R TGT · Swing SL · Trail +1R';
+    }
+  } else if (slug === 'option_pdh_pdl_pullback') {
     trailingSlLabel = '1:2R TGT · Tight Swing SL · Trail +0.80R BE';
   } else if (isPlaybook5m) {
     trailingSlLabel = '1.5R TGT · Swing SL · Trail +1R';

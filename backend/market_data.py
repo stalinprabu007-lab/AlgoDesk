@@ -2146,14 +2146,16 @@ def compute_trailing_sl(
     index_symbol: str = "NIFTY",
     risk_pts: float = 0.0,
     trail_mode: str | None = None,
+    trail_trigger_pts: float | None = None,
+    trail_dist_pts: float | None = None,
 ) -> float:
     """
     Monotonically raises stop-loss to protect favorable moves without premature whipsaw:
-    - orb_30m: once peak gain >= max(14.0, round(eff_tgt * (26.0 / 30.0), 1)) (i.e. +26 on +30 TGT),
-      trails SL to max(current_sl, entry + 2.0, peak - max(8.0, 0.40 * target_pts)) (i.e. Peak - 12, min BE+2).
-    - vwap_ema_pullback: once peak gain >= round(0.59 * eff_tgt, 1) (i.e. +6.5 on +11 TGT),
-      locks SL at breakeven + profit cushion (entry + 1.5 NIFTY / +3.0 SENSEX).
-    - playbook 5m strategies: once trade reaches +1R, locks BE+cushion and trails behind swing/peak after +1.25R.
+    - When explicit trail_trigger_pts > 0 is configured (editable on every strategy):
+      once peak gain >= trail_trigger_pts, trails SL to max(entry + 2.0, peak - trail_dist_pts)
+      when trail_dist_pts > 0, or locks Entry + 2.0 when trail_dist_pts == 0.
+    - When trail_trigger_pts == 0 is explicitly set: disables fixed-pts trailing (keeps Auto R-trail on Playbook 5M).
+    - When trail_trigger_pts is None (legacy default): uses built-in strategy trailing rules.
     Always monotonic: never lowers an existing stop-loss.
     """
     if entry_price <= 0 or peak_price <= entry_price:
@@ -2162,6 +2164,23 @@ def compute_trailing_sl(
     gain = float(peak_price) - float(entry_price)
     new_sl = float(current_sl or 0.0)
     idx_up = str(index_symbol or "NIFTY").upper()
+
+    if trail_trigger_pts is not None:
+        trig_val = float(trail_trigger_pts or 0.0)
+        dist_val = max(0.0, float(trail_dist_pts or 0.0))
+        if trig_val > 0.0:
+            if gain >= trig_val:
+                candidate = (
+                    max(float(entry_price) + 2.0, float(peak_price) - dist_val)
+                    if dist_val > 0.0
+                    else float(entry_price) + 2.0
+                )
+                if float(target_pts or 0.0) > 0:
+                    candidate = min(candidate, float(entry_price) + float(target_pts) - 0.5)
+                new_sl = max(new_sl, round(candidate, 2))
+            return round(new_sl, 2)
+        if slug not in PLAYBOOK_5M_SLUGS and slug != "vwap_ema_pullback":
+            return round(new_sl, 2)
 
     if slug in ("orb_30m", "orb_30m_adx"):
         eff_tgt = float(target_pts) if float(target_pts or 0.0) > 0 else 30.0
@@ -3966,6 +3985,8 @@ def run_backtest(
     code_text: str | None = None,
     timeframe: str = "5m",
     strike_mode: str = "ITM1_915",
+    trail_trigger_pts: float | None = None,
+    trail_dist_pts: float | None = None,
 ) -> dict:
     """
     Runs a deterministic 5m or 15m option-chart backtest over REAL historical NSE/BSE & India VIX candles.
@@ -4396,6 +4417,8 @@ def run_backtest(
                             index_symbol=idx,
                             risk_pts=float(open_trade.get("risk_pts") or 0.0),
                             trail_mode=open_trade.get("trail_mode"),
+                            trail_trigger_pts=trail_trigger_pts,
+                            trail_dist_pts=trail_dist_pts,
                         )
 
                 if exit_opt is not None:
@@ -4531,6 +4554,8 @@ def run_backtest(
                             index_symbol=idx,
                             risk_pts=risk_pts_v,
                             trail_mode=open_trade.get("trail_mode"),
+                            trail_trigger_pts=trail_trigger_pts,
+                            trail_dist_pts=trail_dist_pts,
                         )
 
     wins = [t for t in trades if t["pnl"] > 0]
@@ -4596,6 +4621,8 @@ def run_backtest(
         "coverage_note": coverage_note,
         "target_pts": target_pts,
         "sl_pts": sl_pts,
+        "trail_trigger_pts": float(trail_trigger_pts or 0.0) if trail_trigger_pts is not None else None,
+        "trail_dist_pts": float(trail_dist_pts or 0.0) if trail_dist_pts is not None else None,
         "net_pnl": round(cumulative_net, 2),
         "gross_pnl": round(total_gross, 2),
         "total_charges": round(total_charges, 2),

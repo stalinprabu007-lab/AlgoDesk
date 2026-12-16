@@ -176,6 +176,8 @@ export interface StrategyRecord {
   sl_pct: number;
   target_pts?: number;
   sl_pts?: number;
+  trail_trigger_pts?: number;
+  trail_dist_pts?: number;
   apply_on?: 'BOTH' | 'CE' | 'PE';
   strike_mode?: string;
   force_exit_time?: string;
@@ -332,6 +334,8 @@ export interface BacktestResult {
   replay_indicators?: OptionChartIndicators;
   target_pts?: number;
   sl_pts?: number;
+  trail_trigger_pts?: number | null;
+  trail_dist_pts?: number | null;
 }
 
 export interface StrategyPerformanceReport {
@@ -347,6 +351,8 @@ export interface StrategyPerformanceReport {
   lots: number;
   target_pts?: number;
   sl_pts?: number;
+  trail_trigger_pts?: number;
+  trail_dist_pts?: number;
   force_exit_time?: string;
   max_trades_per_day?: number;
   no_trade_start?: string;

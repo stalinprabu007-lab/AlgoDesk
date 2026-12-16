@@ -2,6 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
   formatStrikeLabel,
+  formatTrailShort,
   getItmDepth,
   getPlaybookRLabel,
   getPlaybookTrailBadge,
@@ -151,4 +152,45 @@ test('getStrategyDisplayMeta identifies ORB_1HR trailing SL proportional to 24pt
   assert.equal(meta.isRenko, false);
   assert.equal(meta.trailingSlLabel, 'Trail @+15->Peak-10 (min BE+2)');
 });
+
+test('getStrategyDisplayMeta and formatTrailShort reflect manual trailing SL settings across all strategies', () => {
+  const orbCustom = getStrategyDisplayMeta({
+    slug: 'orb_breakout',
+    target_pts: 20,
+    sl_pts: 10,
+    trail_trigger_pts: 14,
+    trail_dist_pts: 6,
+    index_symbol: 'NIFTY',
+  });
+  assert.equal(orbCustom.trailingSlLabel, 'Trail @+14->Peak-6 (min BE+2)');
+  assert.equal(formatTrailShort({ slug: 'orb_breakout', target_pts: 20, trail_trigger_pts: 14, trail_dist_pts: 6 }), 'Trail +14 (Peak-6)');
+
+  const orb30Disabled = getStrategyDisplayMeta({
+    slug: 'orb_30m',
+    target_pts: 30,
+    sl_pts: 10,
+    trail_trigger_pts: 0,
+    trail_dist_pts: 0,
+    index_symbol: 'NIFTY',
+  });
+  assert.equal(orb30Disabled.trailingSlLabel, '');
+  assert.equal(formatTrailShort({ slug: 'orb_30m', target_pts: 30, trail_trigger_pts: 0, trail_dist_pts: 0 }), '');
+
+  const spotBe = getStrategyDisplayMeta({
+    slug: 'spot_orb_30m',
+    target_pts: 24,
+    sl_pts: 10,
+    trail_trigger_pts: 12,
+    trail_dist_pts: 0,
+    index_symbol: 'NIFTY',
+  });
+  assert.equal(spotBe.trailingSlLabel, 'Trail @+12->BE+2');
+  assert.equal(formatTrailShort({ slug: 'spot_orb_30m', target_pts: 24, trail_trigger_pts: 12, trail_dist_pts: 0 }), 'Trail +12 (BE+2)');
+
+  assert.equal(
+    formatTrailShort({ slug: 'pdh_pdl_retest_5m', target_pts: 0, trail_trigger_pts: 0, trail_dist_pts: 0 }),
+    'Trail +1R'
+  );
+});
+
 

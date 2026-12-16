@@ -10,6 +10,7 @@ import {
 } from '../utils/pdfReport';
 import {
   formatStrikeLabel,
+  formatTrailShort,
   getItmDepth,
   getPlaybookRLabel,
   getPlaybookTrailBadge,
@@ -36,6 +37,8 @@ export const BacktestPage: React.FC<BacktestPageProps> = ({ strategies, initialS
   const [timeframe, setTimeframe] = useState<string>('5m');
   const [targetPts, setTargetPts] = useState(20);
   const [slPts, setSlPts] = useState(10);
+  const [trailTriggerPts, setTrailTriggerPts] = useState(0);
+  const [trailDistPts, setTrailDistPts] = useState(0);
   const [lots, setLots] = useState(1);
   const [slipPts, setSlipPts] = useState(0.5);
   const [brokerage, setBrokerage] = useState(20);
@@ -50,7 +53,18 @@ export const BacktestPage: React.FC<BacktestPageProps> = ({ strategies, initialS
   const requestSeqRef = useRef(0);
 
   const activeStrategy = strategies.find((s) => s.slug === selectedSlug) || strategies[0];
-  const meta = getStrategyDisplayMeta(activeStrategy, selectedSlug);
+  const meta = getStrategyDisplayMeta(
+    activeStrategy
+      ? {
+          ...activeStrategy,
+          target_pts: targetPts,
+          sl_pts: slPts,
+          trail_trigger_pts: trailTriggerPts,
+          trail_dist_pts: trailDistPts,
+        }
+      : null,
+    selectedSlug
+  );
   const {
     isOrb30m,
     isOrb1hr,
@@ -73,6 +87,8 @@ export const BacktestPage: React.FC<BacktestPageProps> = ({ strategies, initialS
       const pbMode = isPlaybook5mSlug(activeStrategy.slug);
       setTargetPts(activeStrategy.target_pts ?? (pbMode ? 0 : 20));
       setSlPts(activeStrategy.sl_pts ?? (pbMode ? 0 : 10));
+      setTrailTriggerPts(activeStrategy.trail_trigger_pts ?? 0);
+      setTrailDistPts(activeStrategy.trail_dist_pts ?? 0);
       setLots(activeStrategy.lots || 1);
       setItmDepth(getItmDepth(activeStrategy.strike_mode));
       setTimeframe(activeStrategy.timeframe || '5m');
@@ -85,13 +101,17 @@ export const BacktestPage: React.FC<BacktestPageProps> = ({ strategies, initialS
     overrideLots?: number,
     overrideItm?: ItmDepth,
     overridePeriod?: '1M' | '3M' | '6M' | '1Y',
-    overrideTimeframe?: string
+    overrideTimeframe?: string,
+    overrideTrailTrigger?: number,
+    overrideTrailDist?: number
   ) => {
     const reqSeq = ++requestSeqRef.current;
     setRunning(true);
     setError('');
     const tPts = overrideTarget ?? targetPts;
     const sPts = overrideSl ?? slPts;
+    const trTrig = overrideTrailTrigger ?? trailTriggerPts;
+    const trDist = overrideTrailDist ?? trailDistPts;
     const lts = overrideLots ?? lots;
     const depth = overrideItm ?? itmDepth;
     const activePeriod = overridePeriod ?? period;
@@ -107,6 +127,8 @@ export const BacktestPage: React.FC<BacktestPageProps> = ({ strategies, initialS
           period: activePeriod,
           target_pts: tPts,
           sl_pts: sPts,
+          trail_trigger_pts: trTrig,
+          trail_dist_pts: trDist,
           lots: lts,
           slippage_pts: slipPts,
           brokerage_per_order: brokerage,
@@ -138,13 +160,17 @@ export const BacktestPage: React.FC<BacktestPageProps> = ({ strategies, initialS
     const pbMode = isPlaybook5mSlug(selectedSlug);
     const initialItm = getItmDepth(activeStrategy?.strike_mode);
     const initialTf = activeStrategy?.timeframe || '5m';
+    const initialTrig = activeStrategy?.trail_trigger_pts ?? 0;
+    const initialDist = activeStrategy?.trail_dist_pts ?? 0;
     executeBacktest(
       activeStrategy?.target_pts ?? (pbMode ? 0 : 20),
       activeStrategy?.sl_pts ?? (pbMode ? 0 : 10),
       activeStrategy?.lots || 1,
       initialItm,
       period,
-      initialTf
+      initialTf,
+      initialTrig,
+      initialDist
     );
   }, [selectedSlug]);
 
@@ -205,6 +231,8 @@ export const BacktestPage: React.FC<BacktestPageProps> = ({ strategies, initialS
                 lots,
                 targetPts,
                 slPts,
+                trailTriggerPts,
+                trailDistPts,
                 isRenko: false,
                 isOrb30m,
                 isPlaybook5m,
@@ -383,6 +411,39 @@ export const BacktestPage: React.FC<BacktestPageProps> = ({ strategies, initialS
             />
           </div>
 
+          <div className="grid grid-cols-2 gap-2">
+            <div>
+              <label htmlFor="bt-trail-trig" className="mb-1 block text-[10px] uppercase tracking-wider text-slate-500 dark:text-slate-400">
+                {isPlaybook5m ? 'Trail +Pts (0=R)' : 'Trail +Pts (0=Off)'}
+              </label>
+              <input
+                id="bt-trail-trig"
+                type="number"
+                min={0}
+                max={500}
+                step="0.5"
+                value={trailTriggerPts}
+                onChange={(e) => setTrailTriggerPts(e.target.value === '' ? 0 : Math.max(0, Number(e.target.value)))}
+                className="glass-input w-full rounded-lg px-2.5 py-2 font-mono text-xs text-violet-600 dark:text-violet-300"
+              />
+            </div>
+            <div>
+              <label htmlFor="bt-trail-dist" className="mb-1 block text-[10px] uppercase tracking-wider text-slate-500 dark:text-slate-400">
+                Trail Peak-N (0=BE+2)
+              </label>
+              <input
+                id="bt-trail-dist"
+                type="number"
+                min={0}
+                max={500}
+                step="0.5"
+                value={trailDistPts}
+                onChange={(e) => setTrailDistPts(e.target.value === '' ? 0 : Math.max(0, Number(e.target.value)))}
+                className="glass-input w-full rounded-lg px-2.5 py-2 font-mono text-xs text-violet-600 dark:text-violet-300"
+              />
+            </div>
+          </div>
+
           {activeStrategy && (
             <div className="rounded-lg border border-violet-500/15 bg-slate-100/85 dark:border-violet-300/15 dark:bg-[#100D1B]/70 p-2.5">
               <button
@@ -393,11 +454,25 @@ export const BacktestPage: React.FC<BacktestPageProps> = ({ strategies, initialS
               >
                 <span>
                   {isPlaybook5m
-                    ? `${targetPts > 0 ? `TGT +${targetPts}` : getPlaybookRLabel(selectedSlug)} / ${slPts > 0 ? `SL -${slPts}` : 'Swing'} · ${getPlaybookTrailBadge(selectedSlug)}`
+                    ? `${targetPts > 0 ? `TGT +${targetPts}` : getPlaybookRLabel(selectedSlug)} / ${slPts > 0 ? `SL -${slPts}` : 'Swing'} · ${
+                        formatTrailShort({
+                          slug: selectedSlug,
+                          target_pts: targetPts,
+                          trail_trigger_pts: trailTriggerPts,
+                          trail_dist_pts: trailDistPts,
+                        }) || getPlaybookTrailBadge(selectedSlug)
+                      }`
                     : isOrb30m
-                    ? `TGT +${targetPts} / Low|-${slPts > 0 ? slPts : 10} · Trail`
+                    ? `TGT +${targetPts} / Low|-${slPts > 0 ? slPts : 10}${trailTriggerPts > 0 ? ` · Trail +${trailTriggerPts}` : ' · Trail Off'}`
                     : trailingSlLabel
-                    ? `TGT +${targetPts} / SL -${slPts} · Trail`
+                    ? `TGT +${targetPts} / SL -${slPts} · ${
+                        formatTrailShort({
+                          slug: selectedSlug,
+                          target_pts: targetPts,
+                          trail_trigger_pts: trailTriggerPts,
+                          trail_dist_pts: trailDistPts,
+                        }) || 'Trail'
+                      }`
                     : `TGT +${targetPts} / SL -${slPts} pts`}{' '}
                   · {timeframe || '5m'}
                 </span>
@@ -422,9 +497,10 @@ export const BacktestPage: React.FC<BacktestPageProps> = ({ strategies, initialS
                       </span>{' '}
                       Marks 1st 30m high (09:15–09:45). On green {timeframe || '5m'} close above (&gt;= 09:45) with small wick (total wick &le; body)
                       {isAdxFiltered ? ', ADX(4,14) ≥ 20 (Preferred ≥ 25), +DI > -DI & Vol ≥ 1.2x SMA(20)' : ''}, enters next open with initial SL at{' '}
-                      breakout candle low or -{slPts > 0 ? slPts : 10} pts (whichever is lower), +{targetPts} pts Target, and Trailing SL (+
-                      {Math.max(14, Number((targetPts * (26 / 30)).toFixed(1)))} pts gain locks max(Entry+2, Peak-
-                      {Math.max(8, Number((targetPts * 0.4).toFixed(1)))})).
+                      breakout candle low or -{slPts > 0 ? slPts : 10} pts (whichever is lower), +{targetPts} pts Target, and{' '}
+                      {trailTriggerPts > 0
+                        ? `Trailing SL (+${trailTriggerPts} pts gain locks ${trailDistPts > 0 ? `max(Entry+2, Peak-${trailDistPts})` : 'Entry+2 BE'})`
+                        : 'Trailing SL Disabled'}.
                     </div>
                   )}
                   {isSpotOrb30m && (
@@ -434,9 +510,10 @@ export const BacktestPage: React.FC<BacktestPageProps> = ({ strategies, initialS
                       </span>{' '}
                       Marks Spot 1st 30m High &amp; Low (09:15–09:45). Green {timeframe || '5m'} Spot close &gt; High buys ITM1 CE; Red {timeframe || '5m'} Spot close &lt; Low buys ITM1 PE
                       {isAdxFiltered ? ' when option ADX(4,14) ≥ 20 (Preferred ≥ 25), +DI > -DI & Vol ≥ 1.2x SMA(20)' : ''}.
-                      Option chart uses -{slPts > 0 ? slPts : 10} pts SL, +{targetPts > 0 ? targetPts : 24} pts Target, and Trailing SL (+
-                      {Math.max(8, Number(((targetPts > 0 ? targetPts : 24) * (15 / 24)).toFixed(1)))} pts gain locks max(Entry+2, Peak-
-                      {Math.max(4, Number(((targetPts > 0 ? targetPts : 24) * (10 / 24)).toFixed(1)))})).
+                      Option chart uses -{slPts > 0 ? slPts : 10} pts SL, +{targetPts > 0 ? targetPts : 24} pts Target, and{' '}
+                      {trailTriggerPts > 0
+                        ? `Trailing SL (+${trailTriggerPts} pts gain locks ${trailDistPts > 0 ? `max(Entry+2, Peak-${trailDistPts})` : 'Entry+2 BE'})`
+                        : 'Trailing SL Disabled'}.
                     </div>
                   )}
                   {isOrb1hr && (
@@ -444,9 +521,10 @@ export const BacktestPage: React.FC<BacktestPageProps> = ({ strategies, initialS
                       <span className="font-semibold text-violet-700 dark:text-violet-300">
                         ORB_1HR (Option 1HR High + ≥50% Body Breakout):
                       </span>{' '}
-                      Marks 1st 1-hour High (09:15–10:15) directly on ITM1 CE &amp; PE option charts. On completed {timeframe || '5m'} green candle (≥ 10:15) with ≥ 50% of body breaking &amp; closing above 1hr High, enters next open with -{slPts > 0 ? slPts : 10} pts SL, +{targetPts > 0 ? targetPts : 24} pts Target, and Trailing SL (+
-                      {Math.max(8, Number(((targetPts > 0 ? targetPts : 24) * (15 / 24)).toFixed(1)))} pts gain locks max(Entry+2, Peak-
-                      {Math.max(4, Number(((targetPts > 0 ? targetPts : 24) * (10 / 24)).toFixed(1)))})).
+                      Marks 1st 1-hour High (09:15–10:15) directly on ITM1 CE &amp; PE option charts. On completed {timeframe || '5m'} green candle (≥ 10:15) with ≥ 50% of body breaking &amp; closing above 1hr High, enters next open with -{slPts > 0 ? slPts : 10} pts SL, +{targetPts > 0 ? targetPts : 24} pts Target, and{' '}
+                      {trailTriggerPts > 0
+                        ? `Trailing SL (+${trailTriggerPts} pts gain locks ${trailDistPts > 0 ? `max(Entry+2, Peak-${trailDistPts})` : 'Entry+2 BE'})`
+                        : 'Trailing SL Disabled'}.
                     </div>
                   )}
                   {activeStrategy.description && !isPlaybook5m && !isOrb30m && !isSpotOrb30m && !isOrb1hr && (

@@ -65,6 +65,8 @@ export interface StrategyDetailsInput {
   lots?: number;
   target_pts?: number;
   sl_pts?: number;
+  trail_trigger_pts?: number;
+  trail_dist_pts?: number;
   force_exit_time?: string;
   max_trades_per_day?: number;
   no_trade_start?: string;
@@ -94,6 +96,8 @@ export function buildStrategyDetailsSummary(input: StrategyDetailsInput): Strate
       slug: input.slug,
       target_pts: input.target_pts,
       sl_pts: input.sl_pts,
+      trail_trigger_pts: input.trail_trigger_pts,
+      trail_dist_pts: input.trail_dist_pts,
       index_symbol: idx,
       strike_mode: input.strike_mode,
     },
@@ -102,24 +106,25 @@ export function buildStrategyDetailsSummary(input: StrategyDetailsInput): Strate
 
   const tgt = Number(input.target_pts ?? 0);
   const sl = Number(input.sl_pts ?? 0);
+  const hasCustomTrail = input.trail_trigger_pts !== undefined && Number(input.trail_trigger_pts) > 0;
   let bracketRule = '';
   if (meta.isRenko) {
     bracketRule = `${meta.renkoRuleLabel} | Exit on 1st Red block close`;
   } else if (meta.isPlaybook5m) {
     const tStr = tgt > 0 ? `+${tgt} pts` : getPlaybookRLabel(input.slug);
     const sStr = sl > 0 ? `-${sl} pts` : 'Swing Low';
-    const trailStr = getPlaybookTrailBadge(input.slug);
-    bracketRule = `Target ${tStr} | SL ${sStr} | ${trailStr} Breakeven & Trail`;
+    const trailStr = hasCustomTrail ? meta.trailingSlLabel : `${getPlaybookTrailBadge(input.slug)} Breakeven & Trail`;
+    bracketRule = `Target ${tStr} | SL ${sStr} | ${trailStr}`;
   } else if (meta.isOrb30m) {
     const tVal = tgt > 0 ? tgt : 30;
     const sStr = sl > 0 ? `Low or -${sl} pts` : 'Low or -10 pts';
-    bracketRule = `Target +${tVal} pts | SL ${sStr} | ${meta.trailingSlLabel}`;
+    bracketRule = `Target +${tVal} pts | SL ${sStr}${meta.trailingSlLabel ? ` | ${meta.trailingSlLabel}` : ' | Trail Off'}`;
   } else if (meta.isSpotOrb30m || meta.isOrb1hr) {
     const tVal = tgt > 0 ? tgt : 24;
     const sVal = sl > 0 ? sl : 10;
-    bracketRule = `Target +${tVal} pts | SL -${sVal} pts | ${meta.trailingSlLabel}`;
+    bracketRule = `Target +${tVal} pts | SL -${sVal} pts${meta.trailingSlLabel ? ` | ${meta.trailingSlLabel}` : ' | Trail Off'}`;
   } else {
-    bracketRule = `Target +${tgt > 0 ? tgt : 20} pts | SL -${sl > 0 ? sl : 10} pts`;
+    bracketRule = `Target +${tgt > 0 ? tgt : 20} pts | SL -${sl > 0 ? sl : 10} pts${meta.trailingSlLabel ? ` | ${meta.trailingSlLabel}` : ''}`;
   }
 
   const maxTrades = Math.min(2, Math.max(1, Number(input.max_trades_per_day ?? 2)));
@@ -726,6 +731,8 @@ export function exportStrategyReportPdf(report: StrategyPerformanceReport): void
     lots: report.lots,
     target_pts: report.target_pts,
     sl_pts: report.sl_pts,
+    trail_trigger_pts: report.trail_trigger_pts,
+    trail_dist_pts: report.trail_dist_pts,
     force_exit_time: report.force_exit_time,
     max_trades_per_day: report.max_trades_per_day,
     no_trade_start: report.no_trade_start,
@@ -803,6 +810,8 @@ export function exportBacktestReportPdf(
     lots: number;
     targetPts: number;
     slPts: number;
+    trailTriggerPts?: number;
+    trailDistPts?: number;
     isRenko?: boolean;
     isOrb30m?: boolean;
     isPlaybook5m?: boolean;
@@ -897,6 +906,8 @@ export function exportBacktestReportPdf(
     lots: params.lots,
     target_pts: params.targetPts,
     sl_pts: params.slPts,
+    trail_trigger_pts: params.trailTriggerPts,
+    trail_dist_pts: params.trailDistPts,
     force_exit_time: params.forceExitTime,
     max_trades_per_day: params.maxTradesPerDay,
     no_trade_start: params.noTradeStart,

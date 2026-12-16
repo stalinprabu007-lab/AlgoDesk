@@ -3,7 +3,7 @@ import { Play, XCircle, ArrowRight, Radio, BarChart3, Clock, ShieldAlert } from 
 import { apiRequest } from '../api/client';
 import { DashboardResponse, NavRoute } from '../types/trading';
 import { formatCompactINR, formatSignedINR } from '../utils/formatting';
-import { formatStrikeLabel, getItmDepth, getStrikeAnchor, getStrategyDisplayMeta } from '../utils/strategyMeta';
+import { formatStrikeLabel, formatTrailShort, getItmDepth, getStrikeAnchor, getStrategyDisplayMeta } from '../utils/strategyMeta';
 import { filterCurrentDayPositions } from '../utils/positionFilter';
 import { EquityCurveChart } from '../components/EquityCurveChart';
 
@@ -428,7 +428,9 @@ export const DashboardPage: React.FC<DashboardPageProps> = ({
                           </span>
                         </span>
                         <span>·</span>
-                        <span className="font-semibold text-emerald-600 dark:text-emerald-300">Trail +1R</span>
+                        <span className="font-semibold text-emerald-600 dark:text-emerald-300">
+                          {formatTrailShort(selectedStrategy) || 'Trail +1R'}
+                        </span>
                       </>
                     ) : (
                       <>
@@ -444,21 +446,11 @@ export const DashboardPage: React.FC<DashboardPageProps> = ({
                               : `-${selectedStrategy.sl_pts ?? 10} pts`}
                           </span>
                         </span>
-                        {(selectedStrategy.slug === 'orb_30m' || selectedStrategy.slug === 'orb_30m_adx') && (
+                        {formatTrailShort(selectedStrategy) && (
                           <>
                             <span>·</span>
                             <span className="font-semibold text-emerald-600 dark:text-emerald-300">
-                              Trail +{Math.max(14, Number((((selectedStrategy.target_pts ?? 30) || 30) * (26 / 30)).toFixed(1)))}
-                            </span>
-                          </>
-                        )}
-                        {(selectedStrategy.slug === 'spot_orb_30m' ||
-                          selectedStrategy.slug === 'spot_orb_30m_adx' ||
-                          selectedStrategy.slug === 'orb_1hr') && (
-                          <>
-                            <span>·</span>
-                            <span className="font-semibold text-emerald-600 dark:text-emerald-300">
-                              Trail +{Math.max(8, Number((((selectedStrategy.target_pts ?? 24) || 24) * (15 / 24)).toFixed(1)))}
+                              {formatTrailShort(selectedStrategy)}
                             </span>
                           </>
                         )}

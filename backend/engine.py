@@ -641,12 +641,14 @@ def _mark_to_market_paper_positions(conn, user_id: int, *, only_mode: str | None
         )
 
         strat_row = conn.execute(
-            "SELECT force_exit_time, max_daily_loss, timeframe, target_pts, code_text FROM strategies WHERE user_id = ? AND slug = ?",
+            "SELECT force_exit_time, max_daily_loss, timeframe, target_pts, trail_trigger_pts, trail_dist_pts, code_text FROM strategies WHERE user_id = ? AND slug = ?",
             (user_id, row["strategy_slug"]),
         ).fetchone()
         force_exit_time = strat_row["force_exit_time"] if strat_row and strat_row["force_exit_time"] else "15:10"
         max_daily_loss = float(strat_row["max_daily_loss"]) if strat_row and strat_row["max_daily_loss"] else 1000.0
         st_target_pts = float(strat_row["target_pts"]) if strat_row and strat_row["target_pts"] is not None else 0.0
+        st_trail_trigger = float(strat_row["trail_trigger_pts"]) if strat_row and "trail_trigger_pts" in strat_row.keys() and strat_row["trail_trigger_pts"] is not None else None
+        st_trail_dist = float(strat_row["trail_dist_pts"]) if strat_row and "trail_dist_pts" in strat_row.keys() and strat_row["trail_dist_pts"] is not None else None
         st_code_text = str(strat_row["code_text"] or "") if strat_row and "code_text" in strat_row.keys() else ""
 
         realized_row = conn.execute(
@@ -763,6 +765,8 @@ def _mark_to_market_paper_positions(conn, user_id: int, *, only_mode: str | None
                 index_symbol=idx,
                 risk_pts=eff_risk_pts,
                 trail_mode=custom_trail_mode,
+                trail_trigger_pts=st_trail_trigger,
+                trail_dist_pts=st_trail_dist,
             )
             if trailed_sl > sl_p:
                 conn.execute(
@@ -1383,6 +1387,8 @@ def _compute_strategy_report(strat: dict, positions: list[dict], today_str: str)
         "lots": int(strat.get("lots") or 1),
         "target_pts": float(strat.get("target_pts") if strat.get("target_pts") is not None else 20.0),
         "sl_pts": float(strat.get("sl_pts") if strat.get("sl_pts") is not None else 10.0),
+        "trail_trigger_pts": float(strat.get("trail_trigger_pts") if strat.get("trail_trigger_pts") is not None else 0.0),
+        "trail_dist_pts": float(strat.get("trail_dist_pts") if strat.get("trail_dist_pts") is not None else 0.0),
         "force_exit_time": market_data.normalize_hhmm(strat.get("force_exit_time"), "15:10") or "15:10",
         "max_trades_per_day": int(strat.get("max_trades_per_day") or 2),
         "no_trade_start": market_data.normalize_hhmm(strat.get("no_trade_start"), "") if strat.get("no_trade_start") is not None else "11:00",
@@ -1909,12 +1915,22 @@ class RequestHandler(BaseHTTPRequestHandler):
         raw = self.rfile.read(length).decode("utf-8")
         return json.loads(raw) if raw else {}
 
+    def _drain_request_body(self) -> None:
+        try:
+            length = int(self.headers.get("Content-Length", "0") or 0)
+            if 0 < length <= 1048576:
+                self.rfile.read(length)
+        except Exception:
+            pass
+
     def _require_user(self, qs: dict | None = None, *, require_csrf: bool = False) -> dict | None:
         user = _resolve_user_from_headers(self.headers, qs=qs)
         if not user:
+            self._drain_request_body()
             self._send_json(401, {"error": "Authentication required"})
             return None
         if require_csrf and not self._is_cookie_csrf_safe():
+            self._drain_request_body()
             self._send_json(403, {"error": "Cross-site state-changing request rejected"})
             return None
         return user
@@ -2941,6 +2957,8 @@ class RequestHandler(BaseHTTPRequestHandler):
                 imp_lots = max(1, min(100, int(body.get("lots", 1) or 1)))
                 imp_tgt = max(0.0, float(body.get("target_pts", body.get("target_pct", 20.0)) or 0.0))
                 imp_sl = max(0.0, float(body.get("sl_pts", body.get("sl_pct", 10.0)) or 0.0))
+                imp_trail_trig = max(0.0, min(500.0, float(body.get("trail_trigger_pts", 0.0) or 0.0)))
+                imp_trail_dist = max(0.0, min(500.0, float(body.get("trail_dist_pts", 0.0) or 0.0)))
                 imp_max_loss = max(100.0, float(body.get("max_daily_loss", 1000.0) or 1000.0))
                 imp_exit = market_data.normalize_hhmm(body.get("force_exit_time", "15:10"), "15:10") or "15:10"
                 raw_imp_ntz_s = str(body.get("no_trade_start", "11:00") or "").strip()
@@ -2958,10 +2976,10 @@ class RequestHandler(BaseHTTPRequestHandler):
                         """
                         INSERT OR REPLACE INTO strategies
                         (user_id, slug, name, index_symbol, filename, description, mode, lots,
-                         target_pct, sl_pct, target_pts, sl_pts, apply_on, strike_mode,
+                         target_pct, sl_pct, target_pts, sl_pts, trail_trigger_pts, trail_dist_pts, apply_on, strike_mode,
                          force_exit_time, max_trades_per_day, no_trade_start, no_trade_end,
                          max_daily_loss, timeframe, code_text, created_at, updated_at)
-                        VALUES (?, ?, ?, ?, ?, ?, 'PAPER', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                        VALUES (?, ?, ?, ?, ?, ?, 'PAPER', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                         """,
                         (
                             user_id,
@@ -2975,6 +2993,8 @@ class RequestHandler(BaseHTTPRequestHandler):
                             imp_sl,
                             imp_tgt,
                             imp_sl,
+                            imp_trail_trig,
+                            imp_trail_dist,
                             imp_apply_on,
                             market_data.format_strike_mode(
                                 *market_data.parse_strike_mode(str(body.get("strike_mode", "ITM1_915")), slug)
@@ -3141,6 +3161,8 @@ class RequestHandler(BaseHTTPRequestHandler):
                     st = conn.execute("SELECT * FROM strategies WHERE user_id = ? AND slug = ?", (user_id, slug)).fetchone()
                 finally:
                     conn.close()
+                raw_bt_trig = body.get("trail_trigger_pts", st["trail_trigger_pts"] if (st and "trail_trigger_pts" in st.keys() and st["trail_trigger_pts"] is not None) else None)
+                raw_bt_dist = body.get("trail_dist_pts", st["trail_dist_pts"] if (st and "trail_dist_pts" in st.keys() and st["trail_dist_pts"] is not None) else None)
                 result = market_data.run_backtest(
                     strategy_slug=slug,
                     index_symbol=str(body.get("index_symbol", st["index_symbol"] if st else "NIFTY")),
@@ -3159,6 +3181,8 @@ class RequestHandler(BaseHTTPRequestHandler):
                     code_text=st["code_text"] if st else None,
                     timeframe=str(body.get("timeframe", st["timeframe"] if st else "5m")),
                     strike_mode=str(body.get("strike_mode", st["strike_mode"] if st else "ITM1_915")),
+                    trail_trigger_pts=max(0.0, min(500.0, float(raw_bt_trig or 0.0))) if raw_bt_trig is not None else None,
+                    trail_dist_pts=max(0.0, min(500.0, float(raw_bt_dist or 0.0))) if raw_bt_dist is not None else None,
                 )
                 self._send_json(200, result)
                 return
@@ -3208,6 +3232,10 @@ class RequestHandler(BaseHTTPRequestHandler):
                     lots = max(1, min(100, int(body.get("lots", st["lots"]))))
                     target_pts = max(0.0, float(body.get("target_pts", st["target_pts"] if st["target_pts"] is not None else 20.0)))
                     sl_pts = max(0.0, float(body.get("sl_pts", st["sl_pts"] if st["sl_pts"] is not None else 10.0)))
+                    existing_trail_trig = float(st["trail_trigger_pts"]) if ("trail_trigger_pts" in st.keys() and st["trail_trigger_pts"] is not None) else 0.0
+                    existing_trail_dist = float(st["trail_dist_pts"]) if ("trail_dist_pts" in st.keys() and st["trail_dist_pts"] is not None) else 0.0
+                    trail_trigger_pts = max(0.0, min(500.0, float(body.get("trail_trigger_pts", existing_trail_trig) or 0.0)))
+                    trail_dist_pts = max(0.0, min(500.0, float(body.get("trail_dist_pts", existing_trail_dist) or 0.0)))
                     target_pct = max(0.0, float(body.get("target_pct", target_pts)))
                     sl_pct = max(0.0, float(body.get("sl_pct", sl_pts)))
                     apply_on = str(body.get("apply_on", st["apply_on"] or "BOTH")).upper()
@@ -3257,24 +3285,31 @@ class RequestHandler(BaseHTTPRequestHandler):
                         """
                         UPDATE strategies
                         SET name = ?, description = ?, mode = ?, lots = ?, target_pct = ?, sl_pct = ?, target_pts = ?, sl_pts = ?,
-                            apply_on = ?, strike_mode = ?, force_exit_time = ?, max_trades_per_day = ?, no_trade_start = ?,
-                            no_trade_end = ?, max_daily_loss = ?, index_symbol = ?, timeframe = ?, code_text = ?, updated_at = ?
+                            trail_trigger_pts = ?, trail_dist_pts = ?, apply_on = ?, strike_mode = ?, force_exit_time = ?,
+                            max_trades_per_day = ?, no_trade_start = ?, no_trade_end = ?, max_daily_loss = ?,
+                            index_symbol = ?, timeframe = ?, code_text = ?, updated_at = ?
                         WHERE user_id = ? AND slug = ?
                         """,
                         (
                             name_clean, desc_clean, mode, lots, target_pct, sl_pct, target_pts, sl_pts,
-                            apply_on, strike_mode, force_exit_time, max_trades_per_day, no_trade_start,
-                            no_trade_end, max_daily_loss, index_symbol, timeframe, code_text, db.now_ist_iso(), user_id, slug,
+                            trail_trigger_pts, trail_dist_pts, apply_on, strike_mode, force_exit_time,
+                            max_trades_per_day, no_trade_start, no_trade_end, max_daily_loss,
+                            index_symbol, timeframe, code_text, db.now_ist_iso(), user_id, slug,
                         ),
                     )
                     itm_lbl = "ATM" if itm_d == 0 else f"ITM{itm_d}"
+                    trail_lbl = (
+                        f" · Trail +{trail_trigger_pts:g}" + (f" (Peak-{trail_dist_pts:g})" if trail_dist_pts > 0 else " (BE+2)")
+                        if trail_trigger_pts > 0
+                        else (" · Trail Auto R" if slug in market_data.PLAYBOOK_5M_SLUGS else " · Trail Off")
+                    )
                     log_summary = (
                         f"Strategy updated · mode {mode} · {strike_mode} · {lots} lot(s) · TGT {target_pts:.0f}% Credit · Cap ₹{max_daily_loss:,.0f} · Exit {force_exit_time}"
                         if slug in market_data.IRON_CONDOR_SLUGS
                         else (
-                            f"Strategy updated · mode {mode} · {itm_lbl} · {lots} lot(s) · TGT {('1:2R' if market_data.playbook_r_multiple(slug) >= 2.0 else '1.5R') if target_pts <= 0 else f'+{target_pts:.0f} pts'} · SL {'Swing Low' if sl_pts <= 0 else f'-{sl_pts:.0f} pts'} · Exit {force_exit_time}"
+                            f"Strategy updated · mode {mode} · {itm_lbl} · {lots} lot(s) · TGT {('1:2R' if market_data.playbook_r_multiple(slug) >= 2.0 else '1.5R') if target_pts <= 0 else f'+{target_pts:.0f} pts'} · SL {'Swing Low' if sl_pts <= 0 else f'-{sl_pts:.0f} pts'}{trail_lbl} · Exit {force_exit_time}"
                             if slug in market_data.PLAYBOOK_5M_SLUGS
-                            else f"Strategy updated · mode {mode} · {itm_lbl} · {lots} lot(s) · TGT +{target_pts:.0f} pts · SL -{sl_pts:.0f} pts · Exit {force_exit_time}"
+                            else f"Strategy updated · mode {mode} · {itm_lbl} · {lots} lot(s) · TGT +{target_pts:.0f} pts · SL -{sl_pts:.0f} pts{trail_lbl} · Exit {force_exit_time}"
                         )
                     )
                     db.add_log(

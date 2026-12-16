@@ -5628,6 +5628,168 @@ def evaluate_signal(option_candles, indicators, params):
             finally:
                 db.DB_PATH = old_db
 
+    def test_manual_trailing_sl_all_strategies_and_live_mtm(self) -> None:
+        from unittest import mock
+        import threading
+        import urllib.error
+        import urllib.request
+
+        # 1. Unit tests on market_data.compute_trailing_sl with explicit overrides
+        # Fixed-SL strategy (orb_breakout) gets manual trail +14 / Peak-6
+        sl_none = market_data.compute_trailing_sl("orb_breakout", 100.0, 90.0, 113.0, 20.0, 10.0, trail_trigger_pts=14.0, trail_dist_pts=6.0)
+        self.assertEqual(sl_none, 90.0)
+        sl_trig = market_data.compute_trailing_sl("orb_breakout", 100.0, 90.0, 116.0, 20.0, 10.0, trail_trigger_pts=14.0, trail_dist_pts=6.0)
+        self.assertEqual(sl_trig, 110.0)  # max(102.0, 116 - 6) = 110.0
+
+        # Zero trail gap locks strict BE+2 (entry + 2.0)
+        sl_be = market_data.compute_trailing_sl("spot_orb_30m", 100.0, 90.0, 118.0, 24.0, 10.0, trail_trigger_pts=12.0, trail_dist_pts=0.0)
+        self.assertEqual(sl_be, 102.0)
+
+        # Explicit 0 trigger disables trailing on orb_30m
+        sl_off = market_data.compute_trailing_sl("orb_30m", 100.0, 90.0, 128.0, 30.0, 10.0, trail_trigger_pts=0.0, trail_dist_pts=0.0)
+        self.assertEqual(sl_off, 90.0)
+
+        # Playbook 5M keeps auto-R trail when trail_trigger_pts == 0, and honors custom pts when > 0
+        sl_pb_custom = market_data.compute_trailing_sl("pdh_pdl_retest_5m", 100.0, 90.0, 120.0, 25.0, 10.0, trail_trigger_pts=10.0, trail_dist_pts=4.0)
+        self.assertEqual(sl_pb_custom, 116.0)
+
+        # 2. HTTP API + DB persistence + Backtest forwarding + Live MTM position SL updates
+        old_db = db.DB_PATH
+        with tempfile.TemporaryDirectory() as td:
+            db.DB_PATH = os.path.join(td, "trail_all.db")
+            try:
+                db.init_db()
+                server = engine.ThreadingHTTPServer(("127.0.0.1", 0), engine.RequestHandler)
+                port = server.server_address[1]
+                t = threading.Thread(target=server.serve_forever, daemon=True)
+                t.start()
+                base = f"http://127.0.0.1:{port}"
+                try:
+                    def req(method: str, path: str, body: dict | None = None, cookie: str | None = None) -> tuple[int, dict]:
+                        headers = {"X-Requested-With": "AlgoDeskSPA"}
+                        data = None
+                        if body is not None:
+                            headers["Content-Type"] = "application/json"
+                            data = json.dumps(body).encode("utf-8")
+                        if cookie:
+                            headers["Cookie"] = cookie
+                        r = urllib.request.Request(f"{base}{path}", data=data, method=method, headers=headers)
+                        try:
+                            with urllib.request.urlopen(r, timeout=5) as resp:
+                                return resp.status, json.loads(resp.read().decode("utf-8"))
+                        except urllib.error.HTTPError as he:
+                            return he.code, json.loads(he.read().decode("utf-8"))
+
+                    st, reg = req("POST", "/api/auth/register", {
+                        "email": "trail@algodesk.in",
+                        "full_name": "Trail Tester",
+                        "password": "TrailPassword1!",
+                    })
+                    self.assertEqual(st, 201)
+                    uid = reg["user"]["id"]
+                    cookie = f"gammadesk_session={reg['token']}"
+
+                    # Verify default seeded values on orb_30m, spot_orb_30m, orb_breakout
+                    _, s_list = req("GET", "/api/strategies", cookie=cookie)
+                    by_slug = {s["slug"]: s for s in s_list["strategies"]}
+                    self.assertEqual((by_slug["orb_30m"]["trail_trigger_pts"], by_slug["orb_30m"]["trail_dist_pts"]), (26.0, 12.0))
+                    self.assertEqual((by_slug["spot_orb_30m"]["trail_trigger_pts"], by_slug["spot_orb_30m"]["trail_dist_pts"]), (15.0, 10.0))
+                    self.assertEqual((by_slug["orb_breakout"]["trail_trigger_pts"], by_slug["orb_breakout"]["trail_dist_pts"]), (0.0, 0.0))
+
+                    # Edit orb_breakout manually to Trail @+14 / Peak-6
+                    st_p, patch_res = req("PATCH", "/api/strategies/orb_breakout", {
+                        "trail_trigger_pts": 14,
+                        "trail_dist_pts": 6,
+                    }, cookie=cookie)
+                    self.assertEqual(st_p, 200)
+                    self.assertEqual(patch_res["strategy"]["trail_trigger_pts"], 14.0)
+                    self.assertEqual(patch_res["strategy"]["trail_dist_pts"], 6.0)
+
+                    # Import custom python strategy with manual trail settings
+                    st_i, imp_res = req("POST", "/api/strategies/import", {
+                        "filename": "trail_custom.py",
+                        "name": "Trail Custom",
+                        "target_pts": 25,
+                        "sl_pts": 10,
+                        "trail_trigger_pts": 12,
+                        "trail_dist_pts": 4,
+                        "code_text": "def evaluate_signal(c, i, p):\n    return None\n",
+                    }, cookie=cookie)
+                    self.assertEqual(st_i, 201)
+                    self.assertEqual(imp_res["slug"], "trail_custom")
+                    _, s_after_imp = req("GET", "/api/strategies", cookie=cookie)
+                    imp_row = {s["slug"]: s for s in s_after_imp["strategies"]}["trail_custom"]
+                    self.assertEqual(imp_row["trail_trigger_pts"], 12.0)
+                    self.assertEqual(imp_row["trail_dist_pts"], 4.0)
+
+                    # Verify POST /api/backtest forwards trail_trigger_pts & trail_dist_pts
+                    captured: dict = {}
+
+                    def fake_bt(**kwargs):
+                        captured.update(kwargs)
+                        return {
+                            "strategy_slug": kwargs["strategy_slug"],
+                            "index_symbol": kwargs["index_symbol"],
+                            "period": kwargs["period"],
+                            "timeframe": kwargs["timeframe"],
+                            "data_source": "test",
+                            "lots": kwargs["lots"],
+                            "qty": 65,
+                            "target_pts": kwargs["target_pts"],
+                            "sl_pts": kwargs["sl_pts"],
+                            "trail_trigger_pts": kwargs.get("trail_trigger_pts"),
+                            "trail_dist_pts": kwargs.get("trail_dist_pts"),
+                            "win_rate": 0.0,
+                            "net_pnl": 0.0,
+                            "gross_pnl": 0.0,
+                            "charges": 0.0,
+                            "profit_factor": 0.0,
+                            "max_drawdown": 0.0,
+                            "total_trades": 0,
+                            "equity_curve": [],
+                            "trades": [],
+                        }
+
+                    with mock.patch.object(market_data, "run_backtest", side_effect=fake_bt):
+                        st_bt, bt_res = req("POST", "/api/backtest", {
+                            "strategy_slug": "orb_breakout",
+                            "target_pts": 20,
+                            "sl_pts": 10,
+                            "trail_trigger_pts": 11,
+                            "trail_dist_pts": 3,
+                        }, cookie=cookie)
+                    self.assertEqual(st_bt, 200)
+                    self.assertEqual(captured.get("trail_trigger_pts"), 11.0)
+                    self.assertEqual(captured.get("trail_dist_pts"), 3.0)
+                    self.assertEqual(bt_res["trail_trigger_pts"], 11.0)
+                    self.assertEqual(bt_res["trail_dist_pts"], 3.0)
+
+                    # Verify Live MTM raises open orb_breakout SL using DB trail_trigger_pts=14, trail_dist_pts=6
+                    conn = db.get_conn()
+                    try:
+                        ts_now = db.now_ist_iso()
+                        conn.execute(
+                            """
+                            INSERT INTO positions (user_id, strategy_slug, broker_code, mode, contract_symbol, index_symbol, strike, option_type, qty, entry_price, target_price, sl_price, peak_ltp, ltp, entry_time, status, session_date, created_at)
+                            VALUES (?, 'orb_breakout', 'paper', 'PAPER', 'NIFTY 25000 CE', 'NIFTY', 25000, 'CE', 65, 100.0, 120.0, 90.0, 100.0, 100.0, '09:30', 'OPEN', ?, ?)
+                            """,
+                            (uid, db.now_ist().strftime("%Y-%m-%d"), ts_now),
+                        )
+                        conn.commit()
+                        with mock.patch.object(live_feed.live_stream, "get_option_ltp", return_value=(116.5, "mock_tick")):
+                            engine._mark_to_market_paper_positions(conn, uid)
+                        pos = conn.execute("SELECT sl_price, peak_ltp, status FROM positions WHERE user_id = ?", (uid,)).fetchone()
+                        self.assertEqual(pos["status"], "OPEN")
+                        self.assertEqual(pos["peak_ltp"], 116.5)
+                        self.assertEqual(pos["sl_price"], 110.5)  # max(102.0, 116.5 - 6.0)
+                    finally:
+                        conn.close()
+                finally:
+                    server.shutdown()
+                    server.server_close()
+            finally:
+                db.DB_PATH = old_db
+
 
 if __name__ == "__main__":
     unittest.main()
