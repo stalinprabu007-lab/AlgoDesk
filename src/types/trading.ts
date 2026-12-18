@@ -194,6 +194,8 @@ export interface StrategyRecord {
   paper_net_pnl?: number;
   live_trades_count?: number;
   paper_trades_count?: number;
+  gross_pnl?: number;
+  total_charges?: number;
   net_pnl?: number;
   booked_pnl?: number;
   open_pnl?: number;

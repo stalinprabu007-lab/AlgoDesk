@@ -1320,9 +1320,9 @@ def evaluate_signal(option_candles, indicators, params):
                 }
             }
             count = engine._warm_option_subscriptions()
-            # 7 strikes (ITM3..OTM3) x 2 option types x 2 indices (NIFTY + SENSEX) = 28 watched contracts
-            self.assertEqual(count, 28)
-            self.assertEqual(live_feed.live_stream.status()["subscribed_options"], 28)
+            # 13 strikes (ITM6..OTM6) x 2 option types x 2 indices (NIFTY + SENSEX) = 52 watched contracts
+            self.assertEqual(count, 52)
+            self.assertEqual(live_feed.live_stream.status()["subscribed_options"], 52)
         finally:
             brokers.instrument_master.status = orig_status
             brokers.instrument_master.resolve_option_contract = orig_resolve
@@ -1822,7 +1822,7 @@ def evaluate_signal(option_candles, indicators, params):
                 with mock.patch.object(brokers, "instrument_master", tmp_master), mock.patch.object(
                     live_feed.live_stream, "get_snapshot", return_value={"tickers": {"NIFTY": {"price": 25700.0}, "INDIAVIX": {"price": 14.0}}}
                 ), mock.patch.object(
-                    live_feed.live_stream, "get_option_ltp", return_value=(226.13, "live_bs_tick")
+                    live_feed.live_stream, "get_option_ltp", return_value=(226.13, "angelone_ws")
                 ), mock.patch.object(
                     market_data, "scan_live_option_signals", return_value=scan_payload
                 ), mock.patch.object(
@@ -5789,6 +5789,958 @@ def evaluate_signal(option_candles, indicators, params):
                     server.server_close()
             finally:
                 db.DB_PATH = old_db
+
+    def test_net_pnl_deducts_all_charges_for_open_and_closed_positions(self) -> None:
+        import threading
+        import urllib.request
+
+        old_db = db.DB_PATH
+        with tempfile.TemporaryDirectory() as td:
+            db.DB_PATH = os.path.join(td, "net_chg.db")
+            try:
+                db.init_db()
+                created = db.create_user("charges@algodesk.in", "Net Tester", "Secret123!")
+                uid = created["user"]["id"]
+                cookie = f"gammadesk_session={created['token']}"
+                today_str = db.now_ist().strftime("%Y-%m-%d")
+                ts_now = db.now_ist_iso()
+
+                # Seed 1 OPEN trade @ entry=200, ltp=200 (gross=0 -> net MUST equal -charges!)
+                # and 1 CLOSED trade @ entry=100, exit=110 with charges already deducted
+                conn = db.get_conn()
+                try:
+                    chg_closed = engine.signed_leg_charges("BUY", 100.0, 110.0, 65)
+                    net_closed = round(engine.signed_leg_pnl("BUY", 100.0, 110.0, 65) - chg_closed, 2)
+                    conn.execute(
+                        """
+                        INSERT INTO positions
+                        (user_id, strategy_slug, broker_code, mode, contract_symbol, index_symbol, strike, option_type, qty, entry_price, target_price, sl_price, ltp, entry_time, exit_price, exit_time, exit_reason, realized_pnl, charges, status, session_date, created_at)
+                        VALUES
+                        (?, 'orb_breakout', 'paper', 'PAPER', 'NIFTY 25000 CE', 'NIFTY', 25000, 'CE', 65, 100.0, 120.0, 90.0, 110.0, '09:30', 110.0, '09:45', 'SL', ?, ?, 'CLOSED', ?, ?),
+                        (?, 'spot_orb_30m', 'paper', 'PAPER', 'NIFTY 25000 PE', 'NIFTY', 25000, 'PE', 65, 200.0, 224.0, 190.0, 200.0, '10:00', 0.0, '', '', 0.0, 0.0, 'OPEN', ?, ?)
+                        """,
+                        (uid, net_closed, chg_closed, today_str, ts_now, uid, today_str, ts_now),
+                    )
+                    conn.commit()
+                finally:
+                    conn.close()
+
+                srv = engine.ThreadingHTTPServer(("127.0.0.1", 0), engine.RequestHandler)
+                port = srv.server_address[1]
+                th = threading.Thread(target=srv.serve_forever, daemon=True)
+                th.start()
+                try:
+                    def get_json(path: str) -> dict:
+                        r = urllib.request.Request(
+                            f"http://127.0.0.1:{port}{path}",
+                            headers={"Cookie": cookie, "X-Requested-With": "AlgoDeskSPA"},
+                        )
+                        with urllib.request.urlopen(r, timeout=5) as resp:
+                            return json.loads(resp.read().decode("utf-8"))
+
+                    exp_open_chg = engine.signed_leg_charges("BUY", 200.0, 200.0, 65)
+                    self.assertGreater(exp_open_chg, 60.0)
+
+                    # Mock live_stream.get_option_ltp so MTM keeps OPEN ltp = 200.0
+                    with mock.patch.object(live_feed.live_stream, "get_option_ltp", return_value=(200.0, "mock")):
+                        st_data = get_json("/api/strategies")
+                        by_slug = {s["slug"]: s for s in st_data["strategies"]}
+                        # Closed strategy: net == gross - charges
+                        self.assertAlmostEqual(by_slug["orb_breakout"]["net_pnl"], net_closed, places=2)
+                        self.assertAlmostEqual(by_slug["orb_breakout"]["total_charges"], chg_closed, places=2)
+                        # Open breakeven strategy: open_pnl & net_pnl MUST reflect -estimated_charges
+                        self.assertAlmostEqual(by_slug["spot_orb_30m"]["open_pnl"], -exp_open_chg, places=2)
+                        self.assertAlmostEqual(by_slug["spot_orb_30m"]["net_pnl"], -exp_open_chg, places=2)
+                        self.assertAlmostEqual(by_slug["spot_orb_30m"]["total_charges"], exp_open_chg, places=2)
+
+                        pnl_data = get_json("/api/analytics/pnl")
+                        summary = pnl_data["summary"]
+                        self.assertAlmostEqual(summary["total_charges"], round(chg_closed + exp_open_chg, 2), places=2)
+                        self.assertAlmostEqual(
+                            summary["net_after_charges"],
+                            round(summary["gross_pnl"] - summary["total_charges"], 2),
+                            places=2,
+                        )
+                finally:
+                    srv.shutdown()
+                    srv.server_close()
+            finally:
+                db.DB_PATH = old_db
+
+    def test_block_synthetic_bs_and_stale_candles_for_930_breakout(self) -> None:
+        from datetime import datetime
+        from unittest import mock
+
+        today_str = "2026-12-17"
+
+        def _bar(hhmm: str, o: float, h: float, l: float, c: float, v: int = 12000) -> dict:
+            hh, mm = map(int, hhmm.split(":"))
+            return {
+                "ts": int(datetime(2026, 12, 17, hh, mm, tzinfo=market_data.IST).timestamp()),
+                "time": hhmm,
+                "hhmm": hhmm,
+                "date": today_str,
+                "open": o,
+                "high": h,
+                "low": l,
+                "close": c,
+                "volume": v,
+            }
+
+        # 1. Even if synthetic Yahoo/Spot BS shows a breakout (250.22 > 248.18), live scan MUST block it
+        bs_bars = [
+            _bar("09:15", 220.0, 232.0, 215.0, 225.0, 0),
+            _bar("09:20", 225.0, 235.0, 220.0, 228.0, 0),
+            _bar("09:25", 228.0, 238.0, 225.0, 234.0, 0),
+            _bar("09:30", 234.0, 248.18, 229.0, 231.0, 0),
+            _bar("10:20", 242.0, 245.0, 228.0, 233.03, 0),
+            _bar("10:25", 233.0, 251.0, 232.0, 250.22, 0),
+        ]
+        bs_chart = {
+            "index_symbol": "NIFTY",
+            "contract_symbol": "NIFTY 25450 CE",
+            "strike": 25450,
+            "option_type": "CE",
+            "interval": "5m",
+            "range": "1d",
+            "anchor_hhmm": "09:30",
+            "session_date": today_str,
+            "data_source": "yahoo_bs",
+            "synthetic_bs": True,
+            "broker_opt_unavailable": False,
+            "spot": 25560.4,
+            "spot_915_close": 25480.0,
+            "spot_anchor_close": 25484.3,
+            "itm1_ce": 25450,
+            "itm1_pe": 25550,
+            "vix": 14.5,
+            "indicators": {"orb_930_high": 248.18},
+            "candles": bs_bars,
+        }
+        with mock.patch.object(market_data, "get_option_ohlc_candles", return_value=bs_chart), mock.patch.object(
+            market_data, "is_indian_market_open", return_value=(True, "Market open")
+        ):
+            res_bs = market_data.scan_live_option_signals(
+                "nifty_breakout_bot",
+                "NIFTY",
+                apply_on="CE",
+                timeframe="5m",
+                strike_mode="ITM1_930",
+                now_dt=datetime(2026, 12, 17, 10, 30, 5, tzinfo=market_data.IST),
+            )
+            self.assertFalse(res_bs["triggered"])
+            self.assertIn("Real option OHLC unavailable", res_bs["blocked_reason"])
+
+        # 2. Real Angel One option candles on 2026-12-17: 09:30H = 237.15, 10:25 close = 235.50 (< 237.15) -> MUST NOT trigger at 10:30
+        real_opt_bars = [
+            _bar("09:15", 221.0, 246.0, 180.0, 232.0),
+            _bar("09:20", 220.0, 241.0, 211.0, 240.0),
+            _bar("09:25", 237.0, 247.0, 222.0, 237.0),
+            _bar("09:30", 237.0, 237.15, 200.5, 201.0),
+            _bar("10:15", 211.0, 246.0, 207.5, 242.0),
+            _bar("10:20", 240.75, 245.35, 217.55, 220.95),
+            _bar("10:25", 222.0, 240.0, 222.0, 235.50),
+        ]
+        real_chart = {
+            **bs_chart,
+            "data_source": "angelone_option_candles",
+            "synthetic_bs": False,
+            "indicators": {"orb_930_high": 237.15},
+            "candles": real_opt_bars,
+        }
+        with mock.patch.object(market_data, "get_option_ohlc_candles", return_value=real_chart), mock.patch.object(
+            market_data, "is_indian_market_open", return_value=(True, "Market open")
+        ):
+            res_real_1030 = market_data.scan_live_option_signals(
+                "nifty_breakout_bot",
+                "NIFTY",
+                apply_on="CE",
+                timeframe="5m",
+                strike_mode="ITM1_930",
+                now_dt=datetime(2026, 12, 17, 10, 30, 5, tzinfo=market_data.IST),
+            )
+            self.assertFalse(res_real_1030["triggered"])
+
+            # 3. Stale closed bars (stopped at 10:15 breakout) evaluated at 10:30:05 MUST NOT trigger late entry
+            stale_chart = {**real_chart, "candles": real_opt_bars[:5]}
+            with mock.patch.object(market_data, "get_option_ohlc_candles", return_value=stale_chart):
+                res_stale = market_data.scan_live_option_signals(
+                    "nifty_breakout_bot",
+                    "NIFTY",
+                    apply_on="CE",
+                    timeframe="5m",
+                    strike_mode="ITM1_930",
+                    now_dt=datetime(2026, 12, 17, 10, 30, 5, tzinfo=market_data.IST),
+                )
+                self.assertFalse(res_stale["triggered"])
+                self.assertIn("Closed bar stale", res_stale["blocked_reason"])
+
+            # 4. When 10:30 genuinely closes above 237.15 (252.00), at 10:35:05 it triggers cleanly with audit fields
+            real_chart_1035 = {
+                **real_chart,
+                "candles": real_opt_bars + [_bar("10:30", 236.5, 253.0, 223.5, 252.0)],
+            }
+            with mock.patch.object(market_data, "get_option_ohlc_candles", return_value=real_chart_1035):
+                # Inside first 2s (10:35:01) waits for finalization
+                res_wait = market_data.scan_live_option_signals(
+                    "nifty_breakout_bot",
+                    "NIFTY",
+                    apply_on="CE",
+                    timeframe="5m",
+                    strike_mode="ITM1_930",
+                    now_dt=datetime(2026, 12, 17, 10, 35, 1, tzinfo=market_data.IST),
+                )
+                self.assertFalse(res_wait["triggered"])
+                res_ok = market_data.scan_live_option_signals(
+                    "nifty_breakout_bot",
+                    "NIFTY",
+                    apply_on="CE",
+                    timeframe="5m",
+                    strike_mode="ITM1_930",
+                    now_dt=datetime(2026, 12, 17, 10, 35, 5, tzinfo=market_data.IST),
+                )
+                self.assertTrue(res_ok["triggered"])
+                self.assertEqual(res_ok["chosen"]["data_source"], "angelone_option_candles")
+                self.assertEqual(res_ok["chosen"]["trigger_bar_hhmm"], "10:30")
+                self.assertEqual(res_ok["chosen"]["trigger_bar_close"], 252.0)
+
+    def test_live_order_rejects_synthetic_bs_tick_price(self) -> None:
+        from unittest import mock
+
+        old_db = db.DB_PATH
+        with tempfile.TemporaryDirectory() as td:
+            db.DB_PATH = os.path.join(td, "live_bs_guard.db")
+            try:
+                db.init_db()
+                created = db.create_user("liveguard@algodesk.in", "Live Guard", "Secret123!")
+                uid = created["user"]["id"]
+                conn = db.get_conn()
+                try:
+                    conn.execute(
+                        """
+                        UPDATE broker_connections
+                        SET status = 'CONNECTED', api_key = 'ao_k', client_id = 'C1', access_token = 'jwt_tok'
+                        WHERE user_id = ? AND broker_code = 'angelone'
+                        """,
+                        (uid,),
+                    )
+                    conn.commit()
+                    fake_snap = {"tickers": {"NIFTY": {"price": 25500.0}, "SENSEX": {"price": 84000.0}, "INDIAVIX": {"price": 14.5}}}
+                    with mock.patch.object(live_feed.live_stream, "get_snapshot", return_value=fake_snap), mock.patch.object(
+                        live_feed.live_stream, "get_option_ltp", return_value=(226.0, "live_bs_tick")
+                    ), mock.patch.object(
+                        brokers.instrument_master,
+                        "resolve_option_contract",
+                        return_value={"exchange": "NFO", "symbol_token": "48211", "tradingsymbol": "NIFTY22DEC2625450CE"},
+                    ), mock.patch.object(
+                        brokers.AngelOneClient,
+                        "get_market_quote",
+                        side_effect=RuntimeError("quote offline"),
+                    ):
+                        with self.assertRaises(RuntimeError) as ctx:
+                            engine._place_order_core(
+                                conn,
+                                uid,
+                                {
+                                    "mode": "LIVE",
+                                    "broker_code": "angelone",
+                                    "strategy_slug": "nifty_breakout_bot",
+                                    "index_symbol": "NIFTY",
+                                    "strike": 25450,
+                                    "option_type": "CE",
+                                    "side": "BUY",
+                                    "order_type": "LIMIT",
+                                    "lots": 1,
+                                },
+                                enforce_market_hours=False,
+                            )
+                        self.assertIn("aborted synthetic Black-Scholes pricing", str(ctx.exception))
+                finally:
+                    conn.close()
+            finally:
+                db.DB_PATH = old_db
+
+    def test_export_all_and_single_strategy_python_files(self) -> None:
+        import io
+        import threading
+        import urllib.request
+        import zipfile
+
+        old_db = db.DB_PATH
+        with tempfile.TemporaryDirectory() as td:
+            db.DB_PATH = os.path.join(td, "export_strat.db")
+            try:
+                db.init_db()
+                created = db.create_user("export@algodesk.in", "Export User", "Secret123!")
+                uid = created["user"]["id"]
+                cookie = f"gammadesk_session={created['token']}"
+
+                conn = db.get_conn()
+                try:
+                    conn.execute(
+                        "UPDATE strategies SET target_pts = 28.0, sl_pts = 11.0, trail_trigger_pts = 18.0, trail_dist_pts = 7.0 WHERE user_id = ? AND slug = 'orb_30m'",
+                        (uid,),
+                    )
+                    conn.commit()
+                finally:
+                    conn.close()
+
+                srv = engine.ThreadingHTTPServer(("127.0.0.1", 0), engine.RequestHandler)
+                port = srv.server_address[1]
+                th = threading.Thread(target=srv.serve_forever, daemon=True)
+                th.start()
+                try:
+                    # 1. Batch ZIP export
+                    req_zip = urllib.request.Request(
+                        f"http://127.0.0.1:{port}/api/strategies/export-all",
+                        headers={"Cookie": cookie, "X-Requested-With": "AlgoDeskSPA"},
+                    )
+                    with urllib.request.urlopen(req_zip, timeout=5) as resp:
+                        self.assertEqual(resp.status, 200)
+                        self.assertEqual(resp.headers.get("Content-Type"), "application/zip")
+                        self.assertIn(".zip", resp.headers.get("Content-Disposition", ""))
+                        zip_bytes = resp.read()
+
+                    with zipfile.ZipFile(io.BytesIO(zip_bytes), "r") as zf:
+                        names = zf.namelist()
+                        self.assertIn("README.md", names)
+                        self.assertIn("strategies_manifest.json", names)
+                        py_files = [n for n in names if n.endswith(".py")]
+                        self.assertGreaterEqual(len(py_files), 14)
+
+                        manifest = json.loads(zf.read("strategies_manifest.json").decode("utf-8"))
+                        by_slug = {m["slug"]: m for m in manifest["strategies"]}
+                        self.assertEqual(by_slug["orb_30m"]["trail_trigger_pts"], 18.0)
+                        self.assertEqual(by_slug["orb_30m"]["trail_dist_pts"], 7.0)
+
+                        # Every exported .py must compile cleanly & expose run_signal + STRATEGY_CONFIG
+                        for py_name in py_files:
+                            src = zf.read(py_name).decode("utf-8")
+                            compile(src, py_name, "exec")
+                            self.assertIn("STRATEGY_CONFIG", src)
+                            self.assertIn("def evaluate_signal", src)
+                            self.assertIn("def run_signal", src)
+
+                        # Execute exported nifty_breakout_bot.py standalone
+                        ns: dict = {}
+                        exec(zf.read("nifty_breakout_bot.py").decode("utf-8"), ns)
+                        sample_bars = [
+                            {"ts": 1, "hhmm": "09:15", "date": "2026-12-17", "open": 200, "high": 220, "low": 195, "close": 210, "volume": 1000},
+                            {"ts": 2, "hhmm": "09:20", "date": "2026-12-17", "open": 210, "high": 225, "low": 205, "close": 215, "volume": 1000},
+                            {"ts": 3, "hhmm": "09:25", "date": "2026-12-17", "open": 215, "high": 230, "low": 210, "close": 225, "volume": 1000},
+                            {"ts": 4, "hhmm": "09:30", "date": "2026-12-17", "open": 225, "high": 237.15, "low": 200, "close": 205, "volume": 1000},
+                            {"ts": 5, "hhmm": "10:20", "date": "2026-12-17", "open": 240, "high": 245, "low": 217, "close": 220.95, "volume": 1000},
+                            {"ts": 6, "hhmm": "10:25", "date": "2026-12-17", "open": 222, "high": 240, "low": 222, "close": 235.50, "volume": 1000},
+                            {"ts": 7, "hhmm": "10:30", "date": "2026-12-17", "open": 236, "high": 236, "low": 236, "close": 236, "volume": 0},
+                        ]
+                        self.assertIsNone(ns["run_signal"](sample_bars))
+
+                    # 2. Single .py export
+                    req_one = urllib.request.Request(
+                        f"http://127.0.0.1:{port}/api/strategies/orb_30m/export",
+                        headers={"Cookie": cookie, "X-Requested-With": "AlgoDeskSPA"},
+                    )
+                    with urllib.request.urlopen(req_one, timeout=5) as resp_one:
+                        self.assertEqual(resp_one.status, 200)
+                        self.assertIn("orb_30m.py", resp_one.headers.get("Content-Disposition", ""))
+                        one_src = resp_one.read().decode("utf-8")
+                        self.assertIn('"trail_trigger_pts": 18.0', one_src)
+                        compile(one_src, "orb_30m.py", "exec")
+                finally:
+                    srv.shutdown()
+                    srv.server_close()
+            finally:
+                db.DB_PATH = old_db
+
+    def test_encrypted_angelone_client_decrypts_for_candles_and_live_scan(self) -> None:
+        from datetime import datetime
+        from unittest import mock
+
+        old_db = db.DB_PATH
+        market_data._CACHE.clear()
+        market_data._CACHE_BUCKETS.clear()
+        market_data._AO_FAIL_COOLDOWN.clear()
+        market_data._LAST_GOOD_AO_CANDLES.clear()
+        market_data._LAST_GOOD_OPT_SESSIONS.clear()
+        try:
+            with tempfile.TemporaryDirectory() as td:
+                db.DB_PATH = os.path.join(td, "enc_ao_test.db")
+                db.init_db()
+                created = db.create_user("enc_ao@gammadesk.in", "Enc Trader", "Secret123!")
+                uid = created["user"]["id"]
+
+                conn = db.get_conn()
+                try:
+                    ts_now = db.now_ist_iso()
+                    conn.execute(
+                        """
+                        UPDATE broker_connections
+                        SET status = 'CONNECTED', api_key = ?, client_id = 'C999', access_token = ?, feed_token = ?, last_verified_at = ?
+                        WHERE user_id = ? AND broker_code = 'angelone'
+                        """,
+                        (
+                            db.encrypt_secret("PLAIN_API_KEY_123"),
+                            db.encrypt_secret("PLAIN_JWT_TOK_456"),
+                            db.encrypt_secret("PLAIN_FEED_789"),
+                            ts_now,
+                            uid,
+                        ),
+                    )
+                    conn.commit()
+                finally:
+                    conn.close()
+
+                # 1. _get_connected_angelone_client MUST decrypt enc:v1:... before creating AngelOneClient
+                ao = market_data._get_connected_angelone_client(user_id=uid)
+                self.assertIsNotNone(ao)
+                assert ao is not None
+                self.assertEqual(ao.api_key, "PLAIN_API_KEY_123")
+                self.assertEqual(ao.jwt_token, "PLAIN_JWT_TOK_456")
+
+                # 2. End-to-end scan_live_option_signals & _execute_strategy_scan in LIVE mode
+                #    verify decrypted credentials reach AngelOneClient and manual scan rejects live_bs_tick
+                tmp_master = brokers.InstrumentMasterCache(cache_path=os.path.join(td, "enc_master.json"))
+                tmp_master.load_from_rows(
+                    [
+                        {
+                            "token": "61101",
+                            "symbol": "NIFTY22DEC2625450CE",
+                            "name": "NIFTY",
+                            "expiry": "22DEC2026",
+                            "strike": "2545000.000000",
+                            "lotsize": "65",
+                            "instrumenttype": "OPTIDX",
+                            "exch_seg": "NFO",
+                        }
+                    ]
+                )
+                seen_auths: list[tuple[str, str]] = []
+
+                def fake_candles(self_c, exchange, symboltoken, interval, fromdate, todate):
+                    seen_auths.append((self_c.api_key, self_c.jwt_token))
+                    if exchange == "NSE":
+                        return {
+                            "candles": [
+                                ["2026-12-17T09:15:00+05:30", 25480.0, 25510.0, 25470.0, 25490.0, 0],
+                                ["2026-12-17T09:20:00+05:30", 25490.0, 25505.0, 25480.0, 25495.0, 0],
+                                ["2026-12-17T09:25:00+05:30", 25495.0, 25515.0, 25485.0, 25500.0, 0],
+                                ["2026-12-17T09:30:00+05:30", 25500.0, 25520.0, 25490.0, 25495.0, 0],
+                                ["2026-12-17T09:35:00+05:30", 25495.0, 25540.0, 25490.0, 25535.0, 0],
+                            ],
+                            "latency_ms": 8,
+                        }
+                    return {
+                        "candles": [
+                            ["2026-12-17T09:15:00+05:30", 210.0, 220.0, 200.0, 215.0, 1000],
+                            ["2026-12-17T09:20:00+05:30", 215.0, 225.0, 210.0, 220.0, 1000],
+                            ["2026-12-17T09:25:00+05:30", 220.0, 228.0, 212.0, 222.0, 1000],
+                            ["2026-12-17T09:30:00+05:30", 222.0, 237.15, 205.0, 218.0, 1000],
+                            ["2026-12-17T09:35:00+05:30", 218.0, 245.0, 216.0, 242.50, 1200],
+                        ],
+                        "latency_ms": 9,
+                    }
+
+                now_test = datetime(2026, 12, 17, 9, 40, 5, tzinfo=market_data.IST)
+                with mock.patch.object(brokers, "instrument_master", tmp_master), mock.patch.object(
+                    brokers.AngelOneClient, "get_candle_data", fake_candles
+                ), mock.patch.object(
+                    market_data, "_fetch_angelone_market_snapshot", return_value=None
+                ):
+                    res = market_data.scan_live_option_signals(
+                        "nifty_breakout_bot",
+                        "NIFTY",
+                        apply_on="CE",
+                        timeframe="5m",
+                        strike_mode="ITM1_930",
+                        now_dt=now_test,
+                        user_id=uid,
+                    )
+                self.assertTrue(res["triggered"])
+                self.assertEqual(res["data_source"], "angelone_option_candles")
+                self.assertTrue(len(seen_auths) >= 2)
+                for ak, jwt in seen_auths:
+                    self.assertEqual((ak, jwt), ("PLAIN_API_KEY_123", "PLAIN_JWT_TOK_456"))
+
+                # Verify manual _execute_strategy_scan in LIVE mode rejects live_bs_tick instead of passing cached price
+                conn = db.get_conn()
+                try:
+                    conn.execute("UPDATE strategies SET mode = 'LIVE' WHERE user_id = ? AND slug = 'nifty_breakout_bot'", (uid,))
+                    conn.commit()
+                    with mock.patch.object(brokers, "instrument_master", tmp_master), mock.patch.object(
+                        db, "now_ist", return_value=now_test
+                    ), mock.patch.object(
+                        market_data, "is_indian_market_open", return_value=(True, "Market open")
+                    ), mock.patch.object(
+                        market_data, "scan_live_option_signals", return_value=res
+                    ), mock.patch.object(
+                        live_feed.live_stream, "get_snapshot", return_value={"tickers": {"NIFTY": {"price": 25535.0}, "INDIAVIX": {"price": 14.0}}}
+                    ), mock.patch.object(
+                        live_feed.live_stream, "get_option_ltp", return_value=(243.0, "live_bs_tick")
+                    ), mock.patch.object(
+                        brokers.AngelOneClient, "get_market_quote", side_effect=RuntimeError("Quote unavailable")
+                    ):
+                        with self.assertRaises(RuntimeError) as ctx:
+                            engine._execute_strategy_scan(conn, uid, "nifty_breakout_bot", {"force_execute": False})
+                        self.assertIn("aborted synthetic Black-Scholes", str(ctx.exception))
+                finally:
+                    conn.close()
+        finally:
+            db.DB_PATH = old_db
+
+    def test_angelone_no_yahoo_fallback_and_stale_completed_bar_handling(self) -> None:
+        from datetime import datetime
+        from unittest import mock
+
+        old_db = db.DB_PATH
+        market_data._CACHE.clear()
+        market_data._CACHE_BUCKETS.clear()
+        market_data._AO_FAIL_COOLDOWN.clear()
+        market_data._LAST_GOOD_AO_SNAP.clear()
+        market_data._LAST_GOOD_AO_CANDLES.clear()
+        market_data._LAST_GOOD_OPT_SESSIONS.clear()
+        try:
+            with tempfile.TemporaryDirectory() as td:
+                db.DB_PATH = os.path.join(td, "ao_strict.db")
+                db.init_db()
+                created = db.create_user("strict@gammadesk.in", "Strict User", "Secret123!")
+                uid = created["user"]["id"]
+                conn = db.get_conn()
+                try:
+                    ts_now = db.now_ist_iso()
+                    conn.execute(
+                        """
+                        UPDATE broker_connections
+                        SET status = 'CONNECTED', api_key = ?, client_id = 'C777', access_token = ?, feed_token = ?, last_verified_at = ?
+                        WHERE user_id = ? AND broker_code = 'angelone'
+                        """,
+                        (
+                            db.encrypt_secret("AK_STRICT"),
+                            db.encrypt_secret("JWT_STRICT"),
+                            db.encrypt_secret("FEED_STRICT"),
+                            ts_now,
+                            uid,
+                        ),
+                    )
+                    conn.commit()
+                finally:
+                    conn.close()
+
+                tmp_master = brokers.InstrumentMasterCache(cache_path=os.path.join(td, "strict_master.json"))
+                tmp_master.load_from_rows(
+                    [
+                        {
+                            "token": "61201",
+                            "symbol": "NIFTY22DEC2625600PE",
+                            "name": "NIFTY",
+                            "expiry": "22DEC2026",
+                            "strike": "2560000.000000",
+                            "lotsize": "65",
+                            "instrumenttype": "OPTIDX",
+                            "exch_seg": "NFO",
+                        }
+                    ]
+                )
+
+                good_quote = {
+                    "quotes": {
+                        "NSE:99926000": {"exchange": "NSE", "symbolToken": "99926000", "ltp": 25550.0, "close": 25600.0, "open": 25580.0},
+                        "BSE:99919000": {"exchange": "BSE", "symbolToken": "99919000", "ltp": 84100.0, "close": 84200.0, "open": 84150.0},
+                        "NSE:99926017": {"exchange": "NSE", "symbolToken": "99926017", "ltp": 14.5, "close": 14.5, "open": 14.5},
+                    },
+                    "latency_ms": 12,
+                }
+
+                # 1. Transient snapshot quote error MUST reuse cached AngelOne SmartAPI snapshot (never drop to Yahoo Fallback)
+                with mock.patch.object(
+                    market_data, "fetch_yahoo_chart", side_effect=AssertionError("Yahoo must not be called when Angel One connected")
+                ), mock.patch.object(
+                    market_data, "is_indian_market_open", return_value=(True, "Market open")
+                ):
+                    with mock.patch.object(brokers.AngelOneClient, "get_market_quote", return_value=good_quote):
+                        s1 = market_data.get_live_market_snapshot()
+                        self.assertEqual(s1["data_source"], "AngelOne SmartAPI")
+                    market_data._CACHE.pop("ao:snapshot", None)
+                    with mock.patch.object(brokers.AngelOneClient, "get_market_quote", side_effect=RuntimeError("exceeding access rate")):
+                        s2 = market_data.get_live_market_snapshot()
+                        self.assertEqual(s2["data_source"], "AngelOne SmartAPI")
+                        self.assertEqual(s2["tickers"]["NIFTY"]["price"], 25550.0)
+
+                # 2. If Angel One spot get_candle_data fails transiently, MUST NOT call Yahoo and MUST still resolve Angel One option candles via live AO spot
+                now_925 = datetime(2026, 12, 18, 9, 25, 10, tzinfo=market_data.IST)
+                opt_calls = {"n": 0}
+
+                def spot_fail_opt_ok(self_c, exchange, symboltoken, interval, fromdate, todate):
+                    if exchange == "NSE":
+                        raise RuntimeError("Transient spot historical error")
+                    opt_calls["n"] += 1
+                    return {
+                        "candles": [
+                            ["2026-12-18T09:15:00+05:30", 145.0, 151.85, 140.0, 148.0, 20000],
+                            ["2026-12-18T09:20:00+05:30", 148.0, 155.0, 147.0, 153.9, 25000],
+                        ],
+                        "latency_ms": 11,
+                    }
+
+                with mock.patch.object(brokers, "instrument_master", tmp_master), mock.patch.object(
+                    market_data, "fetch_yahoo_chart", side_effect=AssertionError("Yahoo must never run with Angel One connected")
+                ), mock.patch.object(
+                    market_data, "is_indian_market_open", return_value=(True, "Market open")
+                ), mock.patch.object(
+                    brokers.AngelOneClient, "get_market_quote", return_value=good_quote
+                ), mock.patch.object(
+                    brokers.AngelOneClient, "get_candle_data", spot_fail_opt_ok
+                ):
+                    ch = market_data.get_option_ohlc_candles(
+                        "NIFTY",
+                        strike=None,
+                        option_type="PE",
+                        interval="5m",
+                        range_str="1d",
+                        user_id=uid,
+                        now_dt=now_925,
+                    )
+                    self.assertEqual(ch["data_source"], "angelone_option_candles")
+                    self.assertEqual(ch["strike"], 25600)
+                    self.assertEqual(ch["candles"][-1]["close"], 153.9)
+
+                # 3. scan_live_option_signals accepts stale_fallback=True ONLY when completed bar >= expected_prev_closed_ts is already present
+                completed_bars = [
+                    {"ts": int(datetime(2026, 12, 18, 9, 15, tzinfo=market_data.IST).timestamp()), "time": "09:15", "hhmm": "09:15", "date": "2026-12-18", "open": 145.0, "high": 151.85, "low": 140.0, "close": 148.0, "volume": 20000},
+                    {"ts": int(datetime(2026, 12, 18, 9, 20, tzinfo=market_data.IST).timestamp()), "time": "09:20", "hhmm": "09:20", "date": "2026-12-18", "open": 148.0, "high": 155.0, "low": 147.0, "close": 153.9, "volume": 25000},
+                ]
+                stale_with_fresh_bar = {
+                    "index_symbol": "NIFTY",
+                    "contract_symbol": "NIFTY 25600 PE",
+                    "strike": 25600,
+                    "option_type": "PE",
+                    "interval": "5m",
+                    "range": "1d",
+                    "anchor_hhmm": "09:15",
+                    "session_date": "2026-12-18",
+                    "data_source": "angelone_option_candles",
+                    "synthetic_bs": False,
+                    "broker_opt_unavailable": False,
+                    "stale_fallback": True,
+                    "spot": 25550.0,
+                    "spot_915_close": 25560.0,
+                    "spot_anchor_close": 25560.0,
+                    "itm1_ce": 25550,
+                    "itm1_pe": 25600,
+                    "vix": 14.5,
+                    "indicators": {"orb_915_high": 151.85},
+                    "candles": completed_bars,
+                }
+                with mock.patch.object(market_data, "get_option_ohlc_candles", return_value=stale_with_fresh_bar), mock.patch.object(
+                    market_data, "is_indian_market_open", return_value=(True, "Market open")
+                ):
+                    ok_scan = market_data.scan_live_option_signals(
+                        "orb_breakout",
+                        "NIFTY",
+                        apply_on="PE",
+                        timeframe="5m",
+                        now_dt=now_925,
+                        user_id=uid,
+                    )
+                    self.assertTrue(ok_scan["triggered"])
+                    self.assertEqual(ok_scan["chosen"]["trigger_bar_hhmm"], "09:20")
+
+                    # Missing the 09:25 closed bar when evaluated at 09:30:10 -> MUST still block stale_fallback
+                    now_930 = datetime(2026, 12, 18, 9, 30, 10, tzinfo=market_data.IST)
+                    blocked_scan = market_data.scan_live_option_signals(
+                        "orb_breakout",
+                        "NIFTY",
+                        apply_on="PE",
+                        timeframe="5m",
+                        now_dt=now_930,
+                        user_id=uid,
+                    )
+                    self.assertFalse(blocked_scan["triggered"])
+                    self.assertIn("stale fallback active", blocked_scan["blocked_reason"])
+        finally:
+            db.DB_PATH = old_db
+            market_data._CACHE.clear()
+            market_data._CACHE_BUCKETS.clear()
+            market_data._AO_FAIL_COOLDOWN.clear()
+            market_data._LAST_GOOD_AO_SNAP.clear()
+            market_data._LAST_GOOD_AO_CANDLES.clear()
+            market_data._LAST_GOOD_OPT_SESSIONS.clear()
+
+    def test_angelone_ws_bar_aggregation_and_dhan_live_coexistence(self) -> None:
+        import struct
+        import time
+        from datetime import datetime, timedelta
+        from unittest import mock
+
+        old_db = db.DB_PATH
+        market_data._CACHE.clear()
+        market_data._CACHE_BUCKETS.clear()
+        market_data._AO_FAIL_COOLDOWN.clear()
+        market_data._LAST_GOOD_AO_SNAP.clear()
+        market_data._LAST_GOOD_AO_CANDLES.clear()
+        market_data._LAST_GOOD_OPT_SESSIONS.clear()
+        market_data._AO_GLOBAL_RL_UNTIL = 0.0
+
+        def _make_ao_packet(mode: int, exch_type: int, token: str, seq: int, exch_ms: int, ltp: float, vol_today: int = 0) -> bytes:
+            tok_b = token.encode("ascii")[:25].ljust(25, b"\x00")
+            head = struct.pack("<BB25sqqq", mode, exch_type, tok_b, seq, exch_ms, int(round(ltp * 100)))
+            if mode == 1:
+                return head
+            tail = struct.pack("<qqq", 75, int(round(ltp * 100)), int(vol_today))
+            return head + tail
+
+        stream = live_feed.live_stream
+        stream.clear_angelone_ws()
+        try:
+            # 1. Binary parser supports Mode 1 (51B) and Mode 2 Quote (75B with volume_today)
+            t_0920_dt = datetime(2026, 12, 18, 9, 20, 10, tzinfo=market_data.IST)
+            ms_0920 = int(t_0920_dt.timestamp() * 1000)
+            p1 = _make_ao_packet(1, 2, "61201", 1, ms_0920, 148.5)
+            self.assertEqual(len(p1), 51)
+            d1 = live_feed.parse_angelone_binary_tick(p1)
+            self.assertIsNotNone(d1)
+            assert d1 is not None
+            self.assertEqual(d1["ltp"], 148.5)
+            self.assertIsNone(d1["volume_today"])
+
+            p2 = _make_ao_packet(2, 2, "61201", 2, ms_0920, 152.25, vol_today=120000)
+            self.assertEqual(len(p2), 75)
+            d2 = live_feed.parse_angelone_binary_tick(p2)
+            self.assertIsNotNone(d2)
+            assert d2 is not None
+            self.assertEqual(d2["ltp"], 152.25)
+            self.assertEqual(d2["volume_today"], 120000)
+
+            # 2. LiveMarketStream records 1m bars & computes exact delta_vol across minutes and resamples to 5m
+            t_0920_ts = t_0920_dt.timestamp()
+            with stream._lock:
+                stream._ws_connected = True
+                stream._ws_connected_since = t_0920_ts - 60.0
+                stream._ws_token_sub_since["2:61201"] = t_0920_ts - 60.0
+                stream._ws_last_tick_ts = time.time()
+                # First tick baseline volume = 100000 (delta_vol=0), second tick = 104500 (+4500), next min = 112000 (+7500)
+                stream._record_ws_1m_bar("2:61201", t_0920_ts, 149.0, volume_today=100000)
+                stream._record_ws_1m_bar("2:61201", t_0920_ts + 25.0, 156.5, volume_today=104500)
+                stream._record_ws_1m_bar("2:61201", t_0920_ts + 75.0, 154.0, volume_today=112000)
+                # Weekend/post-close tick must be ignored
+                sat_ts = datetime(2026, 12, 19, 10, 0, tzinfo=market_data.IST).timestamp()
+                stream._record_ws_1m_bar("2:61201", sat_ts, 999.0, volume_today=500000)
+
+            ws_5m, covered_since, ws_live = stream.get_ws_resampled_candles(
+                "NFO", "61201", interval="5m", range_str="1d", session_date="2026-12-18"
+            )
+            self.assertTrue(ws_live)
+            self.assertGreater(covered_since, 0.0)
+            self.assertEqual(len(ws_5m), 1)
+            self.assertEqual(ws_5m[0]["hhmm"], "09:20")
+            self.assertEqual(ws_5m[0]["open"], 149.0)
+            self.assertEqual(ws_5m[0]["high"], 156.5)
+            self.assertEqual(ws_5m[0]["low"], 149.0)
+            self.assertEqual(ws_5m[0]["close"], 154.0)
+            self.assertEqual(ws_5m[0]["volume"], 12000)
+
+            # 3. fetch_angelone_candles builds bar rollover (09:20 closed at 09:25:05) from WS + _LAST_GOOD_AO_CANDLES with ZERO REST calls
+            with tempfile.TemporaryDirectory() as td:
+                db.DB_PATH = os.path.join(td, "ws_dhan.db")
+                db.init_db()
+                created = db.create_user("hybrid@gammadesk.in", "Hybrid User", "Secret123!")
+                uid = created["user"]["id"]
+                conn = db.get_conn()
+                try:
+                    ts_now = db.now_ist_iso()
+                    # Angel One CONNECTED (not primary) for Paper/Market Data
+                    conn.execute(
+                        """
+                        UPDATE broker_connections
+                        SET status = 'CONNECTED', api_key = ?, client_id = 'C999', access_token = ?, feed_token = ?, is_primary = 0, last_verified_at = ?
+                        WHERE user_id = ? AND broker_code = 'angelone'
+                        """,
+                        (
+                            db.encrypt_secret("AK_HYBRID"),
+                            db.encrypt_secret("JWT_HYBRID"),
+                            db.encrypt_secret("FEED_HYBRID"),
+                            ts_now,
+                            uid,
+                        ),
+                    )
+                    # Dhan CONNECTED & PRIMARY (is_primary=1) for LIVE execution
+                    conn.execute(
+                        """
+                        UPDATE broker_connections
+                        SET status = 'CONNECTED', client_id = 'DHAN123', access_token = ?, is_primary = 1, last_verified_at = ?
+                        WHERE user_id = ? AND broker_code = 'dhan'
+                        """,
+                        (db.encrypt_secret("DHAN_JWT_XYZ"), ts_now, uid),
+                    )
+                    conn.commit()
+                finally:
+                    conn.close()
+
+                ao_client = brokers.AngelOneClient("AK_HYBRID", "JWT_HYBRID")
+                # Backfill REST only once at 09:20:05 returning 09:15 bar
+                rest_calls = {"n": 0}
+
+                def fake_get_candle_data(exch, tok, interval, w_from, w_to):
+                    rest_calls["n"] += 1
+                    return {
+                        "candles": [
+                            ["2026-12-18T09:15:00+05:30", 145.0, 151.85, 140.0, 148.0, 20000],
+                        ],
+                        "latency_ms": 14,
+                    }
+
+                class _FakeDT(datetime):
+                    current = datetime(2026, 12, 18, 9, 20, 5, tzinfo=market_data.IST)
+
+                    @classmethod
+                    def now(cls, tz=None):
+                        return cls.current if tz is None else cls.current.astimezone(tz)
+
+                with mock.patch.object(ao_client, "get_candle_data", side_effect=fake_get_candle_data), mock.patch.object(
+                    market_data, "datetime", _FakeDT
+                ):
+                    first_res = market_data.fetch_angelone_candles(ao_client, "NFO", "61201", interval="5m", range_str="1d", ttl_seconds=120)
+                    self.assertEqual(rest_calls["n"], 1)
+                    self.assertEqual([c["hhmm"] for c in first_res["candles"]], ["09:15", "09:20"])
+
+                    # Advance clock past 09:25 bar rollover; cache bucket changes, MUST merge WS bar 09:20 with 0 REST calls!
+                    _FakeDT.current = datetime(2026, 12, 18, 9, 25, 5, tzinfo=market_data.IST)
+                    with stream._lock:
+                        stream._ws_last_tick_ts = time.time()
+                    rollover_res = market_data.fetch_angelone_candles(ao_client, "NFO", "61201", interval="5m", range_str="1d", ttl_seconds=120)
+                    self.assertEqual(rest_calls["n"], 1)
+                    self.assertTrue(rollover_res.get("ws_aggregated"))
+                    self.assertEqual([c["hhmm"] for c in rollover_res["candles"]], ["09:15", "09:20"])
+                    self.assertEqual(rollover_res["candles"][-1]["close"], 154.0)
+                    self.assertEqual(rollover_res["candles"][-1]["volume"], 12000)
+
+                # 4. Dual-broker coexistence: Paper scan uses Angel One data; LIVE scan places order via Dhan (primary)
+                tmp_master = brokers.InstrumentMasterCache(cache_path=os.path.join(td, "hybrid_master.json"))
+                tmp_master.load_from_rows(
+                    [
+                        {
+                            "token": "61201",
+                            "symbol": "NIFTY22DEC2625600PE",
+                            "name": "NIFTY",
+                            "expiry": "22DEC2026",
+                            "strike": "2560000.000000",
+                            "lotsize": "65",
+                            "instrumenttype": "OPTIDX",
+                            "exch_seg": "NFO",
+                        }
+                    ]
+                )
+                good_quote = {
+                    "quotes": {
+                        "NSE:99926000": {"exchange": "NSE", "symbolToken": "99926000", "ltp": 25550.0, "close": 25600.0, "open": 25580.0},
+                        "BSE:99919000": {"exchange": "BSE", "symbolToken": "99919000", "ltp": 84100.0, "close": 84200.0, "open": 84150.0},
+                        "NSE:99926017": {"exchange": "NSE", "symbolToken": "99926017", "ltp": 14.5, "close": 14.5, "open": 14.5},
+                    },
+                    "latency_ms": 9,
+                }
+                now_925 = datetime(2026, 12, 18, 9, 25, 10, tzinfo=market_data.IST)
+                dhan_orders: list[tuple] = []
+
+                class _FakeScanDT(datetime):
+                    @classmethod
+                    def now(cls, tz=None):
+                        return now_925 if tz is None else now_925.astimezone(tz)
+
+                def fake_dhan_place(self_d, exchange_segment, security_id, side, qty, order_type, price=0.0, product_type="INTRADAY"):
+                    dhan_orders.append((exchange_segment, security_id, side, qty, order_type, price))
+                    return {"order_id": "DHAN_ORD_9001", "latency_ms": 18}
+
+                def fake_hybrid_candles(exch, tok, interval, w_from, w_to):
+                    if exch == "NSE":
+                        return {
+                            "candles": [
+                                ["2026-12-18T09:15:00+05:30", 25580.0, 25590.0, 25540.0, 25560.0, 0],
+                                ["2026-12-18T09:20:00+05:30", 25560.0, 25570.0, 25530.0, 25545.0, 0],
+                            ],
+                            "latency_ms": 8,
+                        }
+                    return {
+                        "candles": [
+                            ["2026-12-18T09:15:00+05:30", 145.0, 151.85, 140.0, 148.0, 20000],
+                            ["2026-12-18T09:20:00+05:30", 148.0, 156.50, 147.0, 154.0, 12000],
+                        ],
+                        "latency_ms": 10,
+                    }
+
+                market_data._CACHE.clear()
+                market_data._CACHE_BUCKETS.clear()
+                market_data._LAST_GOOD_AO_CANDLES.clear()
+
+                with mock.patch.object(brokers, "instrument_master", tmp_master), mock.patch.object(
+                    market_data, "fetch_yahoo_chart", side_effect=AssertionError("Yahoo must not be called")
+                ), mock.patch.object(
+                    market_data, "is_indian_market_open", return_value=(True, "Market open")
+                ), mock.patch.object(
+                    market_data, "datetime", _FakeScanDT
+                ), mock.patch.object(
+                    db, "now_ist", return_value=now_925
+                ), mock.patch.object(
+                    brokers.AngelOneClient, "get_market_quote", return_value=good_quote
+                ), mock.patch.object(
+                    brokers.AngelOneClient, "get_candle_data", side_effect=fake_hybrid_candles
+                ), mock.patch.object(
+                    live_feed.live_stream, "get_option_ltp", return_value=(154.5, "angelone_ws")
+                ), mock.patch.object(
+                    brokers.DhanHQClient, "place_order", fake_dhan_place
+                ):
+                    conn = db.get_conn()
+                    try:
+                        # Paper mode strategy scan -> uses Angel One candles, places PAPER trade
+                        conn.execute(
+                            "UPDATE strategies SET mode = 'PAPER', index_symbol = 'NIFTY', apply_on = 'PE', timeframe = '5m', no_trade_start = '', no_trade_end = '' WHERE user_id = ? AND slug = 'orb_breakout'",
+                            (uid,),
+                        )
+                        conn.commit()
+                        p_status, p_res = engine._execute_strategy_scan(conn, uid, "orb_breakout", {})
+                        self.assertEqual(p_status, 200)
+                        self.assertTrue(p_res["triggered"])
+                        self.assertEqual(p_res["mode"], "PAPER")
+                        self.assertTrue(str(p_res["order"]["broker_order_id"]).startswith("PPR"))
+                        self.assertEqual(len(dhan_orders), 0)
+                        p_ord = conn.execute(
+                            "SELECT broker_code FROM orders WHERE user_id = ? AND broker_order_id = ?",
+                            (uid, p_res["order"]["broker_order_id"]),
+                        ).fetchone()
+                        self.assertEqual(p_ord["broker_code"], "paper")
+                        p_log = conn.execute(
+                            "SELECT message FROM logs WHERE user_id = ? AND source = 'orb_breakout' AND level = 'SIGNAL' ORDER BY id DESC LIMIT 1",
+                            (uid,),
+                        ).fetchone()
+                        self.assertIn("src=angelone_option_candles", p_log["message"])
+
+                        # Switch to LIVE mode -> still scans Angel One option candles, routes live order to Dhan!
+                        conn.execute("DELETE FROM positions WHERE user_id = ?", (uid,))
+                        conn.execute("UPDATE strategies SET mode = 'LIVE' WHERE user_id = ? AND slug = 'orb_breakout'", (uid,))
+                        conn.commit()
+                        l_status, l_res = engine._execute_strategy_scan(conn, uid, "orb_breakout", {})
+                        self.assertEqual(l_status, 200)
+                        self.assertTrue(l_res["triggered"])
+                        self.assertEqual(l_res["mode"], "LIVE")
+                        self.assertEqual(l_res["order"]["broker_order_id"], "DHAN_ORD_9001")
+                        l_ord = conn.execute(
+                            "SELECT broker_code FROM orders WHERE user_id = ? AND broker_order_id = ?",
+                            (uid, l_res["order"]["broker_order_id"]),
+                        ).fetchone()
+                        self.assertEqual(l_ord["broker_code"], "dhan")
+                        self.assertEqual(len(dhan_orders), 1)
+                        self.assertEqual(dhan_orders[0][0], "NSE_FNO")
+                        self.assertEqual(dhan_orders[0][2], "BUY")
+                    finally:
+                        conn.close()
+        finally:
+            db.DB_PATH = old_db
+            stream.clear_angelone_ws()
+            market_data._CACHE.clear()
+            market_data._CACHE_BUCKETS.clear()
+            market_data._AO_FAIL_COOLDOWN.clear()
+            market_data._LAST_GOOD_AO_SNAP.clear()
+            market_data._LAST_GOOD_AO_CANDLES.clear()
+            market_data._LAST_GOOD_OPT_SESSIONS.clear()
+            market_data._AO_GLOBAL_RL_UNTIL = 0.0
 
 
 if __name__ == "__main__":

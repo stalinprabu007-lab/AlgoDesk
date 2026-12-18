@@ -134,6 +134,10 @@ async function main() {
       }
 
       const buf = Buffer.from(await upstream.arrayBuffer());
+      const contentDisposition = upstream.headers.get('content-disposition');
+      if (contentDisposition) {
+        res.setHeader('Content-Disposition', contentDisposition);
+      }
       res.status(upstream.status).setHeader('Content-Type', contentType).send(buf);
     } catch (err) {
       if (controller.signal.aborted) return;

@@ -57,3 +57,51 @@ export async function apiRequest<T>(path: string, options: RequestInit = {}): Pr
 
   return data as T;
 }
+
+export async function apiDownload(path: string, fallbackFilename: string): Promise<string> {
+  const token = getStoredToken();
+  const headers: Record<string, string> = {
+    'X-Requested-With': 'AlgoDeskSPA',
+  };
+  if (token) {
+    headers['Authorization'] = `Bearer ${token}`;
+  }
+
+  const res = await fetch(path, {
+    credentials: 'include',
+    headers,
+  });
+
+  if (!res.ok) {
+    if (res.status === 401 && !path.startsWith('/api/auth/')) {
+      setStoredToken('');
+      unauthorizedListeners.forEach((cb) => cb());
+    }
+    const text = await res.text().catch(() => '');
+    let errMsg = `Download failed with HTTP ${res.status}`;
+    try {
+      const parsed = text ? JSON.parse(text) : {};
+      if (typeof parsed === 'object' && parsed !== null && 'error' in parsed) {
+        errMsg = String((parsed as { error: unknown }).error);
+      }
+    } catch {
+      if (text) errMsg = text;
+    }
+    throw new Error(errMsg);
+  }
+
+  const blob = await res.blob();
+  const disp = res.headers.get('content-disposition') || '';
+  const match = disp.match(/filename="?([^"]+)"?/i);
+  const filename = match?.[1] || fallbackFilename;
+
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement('a');
+  a.href = url;
+  a.download = filename;
+  document.body.appendChild(a);
+  a.click();
+  document.body.removeChild(a);
+  window.setTimeout(() => URL.revokeObjectURL(url), 1000);
+  return filename;
+}

@@ -10,8 +10,9 @@ import {
   Clock,
   X,
   Trash2,
+  Download,
 } from 'lucide-react';
-import { apiRequest } from '../api/client';
+import { apiDownload, apiRequest } from '../api/client';
 import { StrategyRecord } from '../types/trading';
 import { formatINR, formatSignedINR } from '../utils/formatting';
 import {
@@ -99,6 +100,8 @@ export const StrategiesPage: React.FC<StrategiesPageProps> = ({
   const [deletingTarget, setDeletingTarget] = useState<StrategyRecord | null>(null);
   const [deletingBusy, setDeletingBusy] = useState(false);
   const [importOpen, setImportOpen] = useState(false);
+  const [exportingAll, setExportingAll] = useState(false);
+  const [exportingSlug, setExportingSlug] = useState(false);
   const [feedback, setFeedback] = useState<{ type: 'ok' | 'err'; text: string } | null>(null);
 
   const openEditModal = (st: StrategyRecord) => {
@@ -463,6 +466,36 @@ export const StrategiesPage: React.FC<StrategiesPageProps> = ({
     reader.readAsText(file);
   };
 
+  const handleExportAllPython = async () => {
+    if (exportingAll) return;
+    setExportingAll(true);
+    try {
+      const fname = await apiDownload('/api/strategies/export-all', 'algodesk_strategies.zip');
+      setFeedback({
+        type: 'ok',
+        text: `Exported all ${strategies.length} Python strategies into ${fname}.`,
+      });
+    } catch (err) {
+      setFeedback({ type: 'err', text: err instanceof Error ? err.message : 'Could not export Python strategies' });
+    } finally {
+      setExportingAll(false);
+    }
+  };
+
+  const handleExportSinglePython = async (st: StrategyRecord) => {
+    if (exportingSlug) return;
+    setExportingSlug(true);
+    try {
+      const fallback = st.filename || `${st.slug}.py`;
+      const fname = await apiDownload(`/api/strategies/${st.slug}/export`, fallback);
+      setFeedback({ type: 'ok', text: `Downloaded ${fname}.` });
+    } catch (err) {
+      setFeedback({ type: 'err', text: err instanceof Error ? err.message : 'Could not export Python file' });
+    } finally {
+      setExportingSlug(false);
+    }
+  };
+
   const liveCount = strategies.filter((s) => s.mode === 'LIVE').length;
   const livePaperCount = strategies.filter((s) => s.mode === 'LIVE_PAPER').length;
   const paperCount = strategies.filter((s) => s.mode === 'PAPER').length;
@@ -584,6 +617,17 @@ export const StrategiesPage: React.FC<StrategiesPageProps> = ({
           >
             <Play className="h-3.5 w-3.5" />
             <span>{deployingLive ? 'Activating…' : 'Activate All Live'}</span>
+          </button>
+
+          <button
+            type="button"
+            onClick={handleExportAllPython}
+            disabled={exportingAll || loading || strategies.length === 0}
+            title="Download all strategies as standalone .py files (.zip bundle)"
+            className="inline-flex items-center gap-1.5 rounded-lg border border-violet-400/45 bg-white/85 px-3 py-1.5 text-xs font-semibold text-violet-700 shadow-xs transition-colors hover:bg-violet-50 dark:border-violet-400/35 dark:bg-[#141022]/80 dark:text-violet-200 dark:shadow-none dark:hover:bg-violet-500/20 disabled:opacity-50 whitespace-nowrap shrink-0"
+          >
+            <Download className="h-3.5 w-3.5" />
+            <span>{exportingAll ? 'Exporting…' : 'Export All .py'}</span>
           </button>
 
           <button
@@ -767,11 +811,13 @@ export const StrategiesPage: React.FC<StrategiesPageProps> = ({
                 : 'No Skip';
             const dailyCap = st.max_daily_loss ?? 1000;
             const trailBadge = formatTrailShort(st);
+            const totalCharges = st.total_charges ?? 0;
+            const grossPnl = st.gross_pnl ?? net;
 
             return (
               <div
                 key={st.slug}
-                className="glass-panel flex min-w-0 flex-col justify-between rounded-xl p-4 transition-colors hover:border-violet-500/45 dark:hover:border-violet-400/35"
+                className="glass-panel flex min-w-0 flex-col justify-between rounded-xl p-3.5 2xl:p-4 transition-colors hover:border-violet-500/45 dark:hover:border-violet-400/35"
               >
                 <div>
                   {/* Row 1: Index + Status on top + Paper / Live+Paper / Live below cleanly */}
@@ -919,20 +965,32 @@ export const StrategiesPage: React.FC<StrategiesPageProps> = ({
 
                   {/* Row 3: Prominent NET P&L + 2-Col Booked / Open */}
                   <div className="mt-3 tabular-nums">
-                    <div className="flex items-baseline gap-1.5">
+                    <div className="flex items-baseline justify-between gap-2">
+                      <div className="flex items-baseline gap-1.5">
+                        <span
+                          className={`font-mono text-2xl font-bold tracking-tight ${
+                            net > 0
+                              ? 'text-emerald-600 dark:text-emerald-300'
+                              : net < 0
+                              ? 'text-rose-600 dark:text-rose-400'
+                              : 'text-slate-900 dark:text-white'
+                          }`}
+                        >
+                          {formatSignedINR(net)}
+                        </span>
+                        <span className="font-mono text-[11px] font-semibold uppercase tracking-wider text-slate-500">
+                          NET{st.mode === 'LIVE_PAPER' && (st.paper_trades_count ?? 0) > 0 ? ' (P)' : ''}
+                        </span>
+                      </div>
                       <span
-                        className={`font-mono text-2xl font-bold tracking-tight ${
-                          net > 0
-                            ? 'text-emerald-600 dark:text-emerald-300'
-                            : net < 0
-                            ? 'text-rose-600 dark:text-rose-400'
-                            : 'text-slate-900 dark:text-white'
-                        }`}
+                        className="font-mono text-[10px] text-slate-500 dark:text-slate-400 whitespace-nowrap"
+                        title={
+                          totalCharges > 0
+                            ? `Gross ${formatSignedINR(grossPnl)} minus ${formatINR(totalCharges, true)} statutory charges (Brokerage, STT, Exchange, SEBI, Stamp, 18% GST)`
+                            : 'Net after all statutory charges (Brokerage, STT, Exchange, SEBI, Stamp, 18% GST)'
+                        }
                       >
-                        {formatSignedINR(net)}
-                      </span>
-                      <span className="font-mono text-[11px] font-semibold uppercase tracking-wider text-slate-500">
-                        NET{st.mode === 'LIVE_PAPER' && (st.paper_trades_count ?? 0) > 0 ? ' (P)' : ''}
+                        {totalCharges > 0 ? `after ${formatINR(totalCharges)} chg` : 'after all chg'}
                       </span>
                     </div>
                     {(st.mode === 'LIVE_PAPER' || ((st.live_trades_count ?? 0) > 0 && (st.paper_trades_count ?? 0) > 0)) && (
@@ -1047,22 +1105,22 @@ export const StrategiesPage: React.FC<StrategiesPageProps> = ({
                   </div>
                 </div>
 
-                {/* Row 6: Spacious Action Footer */}
-                <div className="mt-3 flex flex-wrap items-center justify-between gap-1.5 border-t border-violet-500/12 dark:border-violet-300/12 pt-3">
-                  <div className="flex items-center gap-1.5 shrink-0">
+                {/* Row 6: Single-Line Action Footer */}
+                <div className="mt-3 flex items-center justify-between gap-1 border-t border-violet-500/12 dark:border-violet-300/12 pt-3">
+                  <div className="flex items-center gap-1 shrink-0">
                     {!isPaused ? (
                       <button
                         type="button"
                         onClick={() => handleModeChange(st, 'PAUSED')}
                         title="Pause strategy"
                         aria-label={`Pause ${st.name}`}
-                        className="inline-flex h-8 items-center gap-1.5 rounded-lg border border-violet-300/70 bg-white/85 px-2.5 text-xs font-medium text-slate-700 shadow-xs hover:border-violet-500/45 hover:text-slate-900 dark:border-violet-300/15 dark:bg-[#141022]/75 dark:text-slate-200 dark:shadow-none dark:hover:border-violet-400/35 dark:hover:text-white whitespace-nowrap"
+                        className="inline-flex h-7 items-center gap-1 rounded-lg border border-violet-300/70 bg-white/85 px-2 text-[11px] font-medium text-slate-700 shadow-xs hover:border-violet-500/45 hover:text-slate-900 dark:border-violet-300/15 dark:bg-[#141022]/75 dark:text-slate-200 dark:shadow-none dark:hover:border-violet-400/35 dark:hover:text-white whitespace-nowrap"
                       >
-                        <Pause className="h-3.5 w-3.5 text-violet-600 dark:text-violet-300" />
+                        <Pause className="h-3 w-3 text-violet-600 dark:text-violet-300" />
                         <span>Pause</span>
                       </button>
                     ) : (
-                      <span className="inline-flex h-8 items-center rounded-lg border border-violet-200/80 bg-violet-50/90 px-2.5 font-mono text-[11px] text-slate-500 dark:border-violet-300/12 dark:bg-[#100D1B]/60 dark:text-slate-400 whitespace-nowrap">
+                      <span className="inline-flex h-7 items-center rounded-lg border border-violet-200/80 bg-violet-50/90 px-2 font-mono text-[10.5px] text-slate-500 dark:border-violet-300/12 dark:bg-[#100D1B]/60 dark:text-slate-400 whitespace-nowrap">
                         Paused
                       </span>
                     )}
@@ -1073,21 +1131,21 @@ export const StrategiesPage: React.FC<StrategiesPageProps> = ({
                       disabled={!marketOpen}
                       title={!marketOpen ? marketStatus || 'Market is closed' : 'Check signal now'}
                       aria-label={`Check signal for ${st.name}`}
-                      className="inline-flex h-8 w-8 items-center justify-center rounded-lg border border-violet-300/70 bg-white/85 text-slate-600 shadow-xs hover:border-violet-500/45 hover:text-slate-900 dark:border-violet-300/15 dark:bg-[#141022]/75 dark:text-slate-300 dark:shadow-none dark:hover:border-violet-400/35 dark:hover:text-white disabled:cursor-not-allowed disabled:opacity-40"
+                      className="inline-flex h-7 w-6 2xl:w-7 items-center justify-center rounded-lg border border-violet-300/70 bg-white/85 text-slate-600 shadow-xs hover:border-violet-500/45 hover:text-slate-900 dark:border-violet-300/15 dark:bg-[#141022]/75 dark:text-slate-300 dark:shadow-none dark:hover:border-violet-400/35 dark:hover:text-white disabled:cursor-not-allowed disabled:opacity-40 shrink-0"
                     >
-                      <RefreshCw className="h-3.5 w-3.5" />
+                      <RefreshCw className="h-3 w-3" />
                     </button>
                   </div>
 
-                  <div className="flex items-center gap-1.5 shrink-0">
+                  <div className="flex items-center gap-1 shrink-0">
                     <button
                       type="button"
                       onClick={() => onOpenBacktest(st.slug)}
                       title="Backtest"
                       aria-label={`Backtest ${st.name}`}
-                      className="inline-flex h-8 items-center gap-1 rounded-lg border border-violet-300/70 bg-white/85 px-2.5 text-xs font-medium text-slate-700 shadow-xs hover:border-violet-500/45 hover:text-slate-900 dark:border-violet-300/15 dark:bg-[#141022]/75 dark:text-slate-200 dark:shadow-none dark:hover:border-violet-400/35 dark:hover:text-white whitespace-nowrap"
+                      className="inline-flex h-7 items-center gap-1 rounded-lg border border-violet-300/70 bg-white/85 px-1.5 2xl:px-2 text-[11px] font-medium text-slate-700 shadow-xs hover:border-violet-500/45 hover:text-slate-900 dark:border-violet-300/15 dark:bg-[#141022]/75 dark:text-slate-200 dark:shadow-none dark:hover:border-violet-400/35 dark:hover:text-white whitespace-nowrap shrink-0"
                     >
-                      <History className="h-3.5 w-3.5 text-slate-500 dark:text-slate-400" />
+                      <History className="h-3 w-3 text-slate-500 dark:text-slate-400" />
                       <span>Test</span>
                     </button>
 
@@ -1096,9 +1154,9 @@ export const StrategiesPage: React.FC<StrategiesPageProps> = ({
                       onClick={() => onOpenReport(st.slug)}
                       title="Performance Report"
                       aria-label={`Report for ${st.name}`}
-                      className="inline-flex h-8 items-center gap-1 rounded-lg border border-violet-500/35 bg-violet-500/12 px-2.5 text-xs font-semibold text-violet-700 hover:bg-violet-500/20 dark:border-violet-400/30 dark:bg-violet-400/14 dark:text-violet-200 whitespace-nowrap"
+                      className="inline-flex h-7 items-center gap-1 rounded-lg border border-violet-500/35 bg-violet-500/12 px-1.5 2xl:px-2 text-[11px] font-semibold text-violet-700 hover:bg-violet-500/20 dark:border-violet-400/30 dark:bg-violet-400/14 dark:text-violet-200 whitespace-nowrap shrink-0"
                     >
-                      <BarChart3 className="h-3.5 w-3.5 text-violet-600 dark:text-violet-300" />
+                      <BarChart3 className="h-3 w-3 text-violet-600 dark:text-violet-300" />
                       <span>Report</span>
                     </button>
 
@@ -1107,9 +1165,9 @@ export const StrategiesPage: React.FC<StrategiesPageProps> = ({
                       onClick={() => openEditModal(st)}
                       title="Edit strategy settings & Trailing SL"
                       aria-label={`Settings for ${st.name}`}
-                      className="inline-flex h-8 w-8 items-center justify-center rounded-lg border border-violet-300/70 bg-white/85 text-slate-700 shadow-xs hover:border-violet-500/55 hover:text-violet-700 dark:border-violet-300/15 dark:bg-[#141022]/75 dark:text-slate-200 dark:shadow-none dark:hover:border-violet-400/45 dark:hover:text-violet-200"
+                      className="inline-flex h-7 w-6 2xl:w-7 items-center justify-center rounded-lg border border-violet-300/70 bg-white/85 text-slate-700 shadow-xs hover:border-violet-500/55 hover:text-violet-700 dark:border-violet-300/15 dark:bg-[#141022]/75 dark:text-slate-200 dark:shadow-none dark:hover:border-violet-400/45 dark:hover:text-violet-200 shrink-0"
                     >
-                      <SlidersHorizontal className="h-3.5 w-3.5" />
+                      <SlidersHorizontal className="h-3 w-3" />
                     </button>
 
                     <button
@@ -1117,9 +1175,9 @@ export const StrategiesPage: React.FC<StrategiesPageProps> = ({
                       onClick={() => setDeletingTarget(st)}
                       title="Delete Strategy"
                       aria-label={`Delete ${st.name}`}
-                      className="inline-flex h-8 w-8 items-center justify-center rounded-lg border border-violet-300/70 bg-white/85 text-slate-500 shadow-xs hover:border-rose-500/45 hover:bg-rose-50 hover:text-rose-600 dark:border-violet-300/15 dark:bg-[#141022]/75 dark:text-slate-400 dark:shadow-none dark:hover:border-rose-400/45 dark:hover:bg-rose-500/10 dark:hover:text-rose-300"
+                      className="inline-flex h-7 w-6 2xl:w-7 items-center justify-center rounded-lg border border-violet-300/70 bg-white/85 text-slate-500 shadow-xs hover:border-rose-500/45 hover:bg-rose-50 hover:text-rose-600 dark:border-violet-300/15 dark:bg-[#141022]/75 dark:text-slate-400 dark:shadow-none dark:hover:border-rose-400/45 dark:hover:bg-rose-500/10 dark:hover:text-rose-300 shrink-0"
                     >
-                      <Trash2 className="h-3.5 w-3.5" />
+                      <Trash2 className="h-3 w-3" />
                     </button>
                   </div>
                 </div>
@@ -1393,19 +1451,31 @@ export const StrategiesPage: React.FC<StrategiesPageProps> = ({
                 />
               </div>
 
-              <div className="flex items-center justify-between gap-3 border-t border-violet-500/18 dark:border-violet-300/15 pt-4">
-                <button
-                  type="button"
-                  onClick={() => {
-                    const target = editing;
-                    setEditing(null);
-                    setDeletingTarget(target);
-                  }}
-                  className="inline-flex items-center gap-1.5 rounded-lg border border-rose-500/35 bg-rose-50 px-3.5 py-2 text-xs font-medium text-rose-700 hover:border-rose-500/55 hover:bg-rose-100 dark:border-rose-400/30 dark:bg-rose-500/10 dark:text-rose-300 dark:hover:border-rose-400/50 dark:hover:bg-rose-500/20"
-                >
-                  <Trash2 className="h-3.5 w-3.5" />
-                  <span>Delete Strategy</span>
-                </button>
+              <div className="flex flex-wrap items-center justify-between gap-3 border-t border-violet-500/18 dark:border-violet-300/15 pt-4">
+                <div className="flex items-center gap-2">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      const target = editing;
+                      setEditing(null);
+                      setDeletingTarget(target);
+                    }}
+                    className="inline-flex items-center gap-1.5 rounded-lg border border-rose-500/35 bg-rose-50 px-3.5 py-2 text-xs font-medium text-rose-700 hover:border-rose-500/55 hover:bg-rose-100 dark:border-rose-400/30 dark:bg-rose-500/10 dark:text-rose-300 dark:hover:border-rose-400/50 dark:hover:bg-rose-500/20"
+                  >
+                    <Trash2 className="h-3.5 w-3.5" />
+                    <span>Delete Strategy</span>
+                  </button>
+
+                  <button
+                    type="button"
+                    disabled={exportingSlug}
+                    onClick={() => handleExportSinglePython(editing)}
+                    className="inline-flex items-center gap-1.5 rounded-lg border border-violet-400/40 bg-violet-50/80 px-3.5 py-2 text-xs font-medium text-violet-700 hover:bg-violet-100 dark:border-violet-400/30 dark:bg-violet-500/10 dark:text-violet-200 dark:hover:bg-violet-500/20 disabled:opacity-50"
+                  >
+                    <Download className="h-3.5 w-3.5" />
+                    <span>{exportingSlug ? 'Exporting…' : 'Export .py'}</span>
+                  </button>
+                </div>
                 <div className="flex items-center gap-3">
                   <button
                     type="button"

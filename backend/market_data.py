@@ -30,6 +30,7 @@ ANGELONE_INDEX_TOKENS = {
 _CACHE: dict[str, tuple[float, object]] = {}
 _CACHE_BUCKETS: dict[str, tuple[str, int]] = {}
 _AO_FAIL_COOLDOWN: dict[str, float] = {}
+_LAST_GOOD_AO_SNAP: dict[str, tuple[float, dict]] = {}
 _LAST_GOOD_AO_CANDLES: dict[str, dict] = {}
 _LAST_GOOD_YAHOO: dict[str, dict] = {}
 _LAST_GOOD_OPT_SESSIONS: dict[tuple[str, int, str, str, str], tuple[dict[str, list[dict]], list[str]]] = {}
@@ -37,7 +38,8 @@ _FETCH_LOCKS_GUARD = threading.Lock()
 _FETCH_LOCKS: dict[str, threading.Lock] = {}
 _AO_HIST_LOCK = threading.Lock()
 _AO_LAST_HIST_CALL_TS: float = 0.0
-_AO_HIST_MIN_GAP_SEC: float = 0.36
+_AO_HIST_MIN_GAP_SEC: float = 0.45
+_AO_GLOBAL_RL_UNTIL: float = 0.0
 
 
 def _get_fetch_lock(cache_key: str) -> threading.Lock:
@@ -130,21 +132,67 @@ def _subscribe_live_ws_option(exchange: str, symbol_token: str) -> None:
         pass
 
 
-def _get_connected_angelone_client() -> _brokers.AngelOneClient | None:
+def _get_live_stream_spot_vix(index_symbol: str) -> tuple[float, float] | None:
+    import sys
+
+    lf = sys.modules.get("live_feed") or sys.modules.get("backend.live_feed")
+    if lf is None:
+        return None
+    stream = getattr(lf, "live_stream", None)
+    if stream is None:
+        return None
+    try:
+        snap = getattr(stream, "_snapshot", None)
+        snap_ts = float(getattr(stream, "_snapshot_ts", 0.0) or 0.0)
+        ws_conn = bool(getattr(stream, "_ws_connected", False))
+        if not snap or (not ws_conn and (time.time() - snap_ts) > 20.0):
+            return None
+        ds = str(snap.get("data_source") or "")
+        fm = str(snap.get("feed_mode") or "")
+        if "AngelOne" not in ds and fm != "SmartWebSocketV2":
+            return None
+        tickers = snap.get("tickers") or {}
+        px = float((tickers.get(index_symbol.upper()) or {}).get("price") or 0.0)
+        vix = float((tickers.get("INDIAVIX") or {}).get("price") or 14.5)
+        if px > 0:
+            return round(px, 2), round(vix, 2)
+    except Exception:
+        return None
+    return None
+
+
+def _get_connected_angelone_client(
+    *,
+    respect_snap_cooldown: bool = False,
+    user_id: int | None = None,
+) -> _brokers.AngelOneClient | None:
     try:
         conn = _db.get_conn()
         try:
-            row = conn.execute(
-                "SELECT api_key, access_token FROM broker_connections WHERE broker_code = 'angelone' AND status = 'CONNECTED' AND access_token != '' ORDER BY is_primary DESC, id DESC LIMIT 1"
-            ).fetchone()
+            row = None
+            if user_id is not None:
+                row = conn.execute(
+                    "SELECT api_key, access_token, last_verified_at FROM broker_connections WHERE user_id = ? AND broker_code = 'angelone' AND status = 'CONNECTED' AND access_token != '' LIMIT 1",
+                    (int(user_id),),
+                ).fetchone()
+            if row is None:
+                row = conn.execute(
+                    "SELECT api_key, access_token, last_verified_at FROM broker_connections WHERE broker_code = 'angelone' AND status = 'CONNECTED' AND access_token != '' ORDER BY (last_verified_at != '') DESC, last_verified_at DESC, is_primary DESC, id DESC LIMIT 1"
+                ).fetchone()
         finally:
             conn.close()
-        if not row or not row["api_key"] or not row["access_token"]:
+        dec = _db.decrypt_broker_row(row)
+        if not dec:
             return None
-        tok_key = f"{row['api_key']}:{row['access_token'][:16]}"
-        if (time.time() - _AO_FAIL_COOLDOWN.get(tok_key, 0.0)) < 15.0:
+        api_key = str(dec.get("api_key") or "").strip()
+        access_token = str(dec.get("access_token") or "").strip()
+        if not api_key or not access_token or api_key.startswith("enc:") or access_token.startswith("enc:"):
             return None
-        return _brokers.AngelOneClient(str(row["api_key"]), str(row["access_token"]))
+        if respect_snap_cooldown:
+            tok_key = f"{api_key}:{access_token[:16]}"
+            if (time.time() - _AO_FAIL_COOLDOWN.get(tok_key, 0.0)) < 5.0:
+                return None
+        return _brokers.AngelOneClient(api_key, access_token)
     except Exception:
         return None
 
@@ -213,6 +261,123 @@ def parse_angelone_candles(raw_candles: list, interval: str = "5m", range_str: s
     return candles
 
 
+def _merge_ao_candles_with_ws(
+    base_candles: list[dict],
+    ws_candles: list[dict],
+    ws_since_ts: float,
+) -> list[dict]:
+    by_ts: dict[int, dict] = {}
+    for c in base_candles or []:
+        c_copy = dict(c)
+        by_ts[int(c_copy["ts"])] = c_copy
+    for wc in ws_candles or []:
+        ts_k = int(wc["ts"])
+        existing = by_ts.get(ts_k)
+        if existing is None:
+            by_ts[ts_k] = dict(wc)
+        elif float(ts_k) >= float(ws_since_ts) - 60.0:
+            existing["high"] = round(max(float(existing["high"]), float(wc["high"])), 2)
+            existing["low"] = round(min(float(existing["low"]), float(wc["low"])), 2)
+            existing["close"] = float(wc["close"])
+            existing["volume"] = max(int(existing.get("volume") or 0), int(wc.get("volume") or 0))
+    return [by_ts[k] for k in sorted(by_ts.keys())]
+
+
+def _get_live_ws_bars(
+    exchange: str,
+    symbol_token: str,
+    interval: str,
+    range_str: str,
+    today_str: str,
+) -> tuple[list[dict], float, bool]:
+    import sys
+
+    lf = sys.modules.get("live_feed") or sys.modules.get("backend.live_feed")
+    if lf is None:
+        return [], 0.0, False
+    stream = getattr(lf, "live_stream", None)
+    fn = getattr(stream, "get_ws_resampled_candles", None) if stream is not None else None
+    if fn is None:
+        return [], 0.0, False
+    try:
+        return fn(exchange, symbol_token, interval=interval, range_str=range_str, session_date=today_str)
+    except Exception:
+        return [], 0.0, False
+
+
+def _try_build_ws_merged_candles(
+    cache_key: str,
+    exchange: str,
+    symbol_token: str,
+    interval: str,
+    range_str: str,
+    cur_now: datetime,
+    now_ts: float,
+    ttl_seconds: int,
+) -> dict | None:
+    m_open, _ = is_indian_market_open(cur_now)
+    if not m_open or range_str not in ("1d", "5d") or interval not in ("3m", "5m", "15m", "1h"):
+        return None
+    today_str = cur_now.strftime("%Y-%m-%d")
+    ws_bars, ws_since, ws_live = _get_live_ws_bars(exchange, symbol_token, interval, range_str, today_str)
+    if not ws_live or ws_since <= 0:
+        return None
+    last_good = _LAST_GOOD_AO_CANDLES.get(cache_key)
+    if not last_good or not last_good.get("candles"):
+        return None
+
+    bar_mins = _interval_to_minutes(interval)
+    bar_secs = bar_mins * 60
+    sess_start = cur_now.replace(hour=9, minute=15, second=0, microsecond=0)
+    off_sec = (cur_now - sess_start).total_seconds()
+    cur_b = int(off_sec // bar_secs) if off_sec >= 0 else -1
+    expected_prev_ts = int((sess_start + timedelta(minutes=(cur_b - 1) * bar_mins)).timestamp()) if cur_b >= 1 else 0
+
+    last_good_candles = last_good["candles"]
+    last_good_ts = int(last_good_candles[-1].get("ts") or 0)
+    covered_seamless = (last_good_ts >= int(ws_since) - bar_secs) or (
+        ws_since <= sess_start.timestamp() + 10.0 and str(last_good_candles[-1].get("date") or "") < today_str
+    )
+    if not covered_seamless:
+        return None
+
+    merged = _merge_ao_candles_with_ws(last_good_candles, ws_bars, ws_since)
+    if not merged:
+        return None
+    if cur_b >= 1 and expected_prev_ts > 0 and not any(int(c.get("ts") or 0) >= expected_prev_ts for c in merged):
+        return None
+
+    price = round(float(merged[-1]["close"]), 2)
+    dates = sorted({c["date"] for c in merged})
+    prev_close = price
+    if len(dates) >= 2:
+        prev_bars = [c for c in merged if c["date"] == dates[-2]]
+        if prev_bars:
+            prev_close = float(prev_bars[-1]["close"])
+    else:
+        prev_close = float(merged[0]["open"])
+    chg = round(price - prev_close, 2)
+    chg_pct = round(((price - prev_close) / prev_close) * 100.0, 2) if prev_close else 0.0
+    payload = {
+        "symbol": f"{exchange}:{symbol_token}",
+        "price": price,
+        "prev_close": round(prev_close, 2),
+        "change": chg,
+        "change_pct": chg_pct,
+        "candles": merged,
+        "latency_ms": 1,
+        "fetched_at": cur_now.isoformat(),
+        "stale_fallback": False,
+        "ws_aggregated": True,
+    }
+    _CACHE[cache_key] = (now_ts, payload)
+    _CACHE_BUCKETS[cache_key] = (today_str, _intraday_bar_bucket(cur_now, interval))
+    saved_copy = dict(payload)
+    saved_copy["candles"] = [dict(c) for c in merged]
+    _LAST_GOOD_AO_CANDLES[cache_key] = saved_copy
+    return payload
+
+
 def fetch_angelone_candles(
     client: _brokers.AngelOneClient,
     exchange: str,
@@ -222,7 +387,7 @@ def fetch_angelone_candles(
     ttl_seconds: int = 12,
     now_dt: datetime | None = None,
 ) -> dict:
-    global _AO_LAST_HIST_CALL_TS
+    global _AO_LAST_HIST_CALL_TS, _AO_GLOBAL_RL_UNTIL
     cache_key = f"ao:{exchange}:{symbol_token}:{interval}:{range_str}"
     cur_now = now_dt or datetime.now(IST)
     now_ts = time.time()
@@ -244,6 +409,12 @@ def fetch_angelone_candles(
             if disk_cached:
                 _CACHE[cache_key] = (now_ts, disk_cached)
                 return disk_cached
+        elif now_dt is None:
+            ws_merged = _try_build_ws_merged_candles(
+                cache_key, exchange, symbol_token, interval, range_str, cur_now, now_ts, ttl_seconds
+            )
+            if ws_merged is not None:
+                return ws_merged
 
         lookback_days = {
             "1d": 1,
@@ -273,46 +444,97 @@ def fetch_angelone_candles(
         last_latency_ms = 0
         try:
             for w_start, w_end in windows:
-                with _AO_HIST_LOCK:
-                    elapsed = time.time() - _AO_LAST_HIST_CALL_TS
-                    if elapsed < _AO_HIST_MIN_GAP_SEC:
-                        time.sleep(_AO_HIST_MIN_GAP_SEC - elapsed)
-                    res_chunk = client.get_candle_data(
-                        exchange,
-                        symbol_token,
-                        interval,
-                        w_start.strftime("%Y-%m-%d %H:%M"),
-                        w_end.strftime("%Y-%m-%d %H:%M"),
-                    )
-                    _AO_LAST_HIST_CALL_TS = time.time()
-                last_latency_ms = int(res_chunk.get("latency_ms", last_latency_ms))
-                chunk_rows = res_chunk.get("candles") or []
-                if chunk_rows:
-                    combined_raw.extend(chunk_rows)
+                w_from = w_start.strftime("%Y-%m-%d %H:%M")
+                w_to = w_end.strftime("%Y-%m-%d %H:%M")
+                res_chunk = None
+                for attempt in range(2):
+                    with _AO_HIST_LOCK:
+                        now_lock = time.time()
+                        target_ts = max(_AO_LAST_HIST_CALL_TS + _AO_HIST_MIN_GAP_SEC, _AO_GLOBAL_RL_UNTIL)
+                        if target_ts > now_lock:
+                            time.sleep(min(3.0, target_ts - now_lock))
+                        try:
+                            res_chunk = client.get_candle_data(
+                                exchange,
+                                symbol_token,
+                                interval,
+                                w_from,
+                                w_to,
+                            )
+                            _AO_LAST_HIST_CALL_TS = time.time()
+                            break
+                        except Exception as ao_exc:
+                            _AO_LAST_HIST_CALL_TS = time.time()
+                            err_low = str(ao_exc).lower()
+                            is_rate = ("exceed" in err_low or "rate" in err_low or "429" in err_low or "too many" in err_low)
+                            if is_rate:
+                                if attempt == 0:
+                                    time.sleep(0.65)
+                                    continue
+                                _AO_GLOBAL_RL_UNTIL = time.time() + 2.5
+                            raise
+                if res_chunk:
+                    last_latency_ms = int(res_chunk.get("latency_ms", last_latency_ms))
+                    chunk_rows = res_chunk.get("candles") or []
+                    if chunk_rows:
+                        combined_raw.extend(chunk_rows)
             res = {"candles": combined_raw, "latency_ms": last_latency_ms}
         except Exception:
             _AO_LAST_HIST_CALL_TS = time.time()
             stale = _LAST_GOOD_AO_CANDLES.get(cache_key)
             today_str = cur_now.strftime("%Y-%m-%d")
-            if stale and stale.get("candles") and (is_hist or stale["candles"][-1].get("date") == today_str):
+            min_5d_str = (cur_now - timedelta(days=5)).strftime("%Y-%m-%d")
+            stale_ok = bool(
+                stale
+                and stale.get("candles")
+                and (
+                    is_hist
+                    or stale["candles"][-1].get("date") == today_str
+                    or (range_str == "5d" and str(stale["candles"][-1].get("date") or "") >= min_5d_str)
+                )
+            )
+            if stale_ok and stale is not None:
+                stale_candles = [dict(c) for c in stale["candles"]]
+                if now_dt is None and not is_hist:
+                    ws_bars, ws_since, ws_live = _get_live_ws_bars(exchange, symbol_token, interval, range_str, today_str)
+                    if ws_live and ws_bars:
+                        stale_candles = _merge_ao_candles_with_ws(stale_candles, ws_bars, ws_since)
                 stale_copy = dict(stale)
-                stale_copy["candles"] = [dict(c) for c in stale["candles"]]
+                stale_copy["candles"] = stale_candles
                 stale_copy["stale_fallback"] = True
-                backoff_ts = now_ts - max(0, ttl_seconds - 3)
+                backoff_ts = now_ts - max(0, ttl_seconds - 5)
                 _CACHE[cache_key] = (backoff_ts, stale_copy)
                 _CACHE_BUCKETS[cache_key] = (today_str, _intraday_bar_bucket(cur_now, interval))
                 return stale_copy
             raise
 
         candles = parse_angelone_candles(res.get("candles") or [], interval=interval, range_str=range_str)
+        if now_dt is None and not is_hist and range_str in ("1d", "5d") and interval in ("3m", "5m", "15m", "1h"):
+            m_open_ws, _ = is_indian_market_open(cur_now)
+            if m_open_ws:
+                ws_bars, ws_since, ws_live = _get_live_ws_bars(
+                    exchange, symbol_token, interval, range_str, cur_now.strftime("%Y-%m-%d")
+                )
+                if ws_live and ws_bars and candles:
+                    candles = _merge_ao_candles_with_ws(candles, ws_bars, ws_since)
         if not candles:
             stale = _LAST_GOOD_AO_CANDLES.get(cache_key)
             today_str = cur_now.strftime("%Y-%m-%d")
-            if stale and stale.get("candles") and (is_hist or stale["candles"][-1].get("date") == today_str):
+            min_5d_str = (cur_now - timedelta(days=5)).strftime("%Y-%m-%d")
+            stale_ok = bool(
+                stale
+                and stale.get("candles")
+                and (
+                    is_hist
+                    or stale["candles"][-1].get("date") == today_str
+                    or (range_str == "5d" and str(stale["candles"][-1].get("date") or "") >= min_5d_str)
+                )
+            )
+            if stale_ok and stale is not None:
                 stale_copy = dict(stale)
                 stale_copy["candles"] = [dict(c) for c in stale["candles"]]
                 stale_copy["stale_fallback"] = True
-                backoff_ts = now_ts - max(0, ttl_seconds - 3)
+                backoff_ts = now_ts - max(0, ttl_seconds - 5)
                 _CACHE[cache_key] = (backoff_ts, stale_copy)
                 _CACHE_BUCKETS[cache_key] = (today_str, _intraday_bar_bucket(cur_now, interval))
                 return stale_copy
@@ -340,7 +562,28 @@ def fetch_angelone_candles(
             "fetched_at": cur_now.isoformat(),
             "stale_fallback": False,
         }
-        _CACHE[cache_key] = (now_ts, payload)
+        cache_store_ts = now_ts
+        if (
+            now_dt is None
+            and not is_hist
+            and interval in ("1m", "2m", "3m", "5m", "15m", "1h")
+            and range_str in ("1d", "5d")
+            and ttl_seconds > 2
+        ):
+            m_open_cache, _ = is_indian_market_open(cur_now)
+            if m_open_cache:
+                bar_mins_cache = _interval_to_minutes(interval)
+                sess_start_c = cur_now.replace(hour=9, minute=15, second=0, microsecond=0)
+                off_sec_c = (cur_now - sess_start_c).total_seconds()
+                if off_sec_c >= 0:
+                    cur_b_c = int(off_sec_c // (bar_mins_cache * 60))
+                    sec_into_bar = off_sec_c - (cur_b_c * bar_mins_cache * 60)
+                    expected_prev_ts = int((sess_start_c + timedelta(minutes=(cur_b_c - 1) * bar_mins_cache)).timestamp())
+                    last_bar_ts_c = int(candles[-1].get("ts") or 0) if candles else 0
+                    # Within first 3s of a new bar OR if broker historical feed hasn't finalized prior closed bar yet, retry in 2s
+                    if sec_into_bar < 3.0 or (cur_b_c >= 1 and last_bar_ts_c < expected_prev_ts):
+                        cache_store_ts = now_ts - max(0, ttl_seconds - 2)
+        _CACHE[cache_key] = (cache_store_ts, payload)
         _CACHE_BUCKETS[cache_key] = (cur_now.strftime("%Y-%m-%d"), _intraday_bar_bucket(cur_now, interval))
         if candles:
             saved_copy = dict(payload)
@@ -671,7 +914,7 @@ def is_indian_market_open(now_dt: datetime | None = None) -> tuple[bool, str]:
 def _fetch_angelone_market_snapshot(client: _brokers.AngelOneClient, market_open: bool, market_label: str) -> dict | None:
     cache_key = "ao:snapshot"
     now_ts = time.time()
-    ttl = 2 if market_open else 10
+    ttl = 4 if market_open else 10
     cached = _CACHE.get(cache_key)
     if cached and (now_ts - cached[0]) < ttl:
         snap_copy = dict(cached[1])  # type: ignore
@@ -713,19 +956,31 @@ def _fetch_angelone_market_snapshot(client: _brokers.AngelOneClient, market_open
         },
     }
     _CACHE[cache_key] = (now_ts, payload)
+    tok_key = f"{client.api_key}:{client.jwt_token[:16]}"
+    _LAST_GOOD_AO_SNAP[tok_key] = (now_ts, payload)
     return payload
 
 
 def get_live_market_snapshot() -> dict:
     market_open, market_label = is_indian_market_open()
-    ao_client = _get_connected_angelone_client()
+    ao_client = _get_connected_angelone_client(respect_snap_cooldown=False)
     if ao_client is not None:
-        try:
-            ao_snap = _fetch_angelone_market_snapshot(ao_client, market_open, market_label)
-            if ao_snap is not None:
-                return ao_snap
-        except Exception:
-            _mark_angelone_cooldown(ao_client)
+        tok_key = f"{ao_client.api_key}:{ao_client.jwt_token[:16]}"
+        in_cooldown = (time.time() - _AO_FAIL_COOLDOWN.get(tok_key, 0.0)) < 5.0
+        if not in_cooldown:
+            try:
+                ao_snap = _fetch_angelone_market_snapshot(ao_client, market_open, market_label)
+                if ao_snap is not None:
+                    return ao_snap
+            except Exception:
+                _mark_angelone_cooldown(ao_client)
+        last_ao = _LAST_GOOD_AO_SNAP.get(tok_key)
+        if last_ao and (time.time() - last_ao[0]) < 60.0:
+            snap_copy = dict(last_ao[1])
+            snap_copy["market_open"] = market_open
+            snap_copy["market_status"] = market_label
+            snap_copy["ist_time"] = datetime.now(IST).strftime("%A, %d %b %Y · %H:%M:%S IST")
+            return snap_copy
 
     spot_ttl = 2 if market_open else 12
     nifty = fetch_yahoo_chart("^NSEI", interval="5m", range_str="1d", ttl_seconds=spot_ttl)
@@ -926,8 +1181,11 @@ def extract_anchor_spot(spot_candles: list[dict], fallback_spot: float, anchor_h
             hhmm = c.get("hhmm") or str(c.get("time", "")).split(" ")[-1]
             if hhmm == "09:30":
                 return float(c["close"])
-        if len(spot_candles) >= 4:
-            return float(spot_candles[3]["close"])
+        for c in spot_candles:
+            hhmm = c.get("hhmm") or str(c.get("time", "")).split(" ")[-1]
+            if hhmm >= "09:30":
+                return float(c["close"])
+        return float(spot_candles[-1]["close"])
     return float(spot_candles[0]["close"])
 
 
@@ -1560,22 +1818,30 @@ def get_live_option_chain(index_symbol: str = "NIFTY", strikes_around: int = 5) 
     data_source = "Yahoo Fallback"
 
     if ao_client is not None:
+        spot_exch, spot_tok = ANGELONE_INDEX_TOKENS[idx]
         try:
-            spot_exch, spot_tok = ANGELONE_INDEX_TOKENS[idx]
-            spot_data = fetch_angelone_candles(ao_client, spot_exch, spot_tok, interval="5m", range_str="1d", ttl_seconds=5)
-            snap_live = get_live_market_snapshot()
-            spot_live = float(snap_live["tickers"][idx]["price"])
-            if spot_live > 0:
-                spot_data["price"] = spot_live
-            vix_price = float(snap_live["tickers"]["INDIAVIX"]["price"] or 14.5)
-            data_source = "AngelOne SmartAPI"
+            spot_data = fetch_angelone_candles(ao_client, spot_exch, spot_tok, interval="5m", range_str="1d", ttl_seconds=30)
         except Exception:
-            spot_data = None
+            spot_data = _LAST_GOOD_AO_CANDLES.get(f"ao:{spot_exch}:{spot_tok}:5m:1d")
+        try:
+            snap_live = get_live_market_snapshot()
+            if "AngelOne" in str(snap_live.get("data_source") or ""):
+                spot_live = float(snap_live["tickers"][idx]["price"])
+                vix_price = float(snap_live["tickers"]["INDIAVIX"]["price"] or 14.5)
+                if spot_data and spot_live > 0:
+                    spot_data["price"] = spot_live
+                elif spot_live > 0:
+                    spot_data = {"price": spot_live, "candles": [], "fetched_at": datetime.now(IST).isoformat()}
+                data_source = "AngelOne SmartAPI"
+        except Exception:
+            pass
 
-    if spot_data is None or not spot_data.get("candles"):
+    if (ao_client is None) and (spot_data is None or not spot_data.get("candles")):
         spot_data = fetch_yahoo_chart(cfg["yahoo"], interval="5m", range_str="1d", ttl_seconds=12)
         vix_data = fetch_yahoo_chart("^INDIAVIX", interval="5m", range_str="1d", ttl_seconds=15)
         vix_price = float(vix_data["price"] or 14.5)
+    elif spot_data is None:
+        spot_data = {"price": 0.0, "candles": [], "fetched_at": datetime.now(IST).isoformat()}
 
     spot = spot_data["price"]
     iv = max(0.09, vix_price / 100.0)
@@ -1654,6 +1920,8 @@ def get_option_ohlc_candles(
     range_str: str = "1d",
     anchor_hhmm: str = "09:15",
     itm_depth: int = 1,
+    user_id: int | None = None,
+    now_dt: datetime | None = None,
 ) -> dict:
     idx = index_symbol.upper()
     if idx not in ("NIFTY", "SENSEX"):
@@ -1667,40 +1935,65 @@ def get_option_ohlc_candles(
     if safe_interval == "1h" and safe_range == "1d":
         fetch_range = "5d"
 
-    market_open_now, _ = is_indian_market_open()
-    candle_ttl = 12 if market_open_now else 15
-    ao_client = _get_connected_angelone_client()
+    market_open_now, _ = is_indian_market_open(now_dt)
+    candle_ttl = 120 if market_open_now else 30
+    ao_client = _get_connected_angelone_client(user_id=user_id)
 
     spot_data = None
     vix_price = 14.5
     used_angelone_spot = False
 
     if ao_client is not None:
+        spot_exch, spot_tok = ANGELONE_INDEX_TOKENS[idx]
         try:
-            spot_exch, spot_tok = ANGELONE_INDEX_TOKENS[idx]
-            spot_data = fetch_angelone_candles(ao_client, spot_exch, spot_tok, interval=safe_interval, range_str=fetch_range, ttl_seconds=candle_ttl)
-            if spot_data.get("candles"):
-                used_angelone_spot = True
-                try:
-                    ao_snap = _fetch_angelone_market_snapshot(ao_client, market_open_now, "")
-                    if ao_snap:
-                        live_s = float(ao_snap["tickers"][idx]["price"] or 0.0)
-                        if live_s > 0:
-                            spot_data["price"] = live_s
-                        vix_price = float(ao_snap["tickers"]["INDIAVIX"]["price"] or 14.5)
-                except Exception:
-                    pass
+            spot_data = fetch_angelone_candles(ao_client, spot_exch, spot_tok, interval=safe_interval, range_str=fetch_range, ttl_seconds=candle_ttl, now_dt=now_dt)
         except Exception:
             spot_data = None
+        if (spot_data is None or not spot_data.get("candles")) and fetch_range in ("1d", "5d"):
+            cached_ao_spot = _LAST_GOOD_AO_CANDLES.get(f"ao:{spot_exch}:{spot_tok}:{safe_interval}:{fetch_range}")
+            if cached_ao_spot and cached_ao_spot.get("candles"):
+                spot_data = dict(cached_ao_spot)
+                spot_data["candles"] = [dict(c) for c in cached_ao_spot["candles"]]
 
-    if spot_data is None or not spot_data.get("candles"):
-        spot_data = fetch_yahoo_chart(cfg["yahoo"], interval=safe_interval, range_str=fetch_range, ttl_seconds=candle_ttl)
+        live_spot_px = 0.0
+        stream_sv = _get_live_stream_spot_vix(idx)
+        if stream_sv is not None:
+            live_spot_px, vix_price = stream_sv
+        else:
+            try:
+                ao_snap = _fetch_angelone_market_snapshot(ao_client, market_open_now, "")
+                if ao_snap:
+                    live_spot_px = float(ao_snap["tickers"][idx]["price"] or 0.0)
+                    vix_price = float(ao_snap["tickers"]["INDIAVIX"]["price"] or 14.5)
+            except Exception:
+                tok_key = f"{ao_client.api_key}:{ao_client.jwt_token[:16]}"
+                last_ao = _LAST_GOOD_AO_SNAP.get(tok_key)
+                if last_ao:
+                    live_spot_px = float((last_ao[1].get("tickers") or {}).get(idx, {}).get("price") or 0.0)
+                    vix_price = float((last_ao[1].get("tickers") or {}).get("INDIAVIX", {}).get("price") or 14.5)
+
+        if spot_data and spot_data.get("candles"):
+            used_angelone_spot = True
+            if live_spot_px > 0:
+                spot_data["price"] = live_spot_px
+        elif live_spot_px > 0:
+            used_angelone_spot = True
+            spot_data = {
+                "price": live_spot_px,
+                "candles": [],
+                "fetched_at": (now_dt or datetime.now(IST)).isoformat(),
+            }
+    else:
+        spot_data = fetch_yahoo_chart(cfg["yahoo"], interval=safe_interval, range_str=fetch_range, ttl_seconds=12 if market_open_now else 15)
         vix_data = fetch_yahoo_chart("^INDIAVIX", interval="5m", range_str="1d", ttl_seconds=10 if market_open_now else 15)
         vix_price = float(vix_data["price"] or 14.5)
 
-    spot = spot_data["price"]
+    if spot_data is None:
+        spot_data = {"price": 0.0, "candles": [], "fetched_at": (now_dt or datetime.now(IST)).isoformat()}
+
+    spot = float(spot_data.get("price") or 0.0)
     iv = max(0.09, vix_price / 100.0)
-    all_spot_candles = spot_data["candles"]
+    all_spot_candles = spot_data.get("candles") or []
 
     sessions: dict[str, list[dict]] = {}
     for c in all_spot_candles:
@@ -1715,18 +2008,21 @@ def get_option_ohlc_candles(
     itm1 = select_itm_strikes(spot_anchor, idx, depth=1)
     itm_selected = select_itm_strikes(spot_anchor, idx, depth=safe_depth)
     opt_up = option_type.upper() if option_type.upper() in ("CE", "PE") else "CE"
-    resolved_strike = strike if strike else itm_selected[opt_up]
+    resolved_strike = strike if strike else (itm_selected[opt_up] if spot_anchor > 0 else 0)
     t_base = time_to_expiry_years(idx)
     bar_mins = _interval_to_minutes(safe_interval)
 
-    data_source = "angelone_spot_bs" if used_angelone_spot else "yahoo_bs"
+    if ao_client is not None:
+        data_source = "angelone_spot_bs" if (used_angelone_spot or spot > 0) else "angelone_unavailable"
+    else:
+        data_source = "yahoo_bs"
     real_opt_sessions: dict[str, list[dict]] = {}
     real_opt_dates: list[str] = []
     opt_stale_fallback = False
 
     opt_tok = ""
     opt_exch = cfg["exchange"]
-    if ao_client is not None:
+    if ao_client is not None and resolved_strike > 0:
         resolved_contract = _brokers.instrument_master.resolve_option_contract(idx, resolved_strike, opt_up)
         opt_tok = str(resolved_contract.get("symbol_token") or "").strip()
         opt_exch = str(resolved_contract.get("exchange") or cfg["exchange"])
@@ -1734,7 +2030,7 @@ def get_option_ohlc_candles(
             _subscribe_live_ws_option(opt_exch, opt_tok)
             opt_sess_key = (idx, int(resolved_strike), opt_up, safe_interval, fetch_range)
             try:
-                opt_raw = fetch_angelone_candles(ao_client, opt_exch, opt_tok, interval=safe_interval, range_str=fetch_range, ttl_seconds=candle_ttl)
+                opt_raw = fetch_angelone_candles(ao_client, opt_exch, opt_tok, interval=safe_interval, range_str=fetch_range, ttl_seconds=candle_ttl, now_dt=now_dt)
                 opt_stale_fallback = bool(opt_raw.get("stale_fallback"))
                 for c in opt_raw.get("candles") or []:
                     real_opt_sessions.setdefault(c["date"], []).append(c)
@@ -1755,13 +2051,29 @@ def get_option_ohlc_candles(
                     real_opt_dates = []
 
     use_real_opt = bool(real_opt_dates and (not session_dates or real_opt_dates[-1] >= session_dates[-1]))
-    broker_opt_unavailable = bool(ao_client is not None and opt_tok and not use_real_opt)
+    broker_opt_unavailable = bool(ao_client is not None and not use_real_opt)
     if use_real_opt:
         data_source = "angelone_option_candles"
         cur_opt = [dict(c) for c in real_opt_sessions[real_opt_dates[-1]]]
         prev_opt = [dict(c) for c in real_opt_sessions[real_opt_dates[-2]]] if len(real_opt_dates) >= 2 else []
         out_session_date = real_opt_dates[-1]
         out_sessions_count = len(real_opt_dates)
+    elif ao_client is not None:
+        now_chk = now_dt or datetime.now(IST)
+        today_chk = now_chk.strftime("%Y-%m-%d")
+        sess_start_chk = now_chk.replace(hour=9, minute=15, second=0, microsecond=0)
+        off_chk = (now_chk - sess_start_chk).total_seconds()
+        cur_b_chk = int(off_chk // (bar_mins * 60)) if off_chk >= 0 else -1
+        if market_open_now and cur_b_chk == 0 and real_opt_dates and real_opt_dates[-1] < today_chk:
+            data_source = "angelone_waiting"
+        cur_opt = _spot_to_option_candles(cur_spot_candles, resolved_strike, opt_up, iv, t_base, bar_minutes=bar_mins) if (cur_spot_candles and resolved_strike > 0) else []
+        prev_opt = (
+            _spot_to_option_candles(prev_spot_candles, resolved_strike, opt_up, iv, t_base + (1.0 / 365.0), bar_minutes=bar_mins)
+            if (prev_spot_candles and resolved_strike > 0)
+            else []
+        )
+        out_session_date = session_dates[-1] if session_dates else (real_opt_dates[-1] if real_opt_dates else "")
+        out_sessions_count = len(session_dates) or len(real_opt_dates)
     else:
         cur_opt = _spot_to_option_candles(cur_spot_candles, resolved_strike, opt_up, iv, t_base, bar_minutes=bar_mins)
         prev_opt = (
@@ -1773,7 +2085,7 @@ def get_option_ohlc_candles(
         out_sessions_count = len(session_dates)
 
     # Merge ultra-fresh Angel One SmartWebSocketV2 option LTP into the forming candle only
-    now_ist = datetime.now(IST)
+    now_ist = now_dt or datetime.now(IST)
     if market_open_now and out_session_date == now_ist.strftime("%Y-%m-%d") and cur_opt and opt_tok:
         ws_opt_ltp = _get_live_ws_option_ltp(idx, resolved_strike, opt_up, opt_exch, opt_tok)
         if ws_opt_ltp is not None and ws_opt_ltp > 0:
@@ -1859,6 +2171,7 @@ def get_option_ohlc_candles(
         "session_date": out_session_date,
         "sessions_count": out_sessions_count,
         "data_source": data_source,
+        "synthetic_bs": not use_real_opt,
         "broker_opt_unavailable": broker_opt_unavailable,
         "stale_fallback": opt_stale_fallback,
         "spot": spot,
@@ -3229,6 +3542,7 @@ def scan_live_option_signals(
     timeframe: str = "5m",
     strike_mode: str = "ITM1_915",
     now_dt: datetime | None = None,
+    user_id: int | None = None,
 ) -> dict:
     """
     Evaluates Both ITM1/2/3 CE and PE (selected from 09:15 or 09:30 anchor close) on their 5m or 15m option charts.
@@ -3357,7 +3671,17 @@ def scan_live_option_signals(
     itm_depth, anchor = parse_strike_mode(strike_mode, slug)
     sides = ["CE", "PE"] if apply_on.upper() == "BOTH" else [apply_on.upper()]
     charts = {
-        opt: get_option_ohlc_candles(idx, None, opt, interval=safe_tf, range_str="1d", anchor_hhmm=anchor, itm_depth=itm_depth)
+        opt: get_option_ohlc_candles(
+            idx,
+            None,
+            opt,
+            interval=safe_tf,
+            range_str="1d",
+            anchor_hhmm=anchor,
+            itm_depth=itm_depth,
+            user_id=user_id,
+            now_dt=now_dt,
+        )
         for opt in sides
     }
     ref_chart = charts[sides[0]]
@@ -3398,18 +3722,43 @@ def scan_live_option_signals(
         or slug in PLAYBOOK_5M_SLUGS
         or bool(code_text and "entry_at" in code_text and "open" in code_text)
     )
+    is_spot_only_strat = slug == "spot_orb_30m"
     is_renko = slug in RENKO_BUILTIN_SLUGS
     candidates = []
+    blocked_reasons: list[str] = []
+    sess_start_dt = cur_now.replace(hour=9, minute=15, second=0, microsecond=0)
+    off_sec_now = (cur_now - sess_start_dt).total_seconds()
+    cur_bar_bucket = int(off_sec_now // (bar_mins * 60)) if off_sec_now >= 0 else -1
+    sec_into_bar = (off_sec_now - (cur_bar_bucket * bar_mins * 60)) if cur_bar_bucket >= 0 else 99.0
+    expected_prev_closed_ts = (
+        int((sess_start_dt + timedelta(minutes=(cur_bar_bucket - 1) * bar_mins)).timestamp())
+        if cur_bar_bucket >= 1
+        else 0
+    )
+
     for opt, ch in charts.items():
         c_list = ch["candles"]
+        ds = str(ch.get("data_source") or "")
+        is_synthetic_bs = bool(ch.get("synthetic_bs")) or ds in ("yahoo_bs", "angelone_spot_bs", "angelone_unavailable", "angelone_waiting")
         if (not force_execute) and market_open_now:
+            if ds == "angelone_waiting":
+                blocked_reasons.append(f"Waiting for first Angel One {safe_tf} candle close ({ch.get('contract_symbol', opt)})")
+                continue
             if ch.get("session_date") != today_ist:
+                blocked_reasons.append(f"Session date mismatch ({ch.get('session_date') or 'none'} != {today_ist}) for {opt}")
                 continue
-            if ch.get("broker_opt_unavailable"):
-                continue
-            if ch.get("stale_fallback"):
+            if ch.get("broker_opt_unavailable") or (is_synthetic_bs and not is_spot_only_strat):
+                blocked_reasons.append(
+                    f"Real option OHLC unavailable ({ds or 'no broker option feed'}) — blocked synthetic Black-Scholes signal for {ch.get('contract_symbol', opt)}"
+                )
                 continue
             closed_bars = [c for c in c_list if _is_candle_closed(c, bar_mins, cur_now)]
+            if ch.get("stale_fallback"):
+                last_closed_ts_sf = int(closed_bars[-1].get("ts") or 0) if closed_bars else 0
+                has_fresh_closed_bar = bool(closed_bars) and (expected_prev_closed_ts <= 0 or last_closed_ts_sf >= expected_prev_closed_ts)
+                if not ((is_next_candle_orb or is_renko) and has_fresh_closed_bar):
+                    blocked_reasons.append(f"Option candle feed stale fallback active for {ch.get('contract_symbol', opt)}")
+                    continue
             if is_renko:
                 if not closed_bars:
                     continue
@@ -3418,6 +3767,19 @@ def scan_live_option_signals(
             else:
                 if len(closed_bars) < 2:
                     continue
+                if is_next_candle_orb and cur_bar_bucket >= 1:
+                    # Wait 2s past candle close for real broker OHLC finalization & never fire stale/delayed closed bars
+                    if ds == "angelone_option_candles" and 0.0 <= sec_into_bar < 2.0:
+                        blocked_reasons.append(f"Waiting 2s for broker closed-candle finalization ({opt})")
+                        continue
+                    last_closed_ts = int(closed_bars[-1].get("ts") or 0)
+                    if last_closed_ts > 0 and expected_prev_closed_ts > 0 and last_closed_ts < expected_prev_closed_ts:
+                        last_closed_hm = str(closed_bars[-1].get("hhmm") or "")
+                        exp_hm = datetime.fromtimestamp(expected_prev_closed_ts, tz=IST).strftime("%H:%M")
+                        blocked_reasons.append(
+                            f"Closed bar stale ({last_closed_hm} < expected {exp_hm}) for {ch.get('contract_symbol', opt)}"
+                        )
+                        continue
                 base_bars = closed_bars
                 if is_next_candle_orb:
                     forming = [c for c in c_list if not _is_candle_closed(c, bar_mins, cur_now)]
@@ -3463,7 +3825,7 @@ def scan_live_option_signals(
         if ch_ind.get("pdl") is not None:
             inds["pdl"] = ch_ind.get("pdl")
         if ch_ind.get("atr14") is not None:
-            inds["atr14"] = ch_ind["atr14"]
+            inds["atr14"] = ch_ind.get("atr14")
         if ch_ind.get("renko_atr_brick_size") is not None:
             atr_brick = float(ch_ind["renko_atr_brick_size"])
             inds["renko_atr_brick_size"] = atr_brick
@@ -3496,6 +3858,7 @@ def scan_live_option_signals(
             sig_opt = sig.get("option_type")
             if sig_opt and str(sig_opt).upper() != opt:
                 continue
+            trig_bar = eval_bars[-2] if len(eval_bars) >= 2 else eval_bars[-1]
             candidates.append(
                 {
                     "option_type": opt,
@@ -3504,6 +3867,9 @@ def scan_live_option_signals(
                     "reason": sig["reason"],
                     "strength": sig["strength"],
                     "ltp": eval_bars[-1]["close"],
+                    "data_source": ds or "angelone_option_candles",
+                    "trigger_bar_hhmm": str(trig_bar.get("hhmm") or ""),
+                    "trigger_bar_close": round(float(trig_bar.get("close") or 0.0), 2),
                     "sl_price": sig.get("sl_price"),
                     "sl_candle_low": sig.get("sl_candle_low"),
                     "sl_mode": sig.get("sl_mode"),
@@ -3518,6 +3884,7 @@ def scan_live_option_signals(
         return {
             "triggered": True,
             "chosen": chosen,
+            "data_source": chosen.get("data_source", ref_chart.get("data_source", "")),
             "spot": ref_chart["spot"],
             "spot_915_close": ref_chart["spot_915_close"],
             "spot_anchor_close": ref_chart.get("spot_anchor_close", ref_chart["spot_915_close"]),
@@ -3546,10 +3913,12 @@ def scan_live_option_signals(
                     "reason": f"Paper validation entry on {strike_lbl} {opt} ({anchor} spot {ref_chart.get('spot_anchor_close', ref_chart['spot_915_close']):.2f})",
                     "strength": momentum,
                     "ltp": last_c["close"] if last_c else ref_chart["spot"],
+                    "data_source": str(ch.get("data_source") or ""),
                 }
         return {
             "triggered": True,
             "chosen": best,
+            "data_source": str(ref_chart.get("data_source") or ""),
             "spot": ref_chart["spot"],
             "spot_915_close": ref_chart["spot_915_close"],
             "spot_anchor_close": ref_chart.get("spot_anchor_close", ref_chart["spot_915_close"]),
@@ -3566,6 +3935,8 @@ def scan_live_option_signals(
     return {
         "triggered": False,
         "chosen": None,
+        "data_source": str(ref_chart.get("data_source") or ""),
+        "blocked_reason": blocked_reasons[0] if blocked_reasons else "",
         "spot": ref_chart["spot"],
         "spot_915_close": ref_chart["spot_915_close"],
         "spot_anchor_close": ref_chart.get("spot_anchor_close", ref_chart["spot_915_close"]),
